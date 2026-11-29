@@ -221,10 +221,12 @@ def _on_closing(self):
         # In particular, destroying a Toplevel bypasses WM_DELETE_WINDOW.
         self.root._alpr_tools_closing = True
         presenter = getattr(self.root, "_alpr_final_presentation", None)
+        self.root._alpr_pending_phone_close = False
         if presenter is not None and not presenter.closed:
             if presenter._close() is False:
-                raise OSError("Wyświetlarka nie potwierdziła zapisu. Sprawdź komunikat w jej oknie.")
-        _wait_for_integrated_tools(self, time.monotonic() + 60)
+                if getattr(presenter, '_phone_wait', False):self.root._alpr_pending_phone_close = True
+                else:raise OSError("Wyświetlarka nie potwierdziła zapisu. Sprawdź komunikat w jej oknie.")
+        _wait_for_integrated_tools(self, time.monotonic() + (210 if self.root._alpr_pending_phone_close else 60))
     except Exception as exc:
         _tool_close_failed(self, exc)
 
@@ -241,6 +243,13 @@ def _tool_close_failed(self, error):
 def _wait_for_integrated_tools(self, deadline):
     from ..ranking import sorter_bridge
     try:
+        if getattr(self.root, '_alpr_pending_phone_close', False):
+            presenter=getattr(self.root, '_alpr_final_presentation', None)
+            if presenter is not None and not presenter.closed and presenter._close() is False:
+                if not getattr(presenter, '_phone_wait', False):raise OSError('Nie zapisano dziennika wyświetlarki.')
+                if time.monotonic()>=deadline:raise TimeoutError('Nie potwierdzono zakończenia zapisu telefonu.')
+                self.root.after(100,lambda:_wait_for_integrated_tools(self,deadline));return
+            self.root._alpr_pending_phone_close=False
         phone=getattr(self.root,'_alpr_phone_connection',None)
         if phone is not None and not phone.shutdown():
             if time.monotonic()>=deadline:raise TimeoutError('Konektor telefonu nie zakończył zamykania.')

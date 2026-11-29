@@ -77,12 +77,21 @@ class PreviewController:
         self.control_lock=threading.Lock();self.channel=None;self.closed=False
         self.generation=0;self.client=None;self.client_generation=-1;self.pending=None;self.result=None
         self.state=dict(connected=False,message='Telefon niepołączony — wybór offline jest dostępny.',phase='OFFLINE')
-        self.must_drain=False;self.blocked=False;self.cancel_requested=None;self.working=False
+        self.must_drain=False;self.blocked=False;self.cancel_requested=None;self.working=False;self.retry_epoch=0
         self.thread=threading.Thread(target=self._run,daemon=True,name='usb-preview-latest');self.thread.start()
 
     def snapshot(self):
-        with self.condition:return dict(self.state,generation=self.client_generation,
-            frame_ready=self.result is not None,must_drain=self.must_drain)
+        with self.condition:
+            value=dict(self.state,generation=self.client_generation,frame_ready=self.result is not None,
+                       must_drain=self.must_drain,blocked=self.blocked,retry_epoch=self.retry_epoch)
+            phase=value['phase']
+            if phase in ('ERROR','UNCERTAIN','FAILED'):glyph,color='USB !','#b3261e'
+            elif value.get('controlled'):glyph,color='USB ▶','#6b49a8'
+            elif value['frame_ready'] and phase=='READY':glyph,color='USB ✓','#22684f'
+            elif value['connected']:glyph,color='USB ◌','#b36a00'
+            else:glyph,color='USB ×','#68756f'
+            value.update(icon_text=glyph,icon_color=color)
+            return value
 
     def register_client(self):
         self.clear();self.client=uuid.uuid4().hex;self.client_generation=-1
@@ -103,7 +112,7 @@ class PreviewController:
                 if client!=self.client or type(generation) is not int or generation<self.client_generation:return False
                 self.client_generation=generation
             self.generation+=1;self.pending=None;self.result=None
-            if self.state['connected']:self.state.update(phase='WAITING',message='Oczekiwanie na klatkę tej fotografii…')
+            if self.state['connected'] and not self.blocked:self.state.update(phase='WAITING',message='USB połączone. Oczekiwanie na zgodną klatkę tej fotografii…')
             channel=self.channel
             self.cancel_requested=channel;self.condition.notify_all()
         # Socket shutdown is bounded and does not perform ADB or file I/O.
@@ -192,12 +201,32 @@ class PreviewController:
 
     def stop_for_experiment(self):
         with self.condition:self.blocked=True
-        with self.control_lock:result=self.disconnect(strict=True)
+        self.clear()
+        with self.control_lock:
+            if self.channel is None:
+                if self.must_drain:raise PhoneError('Nie potwierdzono zatrzymania obrazów. Połącz telefon ponownie.')
+                return dict(drained=True)
+            result=self.channel.pause_images()
+            if result.get('drained') is not True or result.get('active') is not True:
+                raise PhoneError('Nie potwierdzono zwolnienia zasobów telefonu. START wstrzymany.')
         with self.condition:
             if not self.condition.wait_for(lambda:not self.working,timeout=12):
                 self.must_drain=True
                 raise PhoneError('Podgląd Desktopu jeszcze zwalnia zasoby. START wstrzymany.')
+            self.must_drain=False
+            self.state.update(phase='CONTROL',message='USB połączone · obrazy zatrzymane, kanał sterujący aktywny.')
+        self.close_tv()
         return result
+
+    def retry(self):
+        with self.control_lock:
+            if self.state.get('controlled'):raise PhoneError('Trwa sterowanie eksperymentem. Podgląd pozostaje zatrzymany.')
+            if not self.channel:raise PhoneError('Najpierw połącz telefon.')
+            self.channel.resume_images()
+            with self.condition:
+                self.blocked=False;self.must_drain=True
+            self.clear()
+            with self.condition:self.retry_epoch+=1
 
     def close(self):
         with self.condition:self.closed=True;self.condition.notify_all()

@@ -74,6 +74,7 @@ def test_latest_only_suppresses_late_frame_and_failed_drain_blocks_start(monkeyp
         entered.set();release.wait(4)
         return dict(source_sequence=1,encode_nanos=3,host_roundtrip_ms=1,host_payload_read_ms=1),b'png',Image.new('RGB',(10,10))
     channel=NS(serial='TEST_USB',cancel=lambda:None,interrupt=lambda:None,frame=frame,
+        pause_images=lambda:dict(drained=False,active=True),
         disconnect=lambda **_:dict(drained=False))
     controller=preview.PreviewController(lambda s,c:drawn.append(s),lambda:None)
     try:

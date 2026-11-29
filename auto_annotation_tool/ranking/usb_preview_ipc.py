@@ -17,8 +17,9 @@ ENVIRONMENT_KEY='ALPR_DESKTOP_USB_PREVIEW'
 
 
 class PreviewBridge:
-    def __init__(self,controller,open_dialog):
+    def __init__(self,controller,open_dialog,action=None):
         self.controller=controller;self.open_dialog=open_dialog;self.token=secrets.token_hex(32)
+        self.action=action
         self.upload=threading.Lock();self.slots=threading.BoundedSemaphore(4);owner=self
         class Server(ThreadingHTTPServer):
             daemon_threads=True
@@ -56,6 +57,8 @@ class PreviewBridge:
                     if len(raw)!=length:raise ValueError('Niekompletne żądanie.')
                     if self.path=='/status':self.reply(200,owner.controller.snapshot())
                     elif self.path=='/open':owner.open_dialog();self.reply(200,{'ok':True})
+                    elif self.path in ('/connect','/disconnect','/retry','/advanced') and owner.action:
+                        owner.action(self.path[1:]);self.reply(200,{'queued':True})
                     elif self.path=='/clear':self.reply(200,{'ok':owner.controller.clear(client,generation)})
                     elif self.path=='/source':
                         if len(raw)<4:raise ValueError('Brak opisu fotografii.')

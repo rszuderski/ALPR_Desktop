@@ -1458,7 +1458,7 @@ class AutoAnnotationApp:
                 },
                 {
                     "kind": "command",
-                    "label": "Połączenie z telefonem",
+                    "label": "Konektor USB — ustawienia zaawansowane",
                     "command": self._open_phone_connection_from_menu,
                 },
                 {"kind": "separator"},
@@ -1767,8 +1767,8 @@ class AutoAnnotationApp:
 
     def _open_phone_connection_from_menu(self):
         if self._closing_in_progress:return None
-        from .phone_connection import open_from_desktop
-        return open_from_desktop(self.root)
+        from .phone_connection import owner_for
+        return owner_for(self.root).show()
 
     def _open_tv_presentation_from_menu(self):
         if self._closing_in_progress:return None

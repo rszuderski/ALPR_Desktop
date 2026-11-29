@@ -57,28 +57,32 @@ Testy związane z konwersją modeli mogą wymagać opcjonalnych pakietów ekspor
 
 R.S.
 
-## Stanowisko TV i podgląd USB
+## Stanowisko TV, podgląd USB i sterowanie analizą
 
-Menu **Narzędzia** otwiera istniejącą Sortownię, wyświetlarkę TV oraz wspólne
-**Połączenie z telefonem**. Sortownię z repozytorium
-[rszuderski/sortownia](https://github.com/rszuderski/sortownia) umieść w katalogu
-`menadzer_obrazow` obok katalogu Desktopu; nie jest kopiowana do tego repozytorium.
+Menu **Narzędzia** otwiera istniejącą Sortownię i Wyświetlarkę TV. Umieść zgodną
+[Sortownię](https://github.com/rszuderski/sortownia) w katalogu `menadzer_obrazow`
+obok Desktopu. Oba narzędzia korzystają z jednego kontrolera i kompaktowej ikony USB.
+Kliknięcie rozłączonej ikony łączy zapamiętany lub jedyny dostępny telefon.
+Aktywna ikona ma menu rozłączenia i ponowienia podglądu; szczegóły są w podpowiedzi.
+Urządzenie i `adb.exe` wybiera się w ustawieniach zaawansowanych konektora.
 
-Podgląd rzeczywistych klatek wymaga zgodnej wersji Sortowni z modułem
-`alpr_eval_sorter/live_preview.py`. Aktualizacja tego zależnego repozytorium
-nie jest częścią publikacji Desktop + Android. Starsza Sortownia zachowuje
-wybór offline; test połączenia obu modułów jest pomijany przy braku tej zależności.
+Na telefonie ze zgodnym [ALPR Android](https://github.com/rszuderski/ALPR_Android)
+zaakceptuj debugowanie USB i włącz **Podgląd USB** w menu kamery. Android Studio
+nie jest potrzebne do obsługi; potrzebne są Platform-Tools/ADB.
 
-Do połączenia wystarczą Platform-Tools (`adb.exe`) i zgodny
-[ALPR Android](https://github.com/rszuderski/ALPR_Android). Na odblokowanym telefonie
-zaakceptuj debugowanie USB, otwórz podgląd kamery i wybierz **Podgląd USB** z menu.
-W Desktopie wybierz telefon i **Połącz**. Android Studio nie jest potrzebne do obsługi.
+Połączenie USB i zgodna klatka fotografii mają różne oznaczenia. Zielone USB ✓
+wymaga potwierdzenia obu QR, SHA PNG/RGB oraz geometrii i tożsamości źródła.
+Projekt Sortowni korzysta ze swojego zweryfikowanego profilu stanowiska.
 
-Projekt Sortowni musi mieć własny zweryfikowany profil stanowiska. Zmiana zdjęcia
-pokazuje techniczną planszę F3 i pobiera pełną, bezstratną klatkę CameraX. Oba QR,
-SHA PNG/RGB, urządzenie i geometria muszą pasować do aktualnego żądania.
-Przy rozłączeniu wybór pozostaje dostępny offline. START opróżnia podgląd; brak
-potwierdzenia zwolnienia zasobów blokuje uruchomienie.
+Opcja TV **Synchronizuj start i zakończenie analizy na telefonie** jest zapamiętywana
+i domyślnie wyłączona. Po jej włączeniu START sprawdza gotowość, opróżnia podgląd
+obrazów, uruchamia natywną sesję Androida i czeka na rzeczywistą klatkę analizy.
+Kanał sterujący pozostaje otwarty. STOP oraz koniec pokazu czekają na finalizację
+zapisu telefonu. Brak ACK, utrata połączenia i niekompletny zapis nie są sukcesem.
+Przy wyłączonej opcji pozostaje dotychczasowa obsługa ręczna.
 
-Publikacja kodu nie oznacza zakończonego odbioru fizycznego ani zgody na FINAL500.
-Dotychczasowe bramki kalibracji, integralności i gotowości zapisu pozostają aktywne.
+Potwierdzenia USB są zapisywane osobno przy nowym runie w `usb_control_<segment>.json`.
+QR i zegary akwizycji pozostają podstawą oceny; czas komendy USB nie jest czasem klatki.
+Zgodna wersja Androida udostępnia `alpr.usb_experiment.v1`; starsze APK wymagają aktualizacji.
+Publikacja kodu i testy hosta nie oznaczają fizycznego odbioru A12/TV.
+Dotychczasowa bramka NO_GO i kontrole integralności pozostają aktywne.

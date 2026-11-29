@@ -140,6 +140,18 @@ class PhoneChannel:
         self.interrupt()
         try:return self.request_json('/v1/cancel',{})
         except PhoneError:return None
+    def pause_images(self):
+        if self.info.get('control_protocol')!='alpr.usb_experiment.v1':
+            raise PhoneError('Zaktualizuj aplikację Androida do wersji z kanałem sterującym USB. START wstrzymany; obrazy i dane pozostają zachowane.')
+        self.interrupt()
+        value=self.request_json('/v1/preview/pause',{})
+        if value.get('drained') is not True or value.get('preview_enabled') is not False or value.get('active') is not True:
+            raise PhoneError('Telefon nie potwierdził zwolnienia obrazów i zachowania kanału sterującego.')
+        return value
+    def resume_images(self):
+        value=self.request_json('/v1/preview/resume',{})
+        if value.get('preview_enabled') is not True:raise PhoneError('Telefon nie wznowił podglądu.')
+        return value
     def remove_forward(self):
         if self.port is None:return
         expected=[self.serial,f'tcp:{self.port}',f'tcp:{self.remote_port}']

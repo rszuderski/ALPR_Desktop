@@ -546,6 +546,7 @@ def make_app(legacy, args, parent=None):
             self._selection_generation=0;self._selection_loading=False;self._selection_error=''
             self.calibration_preview=None
             self.usb_preview=None
+            self._phone_control=None;self._phone_wait=False;self._phone_error=None
             self.queue=queue.SimpleQueue();self.workers=ThreadPoolExecutor(max_workers=1)
             self.paths={k:tk.StringVar(value=str(getattr(args,k) or '')) for k in ('xml','positives','negatives','output')}
             self.dwell=tk.StringVar(value=str(args.dwell));self.negative_confirmed=tk.BooleanVar(value=args.negatives_declared)
@@ -629,7 +630,12 @@ def make_app(legacy, args, parent=None):
             self.choose_material_btn.configure(state='disabled' if self.mode in ACTIVE_MODES or self._post_roll_hold or self._selection_loading else 'normal')
             self.reference_menu_btn.configure(state='normal' if self.source_material is not None and self.mode=='IDLE' and not self._post_roll_hold else 'disabled')
             self.import_btn.configure(state='disabled' if self.mode in ACTIVE_MODES or self._selection_loading else 'normal')
+            self.sync_phone_btn.configure(state='disabled' if self._phone_wait or self.mode in ACTIVE_MODES else 'normal')
             self.sync_presentation_ui(geometry_ok=geometry_ok,selection_ok=selection_ok)
+            if self.sync_phone.get():
+                self.start_btn.configure(text='Wznów eksperyment' if self.mode=='STOPPED' and self.run and self.run.next_index<len(self.manifest['exposures']) else 'Rozpocznij eksperyment')
+            if self._phone_error:self.show_state.set('Zakończenie niepotwierdzone')
+            elif self._phone_wait and self.mode=='PREPARING':self.show_state.set('Oczekiwanie na telefon')
 
         def _current_monitor(self):
             if self._monitor_requires_choice:
@@ -976,8 +982,7 @@ def make_app(legacy, args, parent=None):
 
         def begin_countdown(self,resume=None):
             phone=getattr(self.window._root(),'_alpr_phone_connection',None)
-            if phone is not None and phone.before_experiment(lambda:self.begin_countdown(resume),self.status.set):return
-            if self.mode in ACTIVE_MODES or self._opening_viewer:return
+            if self._phone_wait or self.mode in ACTIVE_MODES and self.mode!='USB_PREVIEW' or self._opening_viewer:return
             if self._post_roll_hold:self.status.set('Zakończ nagrywanie na telefonie i naciśnij STOP przed kolejnym pokazem.');return
             if self._selection_loading or self._selection_error:self.status.set(self._selection_error or 'Trwa sprawdzanie wybranego zestawu.');return
             if not resume and self.prepared is None and self.source_material is not None:
@@ -1000,6 +1005,15 @@ def make_app(legacy, args, parent=None):
                 self.monitor=self._select_monitor()
                 self.station_start_gate(self.manifest,self.monitor)
                 monitor_dpi.validate_final_monitor(self.monitor,self.manifest['layout'])
+                if self.sync_phone.get():
+                    binding=(self.manifest.get('configuration') or {}).get('station_geometry')
+                    if not binding:raise ValueError('Synchronizacja wymaga powiązanego, zweryfikowanego stanowiska.')
+                    from ..ranking import station_geometry
+                    profile=station_geometry.load(binding['path'])
+                    if phone is None or not phone.controller.snapshot()['connected']:raise ValueError('Połącz telefon ikoną USB przed START.')
+                    if phone.controller.channel.serial!=(profile.get('device_identity') or {}).get('adb_serial'):
+                        raise ValueError('Telefon USB nie odpowiada profilowi stanowiska.')
+                if phone is not None and phone.before_experiment(lambda:self.begin_countdown(resume),self.status.set):return
                 # No new research run until the actual HWND/Canvas raster is proven.
                 if reuse_preview and self.calibration_preview and self.viewer is not None:
                     previous=self.calibration_preview['previous'];self.calibration_preview=None;self.mode=previous['mode']
@@ -1008,21 +1022,75 @@ def make_app(legacy, args, parent=None):
                     if self._viewer_geometry is not None:monitor_dpi.final_window_geometry(self.viewer,self.canvas,self.monitor)
                 else:self._dispose_viewer();self._make_viewer(self.monitor)
                 self.run=PresentationRun(self.prepared,self.manifest,resume=resume)
-                self._locked_dwell=self.manifest['dwell_seconds']
                 if self.run.next_index>=len(self.manifest['exposures']):self.run.stop('NOTHING_TO_RESUME');self._dispose_viewer();return
-                self.cache=PreparedFrames(self.material,self.manifest,self.run.manifest_sha,self.run.state['run_id'])
-                self.cache.request(self.run.next_index);self.cache.request(self.run.next_index+1)
-                self.mode='COUNTDOWN';self.stop_btn.configure(text='STOP')
-                self.status.set('Trwa pokaz. Zatrzymanie zachowa dziennik; wznowienie utworzy kolejny segment.')
-                self.clock.set('Odliczanie do pierwszej fotografii…')
-                self.calibration_btn.configure(state='disabled')
-                self.dwell_entry.configure(state='disabled')
-                origin=self.run.replace(lambda:self._show_countdown(self.manifest['countdown_seconds']),phase='COUNTDOWN',reason='COUNTDOWN',display_token=self._countdown_token())
-                self.run.plan_origin_ns=origin
-                self.last_countdown=self.manifest['countdown_seconds']
-                self.count_end=origin+int(self.manifest['countdown_seconds']*1e9)
-                self.start_btn.configure(state='disabled');self.stop_btn.configure(state='normal');self.sync_presentation_ui();self._tick()
-            except Exception as exc:self.abort();self.status.set(str(exc))
+                self._phone_error=None
+                self._phone_control=None
+                if self.sync_phone.get():
+                    self._phone_wait=True;self.mode='PREPARING';self.stop_btn.configure(state='normal');self.refresh_plan()
+                    self.status.set('USB: czekam na gotowość natywnej analizy telefonu…')
+                    receipt_path=self.run.directory/('usb_control_'+self.run.segment_id+'.json')
+                    receipt=dict(schema='alpr.usb_control_receipt.v1',pc_run_id=self.run.state['run_id'],
+                        manifest_sha256=self.run.manifest_sha,events=[],acquisition_identity='NATIVE_QR_UNCHANGED',complete=False)
+                    def record(event):
+                        receipt['events'].append(event)
+                        if event['action']=='outcome':
+                            receipt['phone_recording_complete']=event['complete']
+                            receipt['pc_presentation_status']=self.run.status
+                            receipt['complete']=event['complete'] and self.run.status=='COMPLETED'
+                        _atomic_write_json(receipt_path,receipt)
+                    seconds=self.manifest['countdown_seconds']+len(self.manifest['exposures'])*(self.manifest['dwell_seconds']+self.manifest['transition_seconds'])
+                    self._phone_control=phone.start_experiment(self.run.state['run_id'],seconds,self._phone_ready,self._phone_finished,record,self._phone_fault,
+                        expected_camera=profile['actual_measurement']['camera'])
+                    return
+                self._start_ready_run()
+            except Exception as exc:
+                if self._phone_control is None:self._phone_wait=False
+                self.abort();self.status.set(str(exc))
+
+
+        def _start_ready_run(self):
+            self._locked_dwell=self.manifest['dwell_seconds']
+            if self.run.next_index>=len(self.manifest['exposures']):self.run.stop('NOTHING_TO_RESUME');self._dispose_viewer();return
+            self.cache=PreparedFrames(self.material,self.manifest,self.run.manifest_sha,self.run.state['run_id'])
+            self.cache.request(self.run.next_index);self.cache.request(self.run.next_index+1)
+            self.mode='COUNTDOWN';self.stop_btn.configure(text='STOP')
+            self.status.set('Trwa pokaz. Zatrzymanie zachowa dziennik; wznowienie utworzy kolejny segment.')
+            self.clock.set('Odliczanie do pierwszej fotografii…')
+            self.calibration_btn.configure(state='disabled')
+            self.dwell_entry.configure(state='disabled')
+            origin=self.run.replace(lambda:self._show_countdown(self.manifest['countdown_seconds']),phase='COUNTDOWN',reason='COUNTDOWN',display_token=self._countdown_token())
+            self.run.plan_origin_ns=origin
+            self.last_countdown=self.manifest['countdown_seconds']
+            self.count_end=origin+int(self.manifest['countdown_seconds']*1e9)
+            self.start_btn.configure(state='disabled');self.stop_btn.configure(state='normal');self.sync_presentation_ui();self._tick()
+
+        def _phone_ready(self,proof):
+            if self.closed or not self._phone_wait or self._phone_control.stop_requested.is_set():return False
+            try:
+                self.station_start_gate(self.manifest,self.monitor)
+                monitor_dpi.final_window_geometry(self.viewer,self.canvas,self.monitor)
+                self._start_ready_run();return True
+            except Exception as exc:self._phone_fault(str(exc));return False
+
+        def _phone_fault(self,message):
+            self._phone_error=message
+            self.abort()
+            self.status.set('USB: przerwano pokaz; zakończenie telefonu niepotwierdzone. '+message)
+
+        def _phone_finished(self,result,error):
+            self._phone_wait=False
+            if self.closed:return
+            self._phone_error=error
+            if error:
+                # Never turn native PC completion into a successful combined experiment.
+                self.abort()
+                self.mode='ERROR';self.status.set('Zakończenie eksperymentu niepotwierdzone: '+error)
+            elif self.run and self.run.status=='COMPLETED':
+                self.mode='COMPLETED';self.status.set('Pokaz zakończony. Telefon potwierdził finalizację kompletnego zapisu.')
+            else:
+                self.mode='STOPPED';self.status.set('Pokaz przerwany. Telefon potwierdził zakończenie zapisu; przebieg pozostaje przerwany.')
+            self.refresh_plan()
+            if getattr(self,'_close_after_phone',False):self.window.after_idle(self._close)
 
         def _tick(self):
             if self.closed or not self.run or self.mode not in ('COUNTDOWN','RUNNING','TRANSITION'):return
@@ -1047,7 +1115,11 @@ def make_app(legacy, args, parent=None):
                         total=len(self.manifest['exposures'])
                         self.status.set(f'Pokaz zakończony {total}/{total}. '+('Zatrzymaj pomiar na telefonie; możesz zamknąć planszę T.' if hold else 'Dziennik zapisany.'))
                         self.stop_btn.configure(text='Zamknij planszę' if hold else 'Zatrzymaj',state='normal' if hold else 'disabled');self.cache.close();self.cache=None
-                        self.clock.set('Zakończono wszystkie fotografie. Czasy PC w osi czasu.');return
+                        self.clock.set('Zakończono wszystkie fotografie. Czasy PC w osi czasu.')
+                        if self._phone_wait:
+                            self.mode='PREPARING';self._phone_control.request_stop()
+                            self.status.set('Pokaz PC zakończony. Czekam na STOP i finalizację zapisu telefonu…');self.refresh_plan()
+                        return
                     self.mode='TRANSITION'
                     next_e=self.manifest['exposures'][self.run.next_index]
                     value=markers.payload(self.manifest,self.run.manifest_sha,self.run.state['run_id'],next_e['exposure_id'],'T')
@@ -1093,6 +1165,7 @@ def make_app(legacy, args, parent=None):
                 self.canvas.delete('all');self.canvas.configure(bg='black');self.canvas.update_idletasks();self.photos=[]
 
         def abort(self):
+            if self._phone_wait and self._phone_control is not None:self._phone_control.request_stop(failure=bool(self._phone_error))
             if self.usb_preview is not None:
                 self.stop_usb_preview();return
             if self.calibration_preview is not None:
@@ -1116,6 +1189,10 @@ def make_app(legacy, args, parent=None):
                 'Wznowienie: nowy segment od następnej fotografii. Częściowa ekspozycja nie będzie ponawiana.' if self.run else '')
             self._dispose_viewer()
             self.refresh_plan()
+            if self._phone_wait:
+                self.mode='PREPARING';self.status.set('Pokaz zatrzymany. Czekam na potwierdzenie zakończenia zapisu telefonu…');self.refresh_plan()
+            if self._phone_error and not self._phone_wait:
+                self.mode='ERROR';self.status.set('Zakończenie telefonu niepotwierdzone: '+self._phone_error)
             if error or (self.run and self.run.log_error):
                 self.mode='ERROR';self.status.set('Błąd trwałego zapisu — zakończenie niepotwierdzone: '+str(error or self.run.log_error))
 
@@ -1218,7 +1295,9 @@ def make_app(legacy, args, parent=None):
         def _close(self):
             if self.closed:return True
             self.abort()
-            if self.mode=='ERROR':return False  # Retain the controller if its journal could not be saved.
+            if self._phone_wait:self._close_after_phone=True;return False
+            if self.mode=='ERROR' and not self._phone_error:return False  # Retain only a failed PC journal; USB uncertainty is already recorded.
+            if self.run and self.run.log_error:return False
             self.closed=True
             if getattr(self,'_poll_id',None):self.window.after_cancel(self._poll_id);self._poll_id=None
             self.material_preview.dispose();self.workers.shutdown(wait=False,cancel_futures=True);self.window.destroy()

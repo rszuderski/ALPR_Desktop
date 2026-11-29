@@ -220,6 +220,9 @@ def build(app):
     app.choose_set_btn.grid(row=0,column=1,padx=(16,0))
     app.advanced_btn=ttk.Button(heading,text='Zaawansowane',command=app.toggle_advanced)
     app.advanced_btn.grid(row=0,column=2,padx=(8,0))
+    from .phone_connection import owner_for
+    phone=owner_for(app.window)
+    app.phone_btn=phone.toolbar_icon(heading);app.phone_btn.grid(row=0,column=3,padx=(8,0))
     body=ttk.Frame(shell,style='PhotoShow.TFrame');body.grid(row=1,column=0,sticky='nsew')
     app.material_body=body
     body.columnconfigure(0,weight=1,minsize=320);body.columnconfigure(1,minsize=310);body.rowconfigure(0,weight=1)
@@ -260,12 +263,14 @@ def build(app):
     app.calibration_btn.grid(row=6,column=0,sticky='ew')
     app.station_btn=ttk.Button(settings,text='Ustaw stanowisko…',command=app.open_station)
     app.station_btn.grid(row=8,column=0,sticky='ew',pady=(6,0))
-    from .phone_connection import open_from_desktop as open_phone
-    app.phone_btn=ttk.Button(settings,text='Połączenie z telefonem…',command=lambda:open_phone(app.window))
-    app.phone_btn.grid(row=9,column=0,sticky='ew',pady=(6,0))
-    from .phone_connection import owner_for
-    app.phone_status=ttk.Label(settings,textvariable=owner_for(app.window).status,style='PhotoShow.Muted.TLabel',wraplength=290)
-    app.phone_status.grid(row=10,column=0,sticky='ew',pady=(6,0))
+    store=prefs.session()
+    app.sync_phone=tk.BooleanVar(value=bool(store and str(store.get('usb_preview','sync_experiment','false')).lower()=='true'))
+    def remember_sync():
+        if store:store.set('usb_preview','sync_experiment','true' if app.sync_phone.get() else 'false');store.save_session()
+        app.refresh_plan()
+    app.sync_phone_btn=ttk.Checkbutton(settings,text='Synchronizuj start i zakończenie\nanalizy na telefonie',
+        variable=app.sync_phone,command=remember_sync,style='PhotoShow.TCheckbutton')
+    app.sync_phone_btn.grid(row=9,column=0,sticky='w',pady=(6,0))
     refs=ttk.Frame(sidebar,padding=16,style='PhotoShow.Card.TFrame');refs.grid(row=1,column=0,sticky='ew',pady=(0,12));refs.columnconfigure(0,weight=1)
     ttk.Label(refs,text='Dane referencyjne',style='PhotoShow.Section.TLabel').grid(row=0,column=0,sticky='w')
     app.reference_caption=tk.StringVar(value='Opcjonalne — pokaz działa także bez oznaczeń.')
@@ -308,6 +313,7 @@ def build(app):
     app.details.grid(row=6,column=0,columnspan=3,sticky='nsew',pady=6)
     wrapping(ttk.Label(app.advanced,textvariable=app.plan,style='PhotoShow.Muted.TLabel',width=1)).grid(row=7,column=0,columnspan=3,sticky='ew')
     legacy_actions=ttk.Frame(app.advanced,style='PhotoShow.Card.TFrame');legacy_actions.grid(row=8,column=0,columnspan=3,sticky='ew',pady=(6,0))
+    ttk.Button(legacy_actions,text='Konektor USB…',command=phone.show).pack(side='right')
     app.import_btn=ttk.Button(legacy_actions,text='Wczytaj sesję telefonu…',command=app.import_android);app.import_btn.pack(side='left')
     app.manual_run_btn=ttk.Button(legacy_actions,text='Wskaż zapis pokazu…',command=app.choose_manual_run);app._unmatched_archive=None
     app.advanced.grid_remove()

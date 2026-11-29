@@ -1,4 +1,4 @@
-"""Shared native Desktop phone connection dialog and Tk dispatch adapter."""
+"""One USB owner, compact toolbar projections and native session orchestration."""
 from concurrent.futures import Future, ThreadPoolExecutor
 import queue
 import threading
@@ -20,7 +20,7 @@ def owner_for(widget):
     return owner
 
 
-def open_from_desktop(widget):return owner_for(widget).show()
+def open_from_desktop(widget):return owner_for(widget).connect_default()
 
 
 class PhoneConnection:
@@ -28,7 +28,9 @@ class PhoneConnection:
         self.root=root;self.dialog=None;self.queue=queue.SimpleQueue();self.stopped=False
         self.controls=ThreadPoolExecutor(max_workers=1,thread_name_prefix='usb-controls')
         self.controller=PreviewController(self._draw,self._close_tv)
-        self.bridge=PreviewBridge(self.controller,lambda:self.post(self.show))
+        self.bridge=PreviewBridge(self.controller,lambda:self.post(self.connect_default),
+            action=lambda name:self.post(lambda:self.action(name)))
+        self.icons=[];self.experiment=None;self.experiment_future=None
         self.status=tk.StringVar(value=self.controller.snapshot()['message']);self.device=tk.StringVar();self.rows=[]
         store=prefs.session();self.adb_path=store.get('usb_preview','adb_path','') if store else ''
         self.serial=store.get('usb_preview','serial','') if store else ''
@@ -66,11 +68,14 @@ class PhoneConnection:
             try:future.set_result(call())
             except Exception as exc:future.set_exception(exc)
         state=self.controller.snapshot()
+        for button,tip in list(self.icons):
+            if not button.winfo_exists():self.icons.remove((button,tip));continue
+            button.configure(text=state['icon_text'],fg=state['icon_color']);tip.set(state['message'])
         if not self.busy:self.status.set(state['message'])
         if self.dialog and self.dialog.winfo_exists():
             self.connect_btn.configure(text='Rozłącz' if state['connected'] else 'Połącz',state='disabled' if self.busy else 'normal')
         # Small protocol status only, never a camera/frame loop or folder scan.
-        if state['connected'] and not self.busy and not self.probe_pending and time.monotonic()-self.last_probe>3:
+        if state['connected'] and not state.get('controlled') and not self.busy and not self.probe_pending and time.monotonic()-self.last_probe>3:
             self.last_probe=time.monotonic();self.probe_pending=True;channel=self.controller.channel
             def probe():
                 try:
@@ -100,22 +105,65 @@ class PhoneConnection:
         self.controls.submit(run)
 
     def _error(self,message):
-        with self.controller.condition:self.controller.state['message']=message
+        with self.controller.condition:self.controller.state.update(message=message,phase='ERROR')
         self.status.set(message)
+
+    def toolbar_icon(self,parent):
+        from .photo_presentation_layout import detail_tooltip
+        button=tk.Button(parent,text='USB ×',command=lambda:self.icon_click(button),font=('Segoe UI',9,'bold'),
+            relief='flat',borderwidth=1,highlightthickness=0,padx=5,pady=0,bg='#eef1ef',activebackground='#dde8e1',cursor='hand2',takefocus=True)
+        button.bind('<Button-3>',lambda _e:self.show())
+        tip=tk.StringVar(master=parent,value=self.status.get());detail_tooltip(button,tip)
+        self.icons.append((button,tip));return button
+
+    def icon_click(self,button):
+        if not self.controller.snapshot()['connected']:self.connect_default();return
+        menu=tk.Menu(button,tearoff=False)
+        enabled=not self.controller.snapshot().get('controlled')
+        menu.add_command(label='Ponów podgląd',command=lambda:self.action('retry'),state='normal' if enabled else 'disabled')
+        menu.add_command(label='Rozłącz',command=lambda:self.action('disconnect'),state='normal' if enabled else 'disabled')
+        menu.add_separator();menu.add_command(label='Ustawienia zaawansowane konektora…',command=self.show)
+        try:menu.tk_popup(button.winfo_rootx(),button.winfo_rooty()+button.winfo_height())
+        finally:menu.grab_release()
+
+    def action(self,name):
+        if name=='advanced':return self.show()
+        if name=='connect':return self.connect_default()
+        if self.controller.snapshot().get('controlled'):
+            self._error('Trwa sterowanie eksperymentem. Użyj STOP w Wyświetlarce.');return
+        if name=='disconnect':self._background(self.controller.disconnect)
+        elif name=='retry':self._background(self.controller.retry)
+
+    def connect_default(self):
+        if self.busy or self.controller.snapshot()['connected']:return
+        def work():
+            path=find_adb(self.adb_path);rows=Adb(path).devices()
+            ready=[r for r in rows if r['state']=='device']
+            chosen=next((r for r in ready if r['serial']==self.serial),None)
+            if chosen is None and len(ready)==1:chosen=ready[0]
+            if chosen is None:raise PhoneError('Brak jednego gotowego telefonu. Sprawdź kabel i zgodę USB albo wybierz urządzenie w ustawieniach zaawansowanych konektora.')
+            self.controller.connect(path,chosen['serial']);return path,chosen['serial']
+        def done(value):self.adb_path,self.serial=value;self._remember()
+        self.controller.state.update(phase='CONNECTING',message='Łączę z zapamiętanym lub jedynym dostępnym telefonem…')
+        self._background(work,done)
 
     def show(self):
         if self.dialog and self.dialog.winfo_exists():self.dialog.deiconify();self.dialog.lift();return self.dialog
-        self.dialog=tk.Toplevel(self.root);self.dialog.title('Połączenie z telefonem');self.dialog.geometry('650x310');self.dialog.minsize(520,280)
+        self.dialog=tk.Toplevel(self.root);self.dialog.title('Ustawienia zaawansowane konektora');self.dialog.geometry('650x235');self.dialog.minsize(520,220)
         body=ttk.Frame(self.dialog,padding=18);body.pack(fill='both',expand=True);body.columnconfigure(0,weight=1)
-        ttk.Label(body,text='Rzeczywisty obraz CameraX przez USB',font=('Segoe UI',12,'bold')).grid(row=0,column=0,columnspan=2,sticky='w',pady=(0,12))
-        ttk.Label(body,text='Na A12: otwórz ALPR i wybierz menu → Podgląd USB.\nTelefon pozostaje w zweryfikowanym ustawieniu stanowiska.').grid(row=1,column=0,columnspan=2,sticky='w',pady=(0,12))
+        ttk.Label(body,text='Telefon USB i Android SDK',font=('Segoe UI',12,'bold')).grid(row=0,column=0,columnspan=2,sticky='w',pady=(0,12))
         self.combo=ttk.Combobox(body,textvariable=self.device,state='readonly',width=48);self.combo.grid(row=2,column=0,sticky='ew')
+        self.combo.bind('<<ComboboxSelected>>',lambda _e:self._select_device())
         ttk.Button(body,text='Odśwież',command=self.refresh).grid(row=2,column=1,padx=(8,0))
         self.connect_btn=ttk.Button(body,text='Połącz',command=self.toggle);self.connect_btn.grid(row=3,column=0,sticky='w',pady=12)
         ttk.Button(body,text='Wskaż adb.exe…',command=self.choose_adb).grid(row=3,column=1)
         label=ttk.Label(body,textvariable=self.status,wraplength=590);label.grid(row=4,column=0,columnspan=2,sticky='ew')
         label.bind('<Configure>',lambda e:label.configure(wraplength=max(150,e.width)))
         self.refresh();return self.dialog
+
+    def _select_device(self):
+        index=self.combo.current()
+        if 0<=index<len(self.rows):self.serial=self.rows[index]['serial'];self._remember()
 
     def refresh(self):
         def work():return Adb(self.adb_path).devices()
@@ -137,6 +185,7 @@ class PhoneConnection:
         if store:store.set('usb_preview','adb_path',self.adb_path);store.set('usb_preview','serial',self.serial);store.save_session()
 
     def toggle(self):
+        if self.controller.snapshot().get('controlled'):self._error('Trwa eksperyment — użyj STOP.');return
         if self.controller.snapshot()['connected']:self._background(self.controller.disconnect);return
         index=self.combo.current()
         if not 0<=index<len(self.rows):self._error('Wybierz dostępny telefon USB.');return
@@ -157,7 +206,39 @@ class PhoneConnection:
         self._background(work,lambda ok:continue_start() if ok else None)
         return True
 
+    def start_experiment(self,pc_run_id,minimum_seconds,on_ready,on_end,record,on_fault=lambda _:None,expected_camera=None):
+        from ..ranking.usb_experiment import ExperimentControl
+        if self.experiment_future and not self.experiment_future.done():raise PhoneError('START już trwa.')
+        if self.busy:raise PhoneError('Poczekaj na zakończenie zmiany połączenia USB.')
+        if not self.controller.snapshot()['connected']:raise PhoneError('Połącz telefon ikoną USB przed START.')
+        control=ExperimentControl(self.controller,pc_run_id,record=record,expected_camera=expected_camera);self.experiment=control
+        self.experiment_future=Future()
+        with self.controller.condition:self.controller.state.update(controlled=True,phase='STARTING',message='USB · przygotowanie natywnej sesji telefonu…')
+        def work():
+            error=None;result=None
+            try:
+                ready=control.start(minimum_seconds)
+                if not self.post(lambda:on_ready(ready)).result(timeout=10):raise PhoneError('Anulowano pokaz przed pierwszą ekspozycją.')
+                with self.controller.condition:self.controller.state.update(phase='RUNNING',message='USB · trwa natywna analiza telefonu; podgląd obrazów zatrzymany.')
+                while not control.stop_requested.wait(.5):control.monitor()
+            except Exception as exc:
+                error=str(exc);control.request_stop(failure=True);message=error
+                self.post(lambda:on_fault(message))
+            try:result=control.stop()
+            except Exception as exc:error=(error+'; ' if error else '')+str(exc)
+            with self.controller.condition:self.controller.state.update(controlled=False,phase='ERROR' if error else 'CONTROL',
+                message=('Zakończenie telefonu niepotwierdzone: '+error) if error else 'USB · zapis telefonu sfinalizowany. Podgląd można ponowić z menu ikony.')
+            try:record(dict(action='outcome',result=result,error=error,complete=error is None and bool(result) and result.get('phase')=='FINALIZED'))
+            except Exception as exc:
+                error='Nie zapisano potwierdzenia USB: '+str(exc)
+                with self.controller.condition:self.controller.state.update(phase='ERROR',message=error)
+            self.post(lambda:on_end(result,error));self.experiment_future.set_result(dict(result=result,error=error))
+        threading.Thread(target=work,name='usb-native-experiment',daemon=True).start()
+        return control
+
     def shutdown(self):
+        if self.experiment_future and not self.experiment_future.done():
+            self.experiment.request_stop(failure=True);return False
         if getattr(self,'closing_future',None):return self.closing_future.done()
         # Tk continues dispatching while the worker drains transport and TV.
         self.closing_future=self.controls.submit(self.controller.close)
