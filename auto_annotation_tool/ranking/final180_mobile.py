@@ -321,6 +321,14 @@ def _native_frames(session, manifest, manifest_sha, run_id, *, progress=None, ru
                         if c['role']=='FINAL':finals.append(dict(c,mt_invocation_id=gid,mz=_readout(session,c)))
                 if {c['attempt_id'] for c in finals}!=expected:frame['final_population_complete']=False
             frame['finals']=finals
+            frame['mz_crop_sizes']={}
+            for crop in (getattr(session,'mz_input_evidence',{}) or {}).get('rows',[]):
+                if (crop.get('source_stamp')==row['source_stamp'] and crop.get('tensor',{}).get('write_status')=='WRITTEN'
+                        and crop.get('attempt_id') in {c['attempt_id'] for c in finals}):
+                    frame['mz_crop_sizes'][crop['attempt_id']]=dict(status='MEASURED',reason='',
+                        width_px=crop['crop_width'],height_px=crop['crop_height'],source='NATIVE_MZ_INPUT_EVIDENCE_BEFORE_RESIZE',
+                        source_stamp=crop['source_stamp'],image=crop.get('rectified_crop'),
+                        model_input_entry=crop['tensor'].get('entry'),model_input_sha256=crop['tensor'].get('sha256'))
             final_ids={c['attempt_id'] for c in finals}
             frame['text_without_geometry']=[dict(attempt_id=aid,raw_prediction=str(a.get('raw_prediction',a.get('prediction','')) or ''),
                 mz_executed=a.get('mz_executed'),reason='TEXT_WITHOUT_PROVEN_FINAL_GEOMETRY') for aid,a in session.attempts.items()
@@ -403,7 +411,7 @@ def analyze_archive(prepared, archive_path, run_path, *, progress=None,reference
                 go='NO_GO',go_reasons=['NATIVE_ARCHIVE_IMPORT_FAILED'],
                 acceptance=dict(desktop_import='FAIL',producer_contract='NOT_VERIFIED',a12_tv='NOT_VERIFIED'),
                 policy=manifest['policy'],interpretation='SELECTED_SOURCE_FRAME_PROCESSING_NOT_FINAL_HUD')
-            return reference_report(failed,preflight,prepared) if preflight else failed
+            return reference_report(failed,preflight,prepared,material=material,reference=reference) if preflight else failed
         if not session.bundle.validation.ok:raise ValueError('NATIVE_ARCHIVE_INVALID')
         config=configuration(session.bundle,manifest['configuration'],layout_version=markers.F2_LAYOUT if reference_aware else manifest['layout'].get('layout_version'))
         probe=[]
@@ -495,7 +503,7 @@ def analyze_archive(prepared, archive_path, run_path, *, progress=None,reference
                     raw_prediction=samples[0].get('raw_prediction') if len(samples)==1 else None,
                     source_bound=call.get('source_stamp')==parent.get('source_stamp'),sample_count=len(samples)))
             report['raw_mz']=raw_mz
-            return reference_report(report,preflight,prepared)
+            return reference_report(report,preflight,prepared,material=material,reference=reference)
         return report
 
 
@@ -648,7 +656,7 @@ def analyze_import(archive_path,run_path,*,output=None,reference_path=None,progr
     return export_report(result,Path(output) if output else prepared.parent/'analysis_results')
 
 
-def reference_report(report,preflight,prepared):
+def reference_report(report,preflight,prepared,*,material=None,reference=None):
     """Add GT/evidence dimensions and CER without changing association or first MT."""
     from .mobile_human_review import align_plate_text
     report=deepcopy(report);report.update(schema='alpr.final.evaluation.v2',reference_preflight=deepcopy(preflight),analysis_reference_sha256=preflight['reference_sha256'],prepared_path=str(Path(prepared).resolve()))
@@ -679,6 +687,29 @@ def reference_report(report,preflight,prepared):
                 chars+=len(aligned.ground_truth);errors+=aligned.edit_distance;pairs+=1
     manifest=photo.read_json(Path(prepared)/'manifest.json')
     if photo.digest(Path(prepared)/'manifest.json')!=report['manifest_sha256']:raise ValueError('PREPARED_MANIFEST_CHANGED_DURING_ANALYSIS')
+    # Sizes are an auxiliary numeric description, never new FIRST denominators.
+    # The native adapter passes its already verified material/reference objects.
+    if material is not None:
+        station=None
+        snapshot=manifest.get('station_snapshot')
+        if snapshot:
+            try:
+                from . import station_geometry
+                path=Path(prepared)/snapshot['path']
+                if snapshot['path']!='station_geometry.json' or photo.digest(path)!=snapshot['sha256']:raise ValueError('STATION_SNAPSHOT_SHA_CONFLICT')
+                station=station_geometry.load(path)
+            except (OSError,ValueError,KeyError,TypeError) as exc:report['station_forecast_status']=dict(status='N/A',reason=str(exc))
+        report['plate_pixel_sizes']=[]
+        exposures={e['exposure_id']:e for e in manifest['exposures']}
+        for row in report['rows']:
+            e=exposures[row['exposure_id']]
+            state=reference.state(e['image_id']) if reference is not None else photo.blank()
+            sizes=markers.plate_pixel_sizes(state,material.images[e['image_id']],manifest['layout'],
+                frame=row.get('evidence'),exposure_id=e['exposure_id'],station=station,
+                matched_attempts={p['plate_id']:p.get('attempt_id') for p in row['plates']})
+            for size in sizes:size['scope']='EXISTING_SELECTED_FIRST_MT_GEOMETRY_NOT_A_NEW_SCORE'
+            report['plate_pixel_sizes'].extend(sizes)
+        report['plate_size_policy']='NUMERIC_ONLY_NO_SMALL_PLATE_THRESHOLD; SOURCE_AND_TV_WITH_GT; CAMERA_WITH_QUALIFIED_SAME_FRAME_CALIBRATION'
     summary=summarize(report['rows'],frames,manifest);report['summary']=summary
     all_evaluable=all(r['status'] in ('MEASURED','SYSTEM_FAILURE') for r in report['rows'])
     mode=preflight['mode'];measured=any(r['status'] in ('MEASURED','SYSTEM_FAILURE') for r in report['rows'])
@@ -717,6 +748,17 @@ def export_report(report, root):
     _atomic_write_json(target/'evaluation.json',report)
     from .final180_timeline import export_csv
     export_csv(target/'presentation_timeline.csv',report.get('presentation_timeline',[]))
+    if 'plate_pixel_sizes' in report:
+        _atomic_write_json(target/'plate_pixel_sizes.json',report['plate_pixel_sizes'])
+        flat=[]
+        for row in report['plate_pixel_sizes']:
+            value={k:row.get(k) for k in ('exposure_id','plate_id','source_sha256','scope','width_height_definition')}
+            for space in ('original','source','tv','camera','camera_forecast','mt_tensor','mz_crop'):
+                measured=row.get(space) or dict(status='N/A',reason='NOT_RECORDED_IN_LEGACY_REPORT')
+                value.update({space+'_'+k:measured.get(k) for k in ('status','reason','width_px','height_px','bbox_width_px','bbox_height_px','area_px2','frame_key')})
+            value.update({f'roi_{k}':row.get('roi_visibility',{}).get(k) for k in ('status','visible_fraction','visible_area_px2','clipped')})
+            flat.append(value)
+        export_csv(target/'plate_pixel_sizes.csv',flat)
     for name,rows in (('exposures.csv',report['rows']),('plates.csv',[dict(exposure_id=r['exposure_id'],**p) for r in report['rows'] for p in r['plates']])):
         columns=list(dict.fromkeys(k for row in rows for k in row)) or ['exposure_id','status']
         with (target/name).open('w',encoding='utf-8-sig',newline='') as stream:
@@ -793,6 +835,6 @@ def export_report(report, root):
     _atomic_write_json(target/'manifest.json',dict(schema='alpr.final.result_manifest.v1',result_sha256=digest,
         created_utc=ref.utc(),files={p.name:photo.digest(p) for p in target.iterdir() if p.is_file()},
         algorithm_sha256={name:photo.digest(Path(__file__).with_name(name)) for name in (
-            'final180_mobile.py','final180_reference.py','final180_markers.py','mobile_package_experiments.py',
+            'final180_mobile.py','final180_reference.py','final180_markers.py','presentation_profile.py','mobile_package_experiments.py',
             'mobile_tv_bbox_evidence.py','mobile_f5a_scene_gt.py','mt_eval_metrics.py')}))
     return target

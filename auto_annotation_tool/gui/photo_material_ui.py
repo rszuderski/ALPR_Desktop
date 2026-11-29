@@ -4,15 +4,16 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 
 from ..ranking import photo_material as model
+from . import mobile_import_preferences as prefs
 
 
 def choose_material(parent, *, recursive=None):
     try:
-        recent = model.recent_material()
+        recent = prefs.last_material()
     except (OSError, ValueError, KeyError):
         recent = None
     source = filedialog.askdirectory(parent=parent, title='Wybierz katalog fotografii',
-        initialdir=str(recent.root if recent else Path.home()), mustexist=True)
+        initialdir=str(recent.root if recent else prefs.initial_directory(kind='material_folder')), mustexist=True)
     if not source:
         return None
     if recursive is None:
@@ -20,12 +21,19 @@ def choose_material(parent, *, recursive=None):
             'Uwzględnić także fotografie w podkatalogach?\nTak — cały wybrany katalog. Nie — tylko jego pierwszy poziom.', parent=parent)
         if recursive is None:
             return None
-    return model.DirectoryMaterial.select(source, recursive=recursive)
+    material = model.DirectoryMaterial.select(source, recursive=recursive, remember_recent=prefs.remember_enabled())
+    prefs.remember_material(material)
+    return material
 
 
-def open_material_editor(parent, material=None, *, on_close=None):
+def open_material_editor(parent, material=None, *, on_close=None, choose=False):
     from .z4_photo_reference import PhotoReferenceWindow
     try:
+        if material is None and not choose:
+            try:
+                material = prefs.last_material()
+            except (OSError, ValueError, KeyError) as exc:
+                messagebox.showwarning('Ostatni materiał jest niedostępny', str(exc)+'\nWybierz katalog fotografii.', parent=parent)
         material = material or choose_material(parent)
         if material is None:
             return None
@@ -39,7 +47,10 @@ def open_material_editor(parent, material=None, *, on_close=None):
                 previous._material_close_callbacks.append(on_close)
             previous.window.deiconify(); previous.window.lift()
             return previous
-        reference = material.reference(create=True)
+        reference = material.reference()
+        if reference is None:
+            reference = model.photo.PhotoReference(material)
+            reference.data['material_binding'] = material.binding()
         editor = PhotoReferenceWindow(parent, reference.material, reference=reference)
         editor._material_close_callbacks = [on_close] if on_close is not None else []
         editor.window.title('Oznaczanie fotografii — ' + material.root.name)
@@ -52,6 +63,7 @@ def open_material_editor(parent, material=None, *, on_close=None):
             if event.widget is not editor.window:
                 return
             windows.pop(key, None)
+            prefs.remember_reference(material)
             for callback in editor._material_close_callbacks:
                 callback()
         editor.window.bind('<Destroy>', closed, add='+')
@@ -63,7 +75,7 @@ def open_material_editor(parent, material=None, *, on_close=None):
 
 def open_recent_editor(parent, *, on_close=None):
     try:
-        material = model.recent_material()
+        material = prefs.last_material()
         return open_material_editor(parent, material, on_close=on_close)
     except (OSError, ValueError, KeyError) as exc:
         messagebox.showerror('Nie można wznowić sesji GT', str(exc), parent=parent)
@@ -73,7 +85,7 @@ def open_recent_editor(parent, *, on_close=None):
 def import_material_reference(parent, material):
     from tkinter.scrolledtext import ScrolledText
     path = filedialog.askopenfilename(parent=parent, title='Wczytaj dane referencyjne dla wybranego materiału',
-        filetypes=[('Dane referencyjne', '*.json')])
+        initialdir=str(prefs.initial_directory(kind='gt_folder')), filetypes=[('Dane referencyjne', '*.json')])
     if not path:
         return None
     try:
@@ -107,7 +119,10 @@ def import_material_reference(parent, material):
         dialog.transient(parent); dialog.grab_set(); parent.wait_window(dialog)
         if not accepted['value']:
             return None
-        return model.import_reference(material, path, accept_partial=bool(report['differences']), expected_sha=report['source_sha256'])
+        result = model.import_reference(material, path, accept_partial=bool(report['differences']), expected_sha=report['source_sha256'])
+        prefs.remember_reference(material)
+        prefs.remember_context(gt_folder=str(Path(path).parent))
+        return result
     except (OSError, ValueError, KeyError, TypeError) as exc:
         messagebox.showerror('Nie podłączono danych referencyjnych', str(exc), parent=parent)
         return None
@@ -115,11 +130,13 @@ def import_material_reference(parent, material):
 
 def export_material_reference(parent, material):
     path = filedialog.asksaveasfilename(parent=parent, title='Eksport danych referencyjnych',
+        initialdir=str(prefs.initial_directory(kind='export_folder')),
         initialfile=material.root.name+'_GT.json', defaultextension='.json', filetypes=[('Dane referencyjne', '*.json')])
     if not path:
         return
     try:
         model.export_reference(material, path)
+        prefs.remember_context(export_folder=str(Path(path).parent))
     except (OSError, ValueError, KeyError) as exc:
         messagebox.showerror('Nie wyeksportowano GT', str(exc), parent=parent)
 
@@ -127,7 +144,7 @@ def export_material_reference(parent, material):
 class MaterialPresentationActions:
     """Adds material actions to FinalApp; renderer/run/scoring stay in their owners."""
     def material_actions_available(self):
-        return (not self.closed and self.mode not in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION')
+        return (not self.closed and self.mode not in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION','USB_PREVIEW')
             and not self._post_roll_hold and not self._selection_loading)
 
     def sync_presentation_ui(self, *, geometry_ok=True, selection_ok=True):
@@ -137,33 +154,76 @@ class MaterialPresentationActions:
         self.material_preview.set_material(material)
         self.material_preview.controls()
         self.preview_title.set(self.source_material.root.name if self.source_material is not None else
-            'Zapisany pokaz' if self.material is not None else 'Twoje fotografie')
+            self.saved_show_name() if self.material is not None else 'Twoje fotografie')
         self.advanced_btn.configure(state='normal' if idle else 'disabled')
         self.recursive_checkbox.configure(state='normal' if idle else 'disabled')
         self.monitor_combo.configure(state='readonly' if idle else 'disabled')
-        enabled=idle and self.source_material is not None
+        enabled=idle and self.source_material is not None and self.calibration_preview is None
         self.reference_menu_btn.configure(state='normal' if enabled else 'disabled')
         state=getattr(self,'_material_reference_state',{}).get('state','none')
-        self.edit_reference_btn.configure(state='normal' if enabled else 'disabled',
-            text='Utwórz oznaczenia' if state=='none' else 'Otwórz oznaczenia')
+        frozen = self.source_material is None and self.prepared is not None
+        has_frozen = frozen and self.gt_preflight and self.gt_preflight['mode'] in ('complete','partial')
+        self.edit_reference_btn.configure(state='normal' if idle and (has_frozen or enabled and state!='invalid') else 'disabled',
+            text='Przejrzyj (zamrożone)' if frozen else {'none':'Utwórz oznaczenia','partial':'Kontynuuj oznaczanie'}.get(state,'Otwórz oznaczenia'))
+        reason = ('Trwa próba ekranu. Zamknij ją przed edycją GT.' if self.calibration_preview is not None else
+            'Zatrzymaj pokaz przed edycją oznaczeń.' if not idle else
+            'GT niezgodne. Wczytaj poprawną referencję.' if state=='invalid' and not frozen else
+            'Zapisany pokaz jest zamrożony. Oznaczenia otworzysz tylko do odczytu.' if has_frozen else
+            'Zapisany pokaz nie ma zgodnych oznaczeń.' if frozen else
+            'Wybierz katalog fotografii.' if self.source_material is None else '')
+        self.reference_reason.set(reason)
+        if hasattr(self,'reference_menu'):
+            self.reference_menu.entryconfigure(2,state='normal' if enabled and state in ('partial','complete') else 'disabled')
+        running=self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION') or self._post_roll_hold
+        resumable=bool(self.mode=='STOPPED' and self.run and not self.run.log_error and self.run.next_index<len(self.manifest['exposures']))
+        self.start_btn.configure(text='Wznów pokaz' if resumable else 'Nowy pokaz' if self.mode in ('STOPPED','COMPLETED') and self.run else 'Rozpocznij pokaz')
+        self.show_state.set('Próba ekranu' if self.calibration_preview is not None else
+            'Zakończony · plansza końcowa' if self._post_roll_hold else
+            'Trwa pokaz' if running else 'Przerwany' if self.mode=='STOPPED' and self.run else
+            'Zakończony' if self.mode=='COMPLETED' else 'Gotowy' if material and geometry_ok and selection_ok else 'Wybierz materiał i ekran')
+        if resumable:self.new_show_btn.grid()
+        else:self.new_show_btn.grid_remove()
         if self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION') or self._post_roll_hold:
+            self.start_btn.grid_remove()
             self.stop_btn.grid()
             if not self._post_roll_hold:self.stop_btn.configure(text='Zatrzymaj')
-        else:self.stop_btn.grid_remove()
+        else:
+            self.stop_btn.grid_remove();self.start_btn.grid()
+        if self.calibration_preview is not None:self.start_btn.configure(state='disabled')
         if self.source_material is not None and self.prepared is None:
             self.calibration_btn.configure(state='normal' if idle and geometry_ok and selection_ok else 'disabled')
 
     def preview_calibration(self):
         if self.calibration_preview is not None:return self.toggle_calibration()
         if not self.material_actions_available():return
-        if self.source_material is not None and self.prepared is None:
-            return self.prepare_material(after_prepare=self.toggle_calibration)
         return self.toggle_calibration()
+
+    def primary_action(self):
+        if self.mode=='STOPPED' and self.run and not self.run.log_error and self.run.next_index<len(self.manifest['exposures']):
+            return self.begin_countdown(resume=self.run.directory)
+        return self.begin_countdown()
+
+    def saved_show_name(self):
+        if not self.manifest:return 'Zapisany pokaz'
+        source = getattr(self.material,'data',{})
+        name = self.source_material.root.name if self.source_material else Path(str(source.get('source_directory',''))).name
+        return f'{name or "Pokaz"} · {len(self.manifest["exposures"])} fotografii'
+
+    def restore_material(self):
+        if not prefs.has_material_context():return
+        try:
+            material=prefs.last_material()
+            if material is not None:self.use_material(material,remember=False)
+        except (OSError,ValueError,KeyError,TypeError) as exc:
+            self._selection_error='Ostatni materiał jest niedostępny lub zmieniony: '+str(exc)
+            self.status.set(self._selection_error);self.refresh_plan()
+            self.window.after_idle(self.choose_photographs)
 
     def choose_photographs(self):
         if not self.material_actions_available():
             return
-        source = filedialog.askdirectory(parent=self.window, title='Wybierz katalog fotografii', mustexist=True)
+        source = filedialog.askdirectory(parent=self.window, title='Wybierz katalog fotografii', mustexist=True,
+            initialdir=str(prefs.initial_directory(kind='material_folder')))
         if not source:
             return
         recursive = self.recursive_photographs.get()
@@ -180,9 +240,10 @@ class MaterialPresentationActions:
         def selected(material):
             if not self.closed and generation == self._selection_generation:
                 self.use_material(material)
-        self.background(lambda:model.DirectoryMaterial.select(source, recursive=recursive), selected, failed)
+        remember=prefs.remember_enabled()
+        self.background(lambda:model.DirectoryMaterial.select(source, recursive=recursive,remember_recent=remember), selected, failed)
 
-    def use_material(self, material):
+    def use_material(self, material, *, remember=True):
         self.close_calibration(); self._dispose_viewer()
         if self.cache:
             self.cache.close(); self.cache = None
@@ -196,24 +257,26 @@ class MaterialPresentationActions:
         self.mode='IDLE'
         self.recursive_photographs.set(material.data['recursive'])
         self.prepared = None; self.manifest = None; self.material = None; self.run = None
+        self.gt_preflight=None;self.clock.set('');self.saved_show_info.set('')
         self.analysis_reference = None; self.current_index = 0
         self._selection_loading = False; self._selection_error = ''
         self.audit_result = dict(no_reference=True, images=list(material.order))
         self.set_info.set(material.root.name)
         self.selected_folder.set(str(material.root))
         self.status.set('Wybierz Dane referencyjne lub rozpocznij pokaz. GT jest opcjonalne.')
+        if remember:prefs.remember_material(material)
         self.refresh_material_reference(); self.refresh_plan()
 
     def refresh_material_reference(self):
         if self.closed or not self.source_material:
             return
         status = self.source_material.reference_status()
+        remembered=prefs.get_context('references',{}).get(self.source_material.material_id)
+        if status['state']=='none' and remembered:
+            status=dict(status,state='invalid',label='sesja niedostępna',
+                error='Nie znaleziono zapamiętanej sesji GT: '+remembered+'. Wczytaj zgodny plik GT')
         self._material_reference_state=status
         self.reference_info.set(f'Materiał: {status["total"]} fotografii | GT: {status["label"]} ({status["complete"]}/{status["total"]})')
-        if self.prepared and status['state'] != 'invalid':
-            from ..ranking import final180_reference as presentation
-            self.analysis_reference = model.reference_for_presentation(self.source_material, self.prepared)
-            self.gt_preflight = presentation.reference_preflight(self.prepared, reference_path=self.analysis_reference)
         if status['state'] == 'invalid':
             self.analysis_reference = None
             self.status.set('GT niezgodne: '+status.get('error','')+'. Pokaz fotografii nie zmienia oryginalnego GT.')
@@ -223,7 +286,25 @@ class MaterialPresentationActions:
         if not self.material_actions_available():
             return
         if self.source_material is None:
-            messagebox.showinfo('Dane referencyjne', 'Wybierz katalog fotografii. Edycja referencji historycznego pokazu jest dostępna z jego wyników.', parent=self.window)
+            if not self.prepared:return
+            from ..ranking import final180_reference as presentation
+            from .z4_photo_reference import PhotoReferenceWindow
+            try:
+                _,material,reference=presentation.load(self.prepared,strict_reference=True)
+                if reference is not None:
+                    windows=getattr(self.window._root(),'_frozen_gt_windows',{})
+                    self.window._root()._frozen_gt_windows=windows
+                    key=str(reference.path)
+                    previous=windows.get(key)
+                    if previous is not None and not previous._closed and previous.window.winfo_exists():
+                        previous.window.deiconify();previous.window.lift();return previous
+                    editor=PhotoReferenceWindow(self.window,material,reference=reference)
+                    windows[key]=editor
+                    editor.window.bind('<Destroy>',lambda event:windows.pop(key,None) if event.widget is editor.window else None,add='+')
+                    editor.window.title('Oznaczenia zamrożone — '+self.saved_show_name())
+                    return editor
+            except (OSError,ValueError,KeyError) as exc:
+                messagebox.showerror('Nie można odczytać GT',str(exc),parent=self.window)
             return
         return open_material_editor(self.window, self.source_material, on_close=self.refresh_material_reference)
 
@@ -251,6 +332,7 @@ class MaterialPresentationActions:
 
     def prepare_material(self, *, start_after=False, after_prepare=None):
         from ..ranking import final180_reference as presentation
+        self.close_calibration()
         try:
             screen = self._select_monitor()
             seconds = presentation.parse_dwell(self.dwell.get())
@@ -281,7 +363,7 @@ class MaterialPresentationActions:
         self.status.set('Przygotowuję pokaz z zapisanego materiału. GT pozostaje opcjonalne.')
         def work():
             try:
-                result=model.prepare_presentation(material, screen=(screen['w'],screen['h']), dwell_seconds=seconds)
+                result=model.prepare_presentation(material, screen=(screen['w'],screen['h']), dwell_seconds=seconds,layout_version=self.layout_version)
                 self.queue.put((done,result,None))
             except Exception as exc:
                 self.queue.put((failed,str(exc),None))

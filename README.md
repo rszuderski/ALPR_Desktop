@@ -56,3 +56,24 @@ python -m pytest tests/test_mobile_mt_final_hardening.py tests/test_mobile_mt_bl
 Testy związane z konwersją modeli mogą wymagać opcjonalnych pakietów eksportu.
 
 R.S.
+
+## Stanowisko TV i podgląd USB
+
+Menu **Narzędzia** otwiera istniejącą Sortownię, wyświetlarkę TV oraz wspólne
+**Połączenie z telefonem**. Sortownię z repozytorium
+[rszuderski/sortownia](https://github.com/rszuderski/sortownia) umieść w katalogu
+`menadzer_obrazow` obok katalogu Desktopu; nie jest kopiowana do tego repozytorium.
+
+Do połączenia wystarczą Platform-Tools (`adb.exe`) i zgodny
+[ALPR Android](https://github.com/rszuderski/ALPR_Android). Na odblokowanym telefonie
+zaakceptuj debugowanie USB, otwórz podgląd kamery i wybierz **Podgląd USB** z menu.
+W Desktopie wybierz telefon i **Połącz**. Android Studio nie jest potrzebne do obsługi.
+
+Projekt Sortowni musi mieć własny zweryfikowany profil stanowiska. Zmiana zdjęcia
+pokazuje techniczną planszę F3 i pobiera pełną, bezstratną klatkę CameraX. Oba QR,
+SHA PNG/RGB, urządzenie i geometria muszą pasować do aktualnego żądania.
+Przy rozłączeniu wybór pozostaje dostępny offline. START opróżnia podgląd; brak
+potwierdzenia zwolnienia zasobów blokuje uruchomienie.
+
+Publikacja kodu nie oznacza zakończonego odbioru fizycznego ani zgody na FINAL500.
+Dotychczasowe bramki kalibracji, integralności i gotowości zapisu pozostają aktywne.

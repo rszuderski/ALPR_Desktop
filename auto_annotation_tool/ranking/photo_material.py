@@ -25,6 +25,7 @@ def storage_root():
     return Path(explicit).expanduser().absolute() if explicit else user_data_root() / 'materials'
 
 
+
 class DirectoryMaterial(photo.Material):
     """The existing read-only image adapter over an explicit directory snapshot."""
     readonly = False
@@ -63,7 +64,7 @@ class DirectoryMaterial(photo.Material):
         return self.directory / 'reference.json'
 
     @classmethod
-    def select(cls, source, *, recursive=False, store=None):
+    def select(cls, source, *, recursive=False, store=None, remember_recent=True):
         if not str(source).strip():
             raise ValueError('Wybierz katalog fotografii.')
         root = Path(source).resolve(strict=True)
@@ -93,6 +94,30 @@ class DirectoryMaterial(photo.Material):
             raise ValueError('Katalog nie zawiera obsługiwanych fotografii. Sprawdź opcję podkatalogów.')
         data = dict(schema=SCHEMA, recursive=bool(recursive), images=images, order=list(images),
             presentation=dict(scale='FIT', orientation='EXIF_TRANSPOSE', coordinates='exif_transposed_source_pixels'))
+        # Reuse the native Sortownia manifest beside its exported photos. This
+        # pins presentation geometry, not GT or claims of training independence.
+        candidates=[root/'sorting_manifest.json']
+        if root.name=='fotografie':candidates.append(root.parent/'sorting_manifest.json')
+        for path in candidates:
+            if not path.is_file():continue
+            raw=path.read_bytes();saved=json.loads(raw.decode('utf-8-sig'))
+            if not saved.get('presentation_profile'):continue  # historical material
+            from . import presentation_profile
+            if saved.get('schema')!='alpr.eval_sorting_manifest.v2' or saved.get('copy_status')!='completed':
+                raise ValueError('Zbiór Sortowni nie został zatwierdzony. Dokończ jego zapis w Sortowni.')
+            if saved['presentation_profile']!=presentation_profile.descriptor():
+                raise ValueError('Nieobsługiwany lub zmieniony profil prezentacji Sortowni.')
+            if set(saved.get('selected_image_sha256',[]))!={v['source_file_sha256'] for v in images.values()}:
+                raise ValueError('Fotografie nie odpowiadają zatwierdzonemu zbiorowi Sortowni (SHA).')
+            if path.read_bytes()!=raw:raise ValueError('Manifest Sortowni zmienił się podczas odczytu.')
+            import hashlib
+            data['presentation'].update(profile=saved['presentation_profile'],sorter_manifest_sha256=hashlib.sha256(raw).hexdigest())
+            if saved.get('station_geometry'):
+                from . import station_geometry
+                bound=saved['station_geometry'];profile=station_geometry.load(bound['path'])
+                if profile['sha256']!=bound['sha256']:raise ValueError('Profil stanowiska zmienił się od zatwierdzenia zbioru.')
+                data['presentation']['station_geometry']=deepcopy(bound)
+            break
         data['material_id'] = 'material-' + presentation.fingerprint(data)
         directory = store / data['material_id']
         directory.mkdir(parents=True, exist_ok=True)
@@ -104,7 +129,8 @@ class DirectoryMaterial(photo.Material):
             _atomic_write_json(manifest, data)
         material = cls(directory, source=root)
         _atomic_write_json(directory / 'location.json', dict(source_root=str(root)))
-        _atomic_write_json(store / 'recent.json', dict(material_id=material.material_id, directory=str(directory)))
+        if remember_recent:
+            _atomic_write_json(store / 'recent.json', dict(material_id=material.material_id, directory=str(directory)))
         return material
 
     def reference(self, *, create=False):
@@ -331,14 +357,29 @@ def reference_for_presentation(material, prepared):
     return target
 
 
-def prepare_presentation(material, *, screen, dwell_seconds, root=None):
+def prepare_presentation(material, *, screen, dwell_seconds, root=None, layout_version=None):
+    expected=material.data.get('presentation',{}).get('profile')
+    if expected:
+        from . import final180_markers as markers, presentation_profile
+        actual=presentation_profile.descriptor(markers.versioned_layout(*screen,version=layout_version or markers.F3_LAYOUT))
+        if actual!=expected:
+            raise ValueError('Wybrany ekran lub układ nie odpowiada podglądowi Sortowni. Wybierz TV 1920 × 1080 i układ F3; nie zmieniono fotografii ani GT.')
     from . import final180_markers as markers
     for key in material.order:
         material.verify(key)
     prepared = presentation.freeze_photographs(material.root, root or material.directory/'presentations',
-        screen=screen, dwell_seconds=dwell_seconds, layout_version=markers.F3_LAYOUT, source_material=material)
+        screen=screen, dwell_seconds=dwell_seconds, layout_version=layout_version or markers.F3_LAYOUT, source_material=material,
+        configuration={'station_geometry':deepcopy(material.data['presentation']['station_geometry'])} if material.data['presentation'].get('station_geometry') else None)
     doc = photo.read_json(prepared/'manifest.json')
     doc['material_binding'] = material.binding()
+    station_binding=material.data['presentation'].get('station_geometry')
+    if station_binding:
+        from . import station_geometry
+        snapshot=station_geometry.load(station_binding['path'])
+        if snapshot['sha256']!=station_binding['sha256']:raise ValueError('Stanowisko zmieniło się podczas przygotowania. Nie uruchomiono pokazu.')
+        _atomic_write_json(prepared/'station_geometry.json',snapshot)
+        doc['station_snapshot']=dict(path='station_geometry.json',sha256=photo.digest(prepared/'station_geometry.json'),
+            profile_sha256=snapshot['sha256'],purpose='FORECAST_ONLY_NEVER_SUBSTITUTES_SAME_FRAME_CALIBRATION')
     presentation._write_plan(prepared, doc)
     # A reference is bound explicitly by its immutable snapshot. Frozen runs can
     # later use a new snapshot without changing the original plan or Android data.

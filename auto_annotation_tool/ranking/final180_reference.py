@@ -322,8 +322,9 @@ def load(directory,*,strict_reference=True,reference_path=None):
         material.verify(e['image_id'])
         if material.images[e['image_id']]['source_file_sha256']!=e['photo_sha256']:raise ValueError('EXPOSURE_SOURCE_MISMATCH')
     if doc['layout'].get('layout_version'):
-        expected=deepcopy(doc);_f2_layout(expected,material,(doc['layout']['width'],doc['layout']['height']),doc['layout']['layout_version'])
+        expected=deepcopy(doc);_f2_layout(expected,material,(doc['layout']['width'],doc['layout']['height']),doc['layout']['layout_version'],record_profile='presentation_profile' in doc)
         if any(doc.get(k)!=expected[k] for k in ('layout','layout_version','qr_version','exposures')):raise ValueError('F2_FROZEN_LAYOUT_OR_PLACEMENT_MISMATCH')
+        if 'presentation_profile' in doc and doc['presentation_profile']!=expected['presentation_profile']:raise ValueError('PRESENTATION_PROFILE_MISMATCH')
     from . import final180_markers as markers
     if doc['layout'].get('layout_version')==markers.F3_LAYOUT:
         if doc.get('qr_identity_contract')!=expected['qr_identity_contract']:raise ValueError('F3_FROZEN_IDENTITY_CONTRACT_MISMATCH')
@@ -513,10 +514,12 @@ def freeze_photographs(source,root,*,screen,dwell_seconds=DEFAULT_DWELL_SECONDS,
     return target
 
 
-def _f2_layout(doc,material,screen,version):
+def _f2_layout(doc,material,screen,version,*,record_profile=True):
     from . import final180_markers as markers
+    from . import presentation_profile
     board=markers.versioned_layout(*screen,version=version)
     doc.update(layout=board,layout_version=version,qr_version=board['qr_version'])
+    if record_profile:doc['presentation_profile']=presentation_profile.descriptor(board)
     if version==markers.F3_LAYOUT:
         doc['qr_identity_contract']=dict(schema='alpr.final.f3_pair_contract.v1',left='L+RUN4+PAIR5',right='R+IDX3+PHASE1+PAIR5',
             display_token='ORDERED_ARRAY_LEFT_RIGHT',same_full_source_frame=True,independent_decodes_required=2,
@@ -526,6 +529,10 @@ def _f2_layout(doc,material,screen,version):
     for e in doc['exposures']:
         row=material.images[e['image_id']];fit=markers.photo_placement((row['width'],row['height']),doc['layout'])
         e.update(actual_image_rect=fit['rect'],photo_placement=fit)
+        if record_profile and row.get('raw_size') and row.get('exif_orientation') is not None:
+            transform=presentation_profile.transformation(row['raw_size'],row['exif_orientation'],board)
+            if transform['source_size']!=[row['width'],row['height']]:raise ValueError('MATERIAL_EXIF_GEOMETRY_MISMATCH')
+            e['original_photo_to_tv']=transform
 
 
 def _write_plan(directory,doc):

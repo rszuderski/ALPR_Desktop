@@ -25,11 +25,12 @@ from ..ranking import final180_markers as markers
 from ..ranking import photo_reference as photo
 from ..gt_pack import _atomic_write_json
 from .photo_material_ui import MaterialPresentationActions
+from .final_station import StationActions
+from . import mobile_import_preferences as prefs
 
-from alpr_runtime import workspace_root
 LEGACY_DEFAULT=Path(__file__).with_name('f5a_tv_core.py')
-DEFAULT_EXPERIMENT=workspace_root()/'experiments/F6-FINAL180-A12-01'
-ACTIVE_MODES=('PREPARING','COUNTDOWN','RUNNING','TRANSITION')
+DEFAULT_EXPERIMENT=Path(os.environ.get('LOCALAPPDATA',str(Path.home()/'.local/share')))/'ALPR_Desktop/presentations'
+ACTIVE_MODES=('PREPARING','COUNTDOWN','RUNNING','TRANSITION','USB_PREVIEW')
 
 
 def preferred_dwell():
@@ -43,8 +44,19 @@ def remember_selection(seconds,prepared=None):
     seconds=reference.parse_dwell(seconds)
     if SESSION is not None:
         SESSION.set('final_presentation','dwell_seconds',seconds)
-        if prepared is not None:SESSION.set('final_presentation','prepared_path',str(Path(prepared).resolve()))
+        if prepared is not None and prefs.remember_enabled():
+            SESSION.set('final_presentation','prepared_path',str(Path(prepared).resolve()))
         SESSION.save_session()
+    if prepared is not None:prefs.remember_context(prepared=str(Path(prepared).resolve()),active='prepared')
+
+
+def display_identity(monitor):
+    return dict(device=monitor.get('display_path',{}).get('device_path') or monitor['name'],
+        width=monitor['w'],height=monitor['h'])
+
+
+def display_label(monitor,index):
+    return f'Ekran {index+1} — {monitor["w"]} × {monitor["h"]}'
 
 
 class PreparedSelectionError(ValueError):
@@ -80,6 +92,7 @@ def legacy_module(path=None):
     return module
 
 
+
 def calibration_frame(manifest,manifest_sha,technical_id=None):
     """Decorate a neutral full photo field, then use the unchanged FINAL renderer."""
     board=manifest['layout'];l,t,r,b=board['photo_rect'];width,height=r-l,b-t
@@ -93,10 +106,10 @@ def calibration_frame(manifest,manifest_sha,technical_id=None):
             except OSError:font=ImageFont.load_default()
             draw.text((board['width']/2,y),text,font=font,anchor='mm',fill='white')
         size=max(16,round(board['height']/42))
-        label('USTAWIENIE KADRU F6',t*.28,size)
+        label('PRÓBA — pokaz nie jest uruchomiony',t*.28,size)
         label('Wskaż cztery rogi jasnej ramki',t*.68,size)
         label('Pole fotografii F6 ustaw RAZ · zewnętrzna kalibracja TV jest osobna',b+(board['height']-b)*.30,max(14,round(size*.72)))
-        label('TEST_ONLY · bez STARTU badania · Esc: zamknij planszę',b+(board['height']-b)*.72,max(14,round(size*.72)))
+        label('TEST_ONLY · Esc: zamknij próbę',b+(board['height']-b)*.72,max(14,round(size*.72)))
         return image,dict(purpose='TEST_ONLY',phase='T',technical_id=technical_id,exposure_id='TEST_ONLY',
             manifest_sha256=manifest_sha,token=payload,photo_rect=list(board['photo_rect']),
             test_binding=markers.binding(manifest,manifest_sha,technical_id,test_only=True))
@@ -112,11 +125,11 @@ def calibration_frame(manifest,manifest_sha,technical_id=None):
         except OSError:return ImageFont.load_default()
     size=max(15,min(40,round(height/16)))
     for label,y,scale in (
-            ('USTAWIENIE KADRU F6',.30,1),
+            ('PRÓBA — pokaz nie jest uruchomiony',.30,.8),
             ('CAŁE STAŁE POLE FOTOGRAFII',.45,1),
             ('Wskaż cztery rogi tej wewnętrznej ramki.',.59,.72),
             ('TEST_ONLY · bez STARTU badania',.73,.72),
-            ('Esc: zamknij planszę',.85,.65)):
+            ('Esc: zamknij próbę',.85,.65)):
         draw.text((width/2,height*y),label,font=font(round(size*scale)),anchor='mm',fill='white')
     technical_id=technical_id or uuid.uuid4().hex
     payload=markers.token(manifest_sha,technical_id,'TEST_ONLY','T')
@@ -294,6 +307,16 @@ class PreparedFrames:
                 read=time.perf_counter_ns()
                 value=markers.payload(self.manifest,self.manifest_sha,self.run_id,exposure['exposure_id'],'P')
                 frame,placement=markers.render(image,self.manifest['layout'],value)
+                # FrozenMaterial.image already applies EXIF. Recover the original
+                # file transform only from its preserved raw-size/orientation.
+                metadata=self.material.images[exposure['image_id']]
+                if metadata.get('raw_size') and metadata.get('exif_orientation') is not None:
+                    original=markers.presentation_profile.transformation(metadata['raw_size'],metadata['exif_orientation'],self.manifest['layout'])
+                    if original['rect']!=placement['rect'] or original['source_size']!=list(image.size):raise ValueError('MATERIAL_EXIF_GEOMETRY_MISMATCH')
+                    placement.update(original)
+                else:
+                    placement.update(raw_size=None,exif_orientation=None,original_photo_to_oriented=None,
+                        original_photo_to_tv=None,original_transform_status='N/A_LEGACY_RAW_ORIENTATION_MISSING')
                 if self.manifest['layout'].get('layout_version') in markers.BOUND_LAYOUTS:placement['display_token']=value
                 placement.update(binding=dict(manifest_sha256=self.manifest_sha,run_id=self.run_id,
                     exposure_id=exposure['exposure_id'],photo_sha256=exposure['photo_sha256']),
@@ -320,6 +343,8 @@ class FinalResultsWindow:
         self.rows={r['exposure_id']:r for r in self.report['rows']};self.frames={f['frame_key']:f for f in self.report['frames']}
         self.prepared=Path(self.report['prepared_path']);self.manifest,self.material,self.reference=reference.load(self.prepared,strict_reference=False,
             reference_path=self.report['reference_preflight'].get('reference_path') if self.report['reference_preflight']['provenance']=='EXPLICIT_ANALYSIS_OVERRIDE' else None)
+        if photo.digest(self.prepared/'manifest.json')!=self.report['manifest_sha256']:raise ValueError('Plan prezentacji zmienił się od zapisu raportu.')
+        if self.reference is not None and photo.digest(self.reference.path)!=self.report['reference_preflight']['reference_sha256']:raise ValueError('GT zmienił się od zapisu raportu.')
         self.exposures={e['exposure_id']:e for e in self.manifest['exposures']};self.pictures=[];self.thumbnails={}
         self.window=tk.Toplevel(parent);self.window.title('Wyniki pokazu i ocena względem GT');self.window.geometry('1380x900+35+35')
         self.window.rowconfigure(2,weight=1);self.window.columnconfigure(0,weight=1)
@@ -336,6 +361,9 @@ class FinalResultsWindow:
         if self.report.get('readability_preflight'):
             qr=self.report['readability_preflight']['summary']
             self.summary_text+=f"\nF3: poprawne pary L/R + geometria {qr['verified_pairs']}/{qr['source_frames']} klatek · szczegóły w readability_preflight.json · A12/AF: NOT_VERIFIED"
+        if self.report.get('display_evidence'):
+            display=self.report['display_evidence']['summary']
+            self.summary_text+=f"\nZapis renderu: {display['measured_exposures']}/{display['planned_exposures']} ocenialnych ekspozycji; brak dowodu: {display['unknown_exposures']}. Odbiór fizyczny A12: NOT_VERIFIED."
         ttk.Label(self.window,text=self.summary_text,wraplength=1300,justify='left',padding=10).grid(row=0,column=0,sticky='ew')
         bar=ttk.Frame(self.window,padding=6);bar.grid(row=1,column=0,sticky='ew')
         self.filter=tk.StringVar(value='Wszystkie');combo=ttk.Combobox(bar,textvariable=self.filter,values=self.FILTERS,state='readonly',width=22);combo.pack(side='left');combo.bind('<<ComboboxSelected>>',lambda _:self.populate())
@@ -347,6 +375,9 @@ class FinalResultsWindow:
             menu=tk.Menu(button,tearoff=False);menu.add_command(label='Przelicz z zapisanym GT JSON…',command=choose_reference)
             button.bind('<Button-3>',lambda event:menu.tk_popup(event.x_root,event.y_root))
         if on_manual:ttk.Button(bar,text='Opcjonalna kontrola ręczna',command=on_manual).pack(side='left')
+        self.display_button=ttk.Button(bar,text='Zapisany ekran',command=self.show_display_evidence,
+            state='normal' if any(r.get('display_result',{}).get('source_pixel_evidence') for r in self.rows.values()) else 'disabled')
+        self.display_button.pack(side='left',padx=6)
         ttk.Label(bar,text='Raport: '+str(self.path),wraplength=650).pack(side='right')
         work=ttk.Panedwindow(self.window,orient='horizontal');work.grid(row=2,column=0,sticky='nsew',padx=8,pady=6)
         left=ttk.Frame(work);left.rowconfigure(0,weight=1);left.columnconfigure(0,weight=1);work.add(left,weight=1)
@@ -362,6 +393,25 @@ class FinalResultsWindow:
         self.original_label=ttk.Label(photos);self.original_label.grid(row=1,column=0,sticky='n');self.camera_label=ttk.Label(photos);self.camera_label.grid(row=1,column=1,sticky='n')
         self.details=tk.Text(right,height=10,wrap='word');self.details.grid(row=2,column=0,sticky='ew')
         self.tree.bind('<<TreeviewSelect>>',self.select);self.populate()
+
+    def show_display_evidence(self):
+        selected=self.tree.selection()
+        record=self.rows.get(selected[0],{}).get('display_result',{}).get('source_pixel_evidence') if selected else None
+        if not record:
+            messagebox.showinfo('Zapisany ekran','N/A — brak potwierdzonych pikseli dla tej ekspozycji.',parent=self.window);return
+        try:
+            import io,zipfile,hashlib
+            from .zoomable_canvas import ZoomableCanvas
+            with zipfile.ZipFile(self.report['source_archive_path']) as archive:raw=archive.read(record['entry'])
+            if hashlib.sha256(raw).hexdigest()!=record['sha256']:raise ValueError('SHA zapisu ekranu niezgodny z raportem.')
+            with Image.open(io.BytesIO(raw)) as im:image=im.convert('RGB')
+            window=tk.Toplevel(self.window);window.title('Zapisany ekran Androida — dowód renderu');window.geometry('900x750')
+            canvas=ZoomableCanvas(window,bg='#101820');canvas.pack(fill='both',expand=True)
+            window.update_idletasks();canvas.set_image_fit_to_view(image)
+            window._source_pixel_sha=record['sha256']
+            return window
+        except (OSError,ValueError,KeyError,zipfile.BadZipFile) as exc:
+            messagebox.showerror('Zapisany ekran',str(exc),parent=self.window)
 
     def matches(self,row):
         f=self.filter.get();reason=(row.get('reason','')+' '+row.get('evidence_reason','')).upper()
@@ -438,14 +488,42 @@ class FinalResultsWindow:
         for p in row['plates']:
             pair=next((x for x in row.get('matching',{}).get('matched',[]) if x['plate_id']==p['plate_id']),{})
             lines.append(f"{p['detection']} · GT: {p.get('gt_text') or p['text_state']} → MZ: {shown(p.get('raw_prediction'))} · IoU: {shown(pair.get('iou'))} · CER: {shown(p.get('cer'))}")
+        if self.reference is not None and row['gt_status']!='GT_CONFLICT':
+            sizes=[s for s in self.report.get('plate_pixel_sizes',[]) if s.get('exposure_id')==e['exposure_id']]
+            if not sizes:sizes=markers.plate_pixel_sizes(self.reference.state(e['image_id']),self.material.images[e['image_id']],self.manifest['layout'],
+                frame=row.get('evidence'),exposure_id=e['exposure_id'],matched_attempts={p['plate_id']:p.get('attempt_id') for p in row['plates']})
+            lines.extend(plate_size_lines(sizes))
         if not qualified:
             lines.extend('Wynik źródłowy MZ (bez oceny): '+str(v.get('raw_prediction') if v.get('raw_prediction') else 'pusty odczyt' if v.get('raw_prediction')=='' else 'N/A') for v in self.report.get('raw_mz',[]) if v.get('exposure_id')==e['exposure_id'])
+        rendered=row.get('display_result')
+        if rendered:
+            lines.extend(['', 'Zapis renderu: '+rendered['status']+' · '+rendered.get('reason','')])
+            for p in rendered['plates']:
+                lines.append(f"GT: {p.get('gt_text') or p['text_state']} → widoczne: {shown(p.get('displayed_texts'))} · {p['outcome']} · czas obserwowany: {shown(p.get('time_to_terminal_read_ms'))} ms")
+                lines.append(f"Potwierdzony konsensus: {shown(p.get('confirmed_consensus_texts'))} · czas obserwowany: {shown(p.get('time_to_confirmed_consensus_ms'))} ms")
         lines.extend(['',f"Zdjęcie SHA: {e['photo_sha256']}",f"Klatka: {frame['frame_key'] if frame else 'N/A'}",f"MT: {', '.join(frame.get('mt_invocation_ids',[])) if frame else 'N/A'}"])
         self.details.delete('1.0','end');self.details.insert('1.0','\n'.join(lines))
 
 
+def plate_size_lines(rows):
+    """Use the existing details panel; no new form or size threshold."""
+    lines=['', 'Rozmiar GT w pikselach: średnie długości przeciwległych boków; pole w px².'] if rows else []
+    for row in rows:
+        values=[]
+        for key,name in (('original','Oryginał'),('tv','TV'),('camera','Kamera'),('camera_forecast','Kamera — prognoza'),('mt_tensor','Tensor MT')):
+            v=row.get(key) or dict(status='N/A',reason='NOT_RECORDED_IN_LEGACY_REPORT')
+            values.append(f"{name}: {v['width_px']:.2f} × {v['height_px']:.2f}; pole {v['area_px2']:.2f}" if v['status'] in ('MEASURED','PREDICTED') else f"{name}: N/A ({v['reason']})")
+        visible=row.get('roi_visibility',{})
+        if visible.get('status')=='MEASURED':values.append(f"W ROI: {visible['visible_fraction']:.1%} pola; ucięcie: {'tak' if visible['clipped'] else 'nie'}")
+        crop=row.get('mz_crop',{})
+        values.append(f"Wycinek MZ przed skalowaniem: {crop['width_px']} × {crop['height_px']}" if crop.get('status')=='MEASURED' else 'Wycinek MZ przed skalowaniem: N/A')
+        lines.append(row['plate_id']+' · '+' | '.join(values))
+    if rows:lines.append('Etykieta „mała tablica” jest oceną operatora. Nie zastosowano progu liczbowego.')
+    return lines
+
+
 def make_app(legacy, args, parent=None):
-    class FinalApp(MaterialPresentationActions, legacy.TvApp):
+    class FinalApp(StationActions, MaterialPresentationActions, legacy.TvApp):
         def __init__(self):
             self.tk,self.ttk=tk,ttk
             # The main Desktop has already fixed its process DPI policy. Only
@@ -454,6 +532,8 @@ def make_app(legacy, args, parent=None):
             self.window=tk.Toplevel(parent) if parent is not None else tk.Tk();self.window.title('Pokaz fotografii i ocena klatki źródłowej')
             self.window.geometry('1240x780');self.window.minsize(960,620)
             self.monitors=[];self.monitor_names=[];self._selected_device=None;self._monitor_error=''
+            self._selected_display=prefs.get_context('display');self._monitor_requires_choice=False
+            self.layout_version=getattr(args,'layout',None) or markers.F3_LAYOUT
             self._refreshing_monitors=False;self._last_monitor_probe=0;self._viewer_geometry=None;self._opening_viewer=False
             self._post_roll_hold=False
             self.screen_choice=tk.StringVar(value='');self.monitor=None
@@ -465,6 +545,7 @@ def make_app(legacy, args, parent=None):
             self._loading=False;self._pending_start=False;self._generation=0
             self._selection_generation=0;self._selection_loading=False;self._selection_error=''
             self.calibration_preview=None
+            self.usb_preview=None
             self.queue=queue.SimpleQueue();self.workers=ThreadPoolExecutor(max_workers=1)
             self.paths={k:tk.StringVar(value=str(getattr(args,k) or '')) for k in ('xml','positives','negatives','output')}
             self.dwell=tk.StringVar(value=str(args.dwell));self.negative_confirmed=tk.BooleanVar(value=args.negatives_declared)
@@ -551,32 +632,57 @@ def make_app(legacy, args, parent=None):
             self.sync_presentation_ui(geometry_ok=geometry_ok,selection_ok=selection_ok)
 
         def _current_monitor(self):
+            if self._monitor_requires_choice:
+                raise ValueError('Wybrany ekran jest niedostępny lub zmienił rozdzielczość. Wybierz ekran ponownie.')
             for m in self.monitors:
-                if m['name']==self._selected_device:return m
+                if m['name']==self._selected_device and display_identity(m)==self._selected_display:return m
             raise ValueError('NO_GO: '+(self._selected_device or 'Monitor')+' — odłączony lub niedostępny. '+self._monitor_error)
 
         def monitor_changed(self,*_):
             if self._refreshing_monitors:return
+            if self.usb_preview is not None:self.stop_usb_preview()
             if self.screen_choice.get() in self.monitor_names:
-                self._selected_device=self.monitors[self.monitor_names.index(self.screen_choice.get())]['name']
+                monitor=self.monitors[self.monitor_names.index(self.screen_choice.get())]
+                self._selected_device=monitor['name'];self._selected_display=display_identity(monitor)
+                self._monitor_requires_choice=False
+                prefs.remember_context(display=self._selected_display)
             self.close_calibration();self.refresh_plan()
+            self._describe_monitor()
+
+        def _describe_monitor(self):
+            try:
+                monitor=self._current_monitor();index=self.monitors.index(monitor)
+                name=monitor.get('display_path',{}).get('friendly_name','')
+                self.monitor_role.set(f'Ekran {index+1} — '+('monitor główny' if monitor.get('primary') else name or 'monitor dodatkowy'))
+                self.monitor_details.set(monitor_dpi.monitor_description(monitor)+'\n'+name+'\n'+self._selected_display['device'])
+            except ValueError as exc:
+                self.monitor_role.set('Ekran wymaga ponownego wyboru.')
+                self.monitor_details.set(str(exc))
 
         def refresh_monitors(self):
             self._last_monitor_probe=time.monotonic()
             try:self.monitors=monitor_dpi.final_monitors();self._monitor_error=''
             except (OSError,ValueError,AttributeError) as exc:self.monitors=[];self._monitor_error=str(exc)
-            if self._selected_device is None and self.monitors:self._selected_device=self.monitors[-1]['name']
-            self.monitor_names=[monitor_dpi.monitor_description(m) for m in self.monitors]
-            current=next((m for m in self.monitors if m['name']==self._selected_device),None)
+            if self._selected_display is None and self.monitors:
+                first=next((m for m in self.monitors if m.get('primary')),self.monitors[0])
+                self._selected_display=display_identity(first)
+            current=next((m for m in self.monitors if self._selected_display and display_identity(m)==self._selected_display),None)
+            if current:self._selected_device=current['name']
+            invalid=current is None and self._selected_display is not None
+            if invalid and not self._monitor_requires_choice:
+                self._monitor_requires_choice=True
+                self.status.set('Ekran odłączony lub zmieniona rozdzielczość. Wybierz urządzenie ponownie przed pokazem.')
+            self.monitor_names=[display_label(m,i) for i,m in enumerate(self.monitors)]
             self._refreshing_monitors=True
             try:
                 self.monitor_combo.configure(values=self.monitor_names)
-                self.screen_choice.set(monitor_dpi.monitor_description(current) if current else (self._selected_device or 'Monitor')+' · niedostępny')
+                self.screen_choice.set(display_label(current,self.monitors.index(current)) if current and not self._monitor_requires_choice else 'Wybierz ekran ponownie…')
             finally:self._refreshing_monitors=False
             def identity(m):
                 return tuple(m.get(k) for k in ('name','x','y','w','h','hmonitor','verified'))+(m.get('display_path',{}).get('device_path'),)
             if self.viewer is not None and self.monitor and (current is None or identity(current)!=identity(self.monitor)):
                 self.abort();self.status.set('NO_GO: zmienił się monitor lub jego geometria. Widok zamknięty; wybierz zgodny monitor/plan.')
+            self._describe_monitor()
             self.refresh_plan()
 
         def _select_monitor(self):
@@ -589,7 +695,8 @@ def make_app(legacy, args, parent=None):
             self._viewer_geometry=monitor_dpi.final_window_geometry(self.viewer,self.canvas,screen,position=True,check_canvas=False)
 
         def _make_viewer(self,screen):
-            monitor_dpi.validate_final_monitor(screen,self.manifest['layout'])
+            manifest=(self.usb_preview or self.calibration_preview or {}).get('manifest',self.manifest)
+            monitor_dpi.validate_final_monitor(screen,manifest['layout'])
             self._opening_viewer=True
             try:
                 with monitor_dpi.physical_pixels():
@@ -606,33 +713,44 @@ def make_app(legacy, args, parent=None):
             if self.calibration_preview is not None:self.close_calibration()
             else:self.show_calibration()
 
-        def show_calibration(self):
+        def show_calibration(self,*,station=False):
             if self.mode in ACTIVE_MODES:return
             if self._post_roll_hold:self.status.set('Plansza T pozostaje widoczna. Zakończ nagrywanie na telefonie, potem naciśnij STOP.');return
             if self._selection_loading or self._selection_error:self.status.set(self._selection_error or 'Trwa sprawdzanie wybranego zestawu.');return
-            if not self.prepared:self.status.set('Wczytaj przygotowanie FINAL, aby ustawić kadr.');return
+            if not self.prepared and not self.source_material and not station:self.status.set('Wybierz fotografie, aby sprawdzić kadr.');return
             if self.calibration_preview is not None:return
             try:
                 # Read the currently loaded plan; no selection, run or acceptance is changed.
-                manifest,_,_=reference.load(self.prepared,strict_reference=False)
                 monitor=self._select_monitor()
+                if self.prepared:
+                    manifest,_,_=reference.load(self.prepared,strict_reference=False)
+                    manifest_sha=photo.digest(self.prepared/'manifest.json')
+                else:
+                    # The same current-profile geometry, entirely in memory. No
+                    # photographs, preparation, GT snapshot, registry or PC run.
+                    manifest=dict(layout=markers.versioned_layout(monitor['w'],monitor['h'],version=self.layout_version))
+                    manifest_sha=reference.fingerprint(dict(purpose='TEST_ONLY',layout=manifest['layout']))
                 monitor_dpi.validate_final_monitor(monitor,manifest['layout'])
-                frame,identity=calibration_frame(manifest,photo.digest(self.prepared/'manifest.json'))
+                frame,identity=calibration_frame(manifest,manifest_sha)
                 previous=dict(mode=self.mode,status=self.status.get(),clock=self.clock.get())
                 self._dispose_viewer();self.monitor=monitor
-                self.calibration_preview=dict(identity=identity,previous=previous);self.mode='CALIBRATION'
+                self.calibration_preview=dict(identity=identity,previous=previous,manifest=manifest);self.mode='CALIBRATION'
                 self._make_viewer(monitor)
                 # Legacy viewer's space key starts a show; it is deliberately absent here.
                 self.viewer.unbind('<space>')
                 self.viewer.bind('<Escape>',lambda _:self.close_calibration())
                 self.viewer.protocol('WM_DELETE_WINDOW',self.close_calibration)
                 self.draw(frame)
-                if manifest['layout'].get('layout_version') in markers.BOUND_LAYOUTS:
-                    from ..ranking.final180_timeline import register_calibration
-                    register_calibration(self.prepared,identity)
-                self.calibration_btn.configure(text='Zamknij planszę')
-                self.status.set('Plansza TEST_ONLY — bez odliczania i przebiegu badawczego. Ustaw w Androidzie rogi wewnętrznego pola fotografii; status odbioru pozostaje bez zmian.')
-                self.clock.set('Nieruchoma plansza · Esc lub „Zamknij planszę” · właściwy START wyłącznie z panelu')
+                if station:
+                    self.station_display_observed(manifest,identity,monitor,monitor_dpi.final_window_geometry(self.viewer,self.canvas,monitor))
+                self.trial_close_btn=tk.Button(self.viewer,text='Zamknij próbę',command=self.close_calibration,
+                    font=('Segoe UI',11),bg='#eef1ef',fg='#182b25',relief='flat',padx=16,pady=8)
+                left,top,right,bottom=manifest['layout']['photo_rect']
+                self.canvas.create_window((left+right)//2,bottom-35,window=self.trial_close_btn,anchor='s')
+                self.calibration_btn.configure(text='Zamknij próbę')
+                self.status.set('PRÓBA — pokaz nie jest uruchomiony. Sprawdź ekran, narożniki i pole fotografii.')
+                self.clock.set('Esc lub „Zamknij próbę” kończy próbę.')
+                self.refresh_plan()
             except Exception as exc:
                 self.close_calibration();self.status.set('Nie otwarto planszy: '+str(exc))
 
@@ -640,9 +758,47 @@ def make_app(legacy, args, parent=None):
             if self.calibration_preview is None:return
             previous=self.calibration_preview['previous']
             self.calibration_preview=None;self._dispose_viewer();self.mode=previous['mode']
-            self.calibration_btn.configure(text='Sprawdź kadr na ekranie')
+            self.calibration_btn.configure(text='Plansza kalibracji')
             self.status.set(previous['status']);self.clock.set(previous['clock'])
             self.refresh_plan()
+
+        def show_usb_preview(self,scene):
+            """Existing TV surface, fresh F3 TEST_ONLY identity; no PresentationRun."""
+            if self.closed or (self.mode in ACTIVE_MODES and self.mode!='USB_PREVIEW') or self._post_roll_hold:
+                raise ValueError('TV prowadzi pokaz. Podgląd USB jest niedostępny.')
+            monitor=self._current_monitor();expected=scene['profile']['tv']['monitor']
+            identity=display_identity(monitor)
+            if identity['device']!=expected['device'] or [identity['width'],identity['height']]!=expected['raster']:
+                raise ValueError('Wybierz w wyświetlarce ekran TV zapisany w profilu stanowiska.')
+            monitor_dpi.validate_final_monitor(monitor,scene['manifest']['layout'])
+            if self.usb_preview is None:
+                self.close_calibration()
+                previous=dict(mode=self.mode,status=self.status.get(),clock=self.clock.get())
+                self._dispose_viewer();self.monitor=monitor
+                self.usb_preview=dict(previous=previous,manifest=scene['manifest']);self.mode='USB_PREVIEW'
+                try:self._make_viewer(monitor)
+                except Exception:self.close_usb_preview();raise
+                self.viewer.unbind('<space>')
+                self.viewer.bind('<Escape>',lambda _:self.stop_usb_preview())
+                self.viewer.protocol('WM_DELETE_WINDOW',self.stop_usb_preview)
+            self.usb_preview['scene_id']=scene['run_id']
+            self.draw(scene['board'])
+            geometry=monitor_dpi.final_window_geometry(self.viewer,self.canvas,monitor)
+            self.status.set('Podgląd USB — fotografia z Sortowni. Pokaz badawczy nie jest uruchomiony.')
+            self.clock.set('TEST_ONLY · Esc kończy podgląd');self.refresh_plan()
+            return geometry
+
+        def close_usb_preview(self):
+            if self.usb_preview is None:return
+            previous=self.usb_preview['previous'];self.usb_preview=None
+            self._dispose_viewer();self.mode=previous['mode']
+            self.status.set(previous['status']);self.clock.set(previous['clock']);self.refresh_plan()
+
+        def stop_usb_preview(self):
+            phone=getattr(self.window._root(),'_alpr_phone_connection',None)
+            if phone is not None:
+                phone.controller.clear();phone.controls.submit(phone.controller.disconnect)
+            self.close_usb_preview()
 
         def browse(self,key):
             if self.mode in ACTIVE_MODES:return
@@ -674,7 +830,7 @@ def make_app(legacy, args, parent=None):
                 logging.getLogger(__name__).exception('FINAL UI callback failed')
                 self.status.set('Nie wykonano: '+str(exc))
             finally:
-                if not self.closed:self.window.after(60,self._poll)
+                if not self.closed:self._poll_id=self.window.after(60,self._poll)
             if not self.closed and time.monotonic()-self._last_monitor_probe>=2:self.refresh_monitors()
 
         def show_details(self,value):
@@ -755,7 +911,8 @@ def make_app(legacy, args, parent=None):
             self._dispose_viewer()
             # No state mutation before all source/GT validation has succeeded.
             self.prepared=Path(path);self.manifest=manifest;self.material=material
-            self.gt_preflight=gt;self.audit_result=None;self.run=None
+            self.gt_preflight=gt;self.audit_result=None;self.run=None;self.mode='IDLE'
+            self._material_reference_state={};self.analysis_reference=None
             if self.cache:self.cache.close();self.cache=None
             self._loading=True
             try:
@@ -777,12 +934,16 @@ def make_app(legacy, args, parent=None):
                 +(f"Tablice w kompletnym podzbiorze GT: {gt['complete_gt_plates']} · jawne negatywy: {gt['negative_images']} · pełne teksty: {gt['full_text']} · nieczytelne: {gt['unreadable']}\n" if gt['mode'] not in ('none','invalid') else 'Liczba tablic GT: N/A. Nie stwierdzono automatycznie braku tablic.\n')
                 +f"Źródło GT: {gt['reference_path'] or 'nieprzypisane'}\nSHA GT: {(gt['reference_sha256'] or 'N/A')[:16]}\n{gt['error']}\n\nA12/TV: {manifest['acceptance']['a12_tv']} — niezależne od gotowości materiału i GT.")
             from ..ranking.photo_material import material_for_presentation
-            self.source_material=material_for_presentation(path)
+            try:self.source_material=material_for_presentation(path)
+            except (OSError,ValueError,KeyError,TypeError) as exc:
+                self.source_material=None
+                self.status.set('Zapisany pokaz jest dostępny. Oryginalny katalog fotografii jest niedostępny lub zmieniony: '+str(exc))
             if self.source_material:
                 self.recursive_photographs.set(self.source_material.data['recursive'])
                 self.set_info.set(self.source_material.root.name)
                 self.selected_folder.set(str(self.source_material.root))
                 self.refresh_material_reference()
+            self.saved_show_info.set('Zapisany pokaz: '+self.saved_show_name()+' · '+str(path))
             self.refresh_plan()
             return True
 
@@ -796,7 +957,9 @@ def make_app(legacy, args, parent=None):
         def open_prepared(self):
             if self.mode in ACTIVE_MODES or self._post_roll_hold:return
             self.close_calibration()
-            path=filedialog.askdirectory(parent=self.window,title='Otwórz folder prepared_* i kliknij „Wybierz folder”',initialdir=str(self.prepared if self.prepared else DEFAULT_EXPERIMENT),mustexist=True)
+            saved=prefs.get_context('prepared','')
+            initial=prefs.readable_directory(self.prepared or saved) or prefs.readable_directory(DEFAULT_EXPERIMENT) or Path.home()
+            path=filedialog.askdirectory(parent=self.window,title='Wybierz zapisany pokaz (folder z manifest.json)',initialdir=str(initial),mustexist=True)
             if not path:return
             self._selection_generation+=1;generation=self._selection_generation
             self._selection_loading=True;self.refresh_plan()
@@ -812,12 +975,14 @@ def make_app(legacy, args, parent=None):
             self.status.set('Sprawdzam zestaw: '+Path(path).name+'…')
 
         def begin_countdown(self,resume=None):
+            phone=getattr(self.window._root(),'_alpr_phone_connection',None)
+            if phone is not None and phone.before_experiment(lambda:self.begin_countdown(resume),self.status.set):return
             if self.mode in ACTIVE_MODES or self._opening_viewer:return
             if self._post_roll_hold:self.status.set('Zakończ nagrywanie na telefonie i naciśnij STOP przed kolejnym pokazem.');return
             if self._selection_loading or self._selection_error:self.status.set(self._selection_error or 'Trwa sprawdzanie wybranego zestawu.');return
             if not resume and self.prepared is None and self.source_material is not None:
                 return self.prepare_material(start_after=True)
-            reuse_preview=bool(not resume and self.calibration_preview and self.manifest['layout'].get('layout_version') in markers.EDGE_LAYOUTS)
+            reuse_preview=bool(not resume and self.calibration_preview and self.manifest and self.manifest['layout'].get('layout_version') in markers.EDGE_LAYOUTS)
             if not reuse_preview:self.close_calibration()
             try:
                 if resume:
@@ -833,11 +998,13 @@ def make_app(legacy, args, parent=None):
                 if self.gt_preflight['mode']=='invalid':raise ValueError('Niezgodne GT. Wybierz jawnie nowy plan bez GT albo wskaż poprawne przygotowanie.')
                 if not reference.display_ready(self.manifest):raise ValueError('NO_GO: nierozstrzygnięte wyjątki referencji.')
                 self.monitor=self._select_monitor()
+                self.station_start_gate(self.manifest,self.monitor)
                 monitor_dpi.validate_final_monitor(self.monitor,self.manifest['layout'])
                 # No new research run until the actual HWND/Canvas raster is proven.
                 if reuse_preview and self.calibration_preview and self.viewer is not None:
                     previous=self.calibration_preview['previous'];self.calibration_preview=None;self.mode=previous['mode']
-                    self.calibration_btn.configure(text='Sprawdź kadr na ekranie');self.viewer.bind('<Escape>',lambda _:self.abort());self.viewer.protocol('WM_DELETE_WINDOW',self.abort)
+                    self.trial_close_btn.destroy()
+                    self.calibration_btn.configure(text='Plansza kalibracji');self.viewer.bind('<Escape>',lambda _:self.abort());self.viewer.protocol('WM_DELETE_WINDOW',self.abort)
                     if self._viewer_geometry is not None:monitor_dpi.final_window_geometry(self.viewer,self.canvas,self.monitor)
                 else:self._dispose_viewer();self._make_viewer(self.monitor)
                 self.run=PresentationRun(self.prepared,self.manifest,resume=resume)
@@ -846,6 +1013,8 @@ def make_app(legacy, args, parent=None):
                 self.cache=PreparedFrames(self.material,self.manifest,self.run.manifest_sha,self.run.state['run_id'])
                 self.cache.request(self.run.next_index);self.cache.request(self.run.next_index+1)
                 self.mode='COUNTDOWN';self.stop_btn.configure(text='STOP')
+                self.status.set('Trwa pokaz. Zatrzymanie zachowa dziennik; wznowienie utworzy kolejny segment.')
+                self.clock.set('Odliczanie do pierwszej fotografii…')
                 self.calibration_btn.configure(state='disabled')
                 self.dwell_entry.configure(state='disabled')
                 origin=self.run.replace(lambda:self._show_countdown(self.manifest['countdown_seconds']),phase='COUNTDOWN',reason='COUNTDOWN',display_token=self._countdown_token())
@@ -924,6 +1093,8 @@ def make_app(legacy, args, parent=None):
                 self.canvas.delete('all');self.canvas.configure(bg='black');self.canvas.update_idletasks();self.photos=[]
 
         def abort(self):
+            if self.usb_preview is not None:
+                self.stop_usb_preview();return
             if self.calibration_preview is not None:
                 self.close_calibration();return
             self._generation+=1;self._pending_start=False
@@ -939,6 +1110,10 @@ def make_app(legacy, args, parent=None):
             self.dwell_entry.configure(state='normal')
             total=len(self.manifest['exposures']) if self.manifest else 0
             self.status.set(f'Pokaz zakończony {total}/{total}. Plansza zamknięta; dziennik COMPLETED zachowany.' if completed else 'Przerwany przebieg zachowany. Wznowienie tworzy jawny segment; nie powtarza częściowej ekspozycji.')
+            if not self.run:
+                self.mode='IDLE';self.status.set('Pokaz nie został uruchomiony. Możesz zmienić ustawienia.')
+            self.clock.set('Zakończono wszystkie fotografie.' if completed else
+                'Wznowienie: nowy segment od następnej fotografii. Częściowa ekspozycja nie będzie ponawiana.' if self.run else '')
             self._dispose_viewer()
             self.refresh_plan()
             if error or (self.run and self.run.log_error):
@@ -963,8 +1138,9 @@ def make_app(legacy, args, parent=None):
                 scroll=ttk.Scrollbar(win,orient='horizontal',command=table.xview);table.configure(xscrollcommand=scroll.set)
                 table.pack(fill='both',expand=True);scroll.pack(fill='x')
                 def save():
-                    path=filedialog.asksaveasfilename(parent=win,initialfile='presentation_timeline.csv',defaultextension='.csv')
-                    if path:timeline.export_csv(path,rows)
+                    path=filedialog.asksaveasfilename(parent=win,initialdir=str(prefs.initial_directory(kind='export_folder')),initialfile='presentation_timeline.csv',defaultextension='.csv')
+                    if path:
+                        timeline.export_csv(path,rows);prefs.remember_context(export_folder=str(Path(path).parent))
                 ttk.Button(win,text='Eksportuj CSV',command=save).pack(pady=8)
             except Exception as exc:self.status.set(str(exc))
 
@@ -975,7 +1151,10 @@ def make_app(legacy, args, parent=None):
 
         def import_android(self,*,archive=None,run=None,reference_path=None):
             if self.mode in ACTIVE_MODES:return
-            archive=archive or filedialog.askopenfilename(parent=self.window,title='Eksport Androida',filetypes=[('ALPR','*.alprsession *.zip')])
+            missing=prefs.unavailable_directory()
+            if not archive and missing:
+                messagebox.showwarning('Ostatni folder jest niedostępny',missing+'\nWybierz folder z sesją telefonu.',parent=self.window)
+            archive=archive or filedialog.askopenfilename(parent=self.window,title='Eksport Androida',initialdir=str(prefs.initial_directory()),filetypes=[('ALPR','*.alprsession *.zip')])
             if not archive:return
             self.manual_run_btn.pack_forget();self._unmatched_archive=None
             from ..ranking.final180_mobile import analyze_import,locate_run
@@ -1004,6 +1183,7 @@ def make_app(legacy, args, parent=None):
                     self.status.set('Nie udało się jednoznacznie odnaleźć pokazu. Możesz użyć „Wskaż ręcznie”; nieudowodnione przypisania pozostaną N/A.')
                     logging.warning('FINAL: automatyczne powiązanie runu: %s',result['match']);return
                 path=result['path'];selected=result['run']
+                prefs.remember_successful_import([archive])
                 self.status.set('Wyniki pokazu i ocena GT: '+str(path))
                 panel=FinalResultsWindow(self.window,path,on_reference=lambda chosen=None:self.import_android(archive=archive,run=selected,reference_path=chosen) if chosen else self.edit_analysis_gt(path,archive,selected),on_manual=getattr(self,'manual_review_callback',None))
                 self.result_windows.append(panel)
@@ -1036,7 +1216,13 @@ def make_app(legacy, args, parent=None):
             return editor
 
         def _close(self):
-            self.abort();self.closed=True;self.material_preview.dispose();self.workers.shutdown(wait=False,cancel_futures=True);self.window.destroy()
+            if self.closed:return True
+            self.abort()
+            if self.mode=='ERROR':return False  # Retain the controller if its journal could not be saved.
+            self.closed=True
+            if getattr(self,'_poll_id',None):self.window.after_cancel(self._poll_id);self._poll_id=None
+            self.material_preview.dispose();self.workers.shutdown(wait=False,cancel_futures=True);self.window.destroy()
+            return True
     return FinalApp()
 
 
@@ -1044,9 +1230,7 @@ def accepted_arguments(overrides=None):
     """Shared defaults for the existing launcher and Desktop action."""
     evidence=Path(__file__).resolve().parents[2]/'output/F6_FINAL180_DESKTOP_20261112_001'
     from ..config import SESSION
-    default_pointer=evidence.parent/'F6_OPERATOR_DWELL_20261112_001/prepared_path.txt'
-    prepared=SESSION.get('final_presentation','prepared_path','') if SESSION else ''
-    if not prepared and default_pointer.is_file():prepared=default_pointer.read_text('utf-8').strip()
+    prepared=prefs.saved_presentation()
     # A missing saved preparation must be reported, not silently replaced.
     overrides=list(overrides or [])
     if any(s in ('--positives','--xml') or s.startswith(('--positives=','--xml=')) for s in overrides):prepared=''
@@ -1061,7 +1245,16 @@ def accepted_arguments(overrides=None):
 
 
 def open_from_desktop(parent):
-    return main(accepted_arguments(),parent=parent)
+    # Main menu and report browser share the same existing presentation window.
+    owner=parent._root()
+    if getattr(owner,'_alpr_tools_closing',False):raise ValueError('Desktop kończy pracę — wyświetlarka jest zamykana.')
+    app=getattr(owner,'_alpr_final_presentation',None)
+    if app is not None and not app.closed and app.window.winfo_exists():
+        app.window.deiconify();app.window.lift();app.window.focus_set()
+        return app
+    app=main(accepted_arguments(),parent=owner)
+    owner._alpr_final_presentation=app
+    return app
 
 
 def authentic_final_bundle(bundle):
@@ -1129,6 +1322,9 @@ def main(argv=None,*,parent=None):
             if isinstance(exc,PreparedSelectionError):logging.getLogger(__name__).warning('FINAL saved selection rejected: %s',exc)
             else:logging.getLogger(__name__).exception('FINAL saved preparation could not be loaded')
             app.selection_failed(args.prepared,exc)
+            app.window.after_idle(app.open_prepared)
+    elif not args.positives:
+        app.restore_material()
     if explicit_dwell:app.dwell.set(str(args.dwell))
     if parent is None:app.window.mainloop()
     return app

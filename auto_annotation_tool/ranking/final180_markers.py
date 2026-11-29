@@ -11,6 +11,7 @@ import re
 import cv2
 import numpy as np
 from PIL import Image, ImageOps
+from . import presentation_profile
 
 GEOMETRY_POLICY = dict(id='f6_aruco4_redundant_corners_v1', dictionary='DICT_4X4_50',
     marker_ids=[0,1,2,3], min_marker_edge_camera_px=18, max_reprojection_px=2.5,
@@ -295,14 +296,7 @@ def project(points, matrix):
 
 
 def photo_placement(size, board):
-    l,t,r,b=board['photo_rect'];w,h=size
-    inset=board.get('image_inset_px',0);l+=inset;t+=inset;r-=inset;b-=inset
-    if w/h>(r-l)/(b-t):out_w,out_h=r-l,round(h/w*(r-l))
-    else:out_w,out_h=round(w/h*(b-t)),b-t
-    x=l+(r-l-out_w)//2;y=t+(b-t-out_h)//2
-    return dict(rect=[x,y,x+out_w,y+out_h],source_size=[w,h],scale_x=out_w/w,scale_y=out_h/h,
-        letterbox=[x-board['photo_rect'][0],y-board['photo_rect'][1],board['photo_rect'][2]-x-out_w,board['photo_rect'][3]-y-out_h],
-        oriented_photo_to_tv=[[out_w/w,0,x],[0,out_h/h,y],[0,0,1]])
+    return presentation_profile.photo_placement(size, board)
 
 
 def token(manifest_sha, run_id, exposure_id, phase):
@@ -334,9 +328,7 @@ def render(image, board, payload):
         canvas.paste('white',(l,t,r,b));canvas.paste(qr,(l+(r-l-qr.width)//2,t+(b-t-qr.height)//2))
     placement=None
     if image is not None:
-        oriented=ImageOps.exif_transpose(image).convert('RGB')
-        placement=photo_placement(oriented.size,board);l,t,r,b=placement['rect']
-        canvas.paste(oriented.resize((r-l,b-t),Image.Resampling.LANCZOS),(l,t))
+        placement=presentation_profile.paste_photo(canvas,image,board)
     return canvas,placement
 
 
@@ -475,3 +467,119 @@ def transform_gt(quad, image_size, board, decoded):
     matrix=np.asarray(decoded['matrix_tv_to_camera'])@np.asarray(fit['oriented_photo_to_tv'])
     return project(quad,matrix).tolist(),dict(photo_fit=fit,matrix_photo_to_camera=matrix.tolist(),
         inference_transform='UNCHANGED_CROP_ONLY_TRANSLATION',H_TV_in_inference='NOT_APPLIED')
+
+
+def plate_pixel_sizes(state, image_metadata, board, *, frame=None, exposure_id=None,station=None,matched_attempts=None):
+    """Read-only sizes from the existing GT and qualified, same-frame geometry.
+
+    This does not score detections, select an MT attempt or set a small-plate
+    threshold. Edge order is retained; no points are repaired or synthesized.
+    """
+    from .mobile_pose_metrics import validate_mt_quad
+    def na(reason):return dict(status='N/A',reason=reason)
+    def measure(quad,size,*,bounded=True):
+        if bounded:q=validate_mt_quad(quad,*size)
+        else:
+            q=np.asarray(quad,dtype=float)
+            if q.shape!=(4,2) or not np.isfinite(q).all():raise ValueError('Nieprawidłowy rzut tablicy.')
+            low=q.min(axis=0);span=np.maximum(q.max(axis=0)-low,1)
+            validate_mt_quad((q-low).tolist(),*span)  # validate convexity without clipping/reordering
+        edges=[math.dist(q[i],q[(i+1)%4]) for i in range(4)]
+        return dict(status='MEASURED',reason='',quad=[list(p) for p in q],edge_px=edges,
+            width_px=(edges[0]+edges[2])/2,height_px=(edges[1]+edges[3])/2,
+            bbox_width_px=max(p[0] for p in q)-min(p[0] for p in q),
+            bbox_height_px=max(p[1] for p in q)-min(p[1] for p in q),
+            area_px2=abs(sum(q[i][0]*q[(i+1)%4][1]-q[(i+1)%4][0]*q[i][1] for i in range(4)))/2)
+    size=[image_metadata['width'],image_metadata['height']]
+    fit=photo_placement(size,board)
+    rows=[]
+    for obj in state.get('objects',[]):
+        result=dict(plate_id=obj['object_id'],source_sha256=image_metadata.get('source_file_sha256'),
+            exposure_id=exposure_id,manual_small_plate_tag='NOT_A_MEASUREMENT',
+            width_height_definition='MEAN_OF_OPPOSING_EDGES_01_23_AND_12_30_IN_SAVED_ORDER',
+            original=na('RAW_ORIENTATION_MISSING'),source=na('GT_QUAD_MISSING'),tv=na('GT_QUAD_MISSING'),camera=na('QUALIFIED_SAME_FRAME_CALIBRATION_MISSING'),
+            camera_forecast=na('STATION_PROJECTION_NOT_AVAILABLE'),mt_tensor=na('QUALIFIED_MT_PREPROCESSING_MISSING'),
+            roi_visibility=na('RECORDED_MT_ROI_MISSING'),mz_crop=na('QUALIFIED_RECORDED_MZ_CROP_MISSING'),
+            presentation_profile=presentation_profile.descriptor(board),photo_placement=fit)
+        rows.append(result)
+        try:
+            quad=obj.get('quad')
+            if obj.get('geometry_kind','EXACT_QUAD')!='EXACT_QUAD' or obj.get('geometry_status','EXACT')!='EXACT':
+                raise ValueError('GT_QUAD_NOT_EXACT')
+            space=obj.get('coordinate_space',state.get('coordinate_space',image_metadata.get('coordinate_space','exif_transposed_source_pixels')))
+            if space=='raw_file_pixels':
+                raw_size=image_metadata['raw_size'];measure(quad,raw_size)
+                exif=presentation_profile.transformation(raw_size,image_metadata['exif_orientation'],board)
+                if exif['source_size']!=size:raise ValueError('MATERIAL_EXIF_GEOMETRY_MISMATCH')
+                quad=project(quad,exif['original_photo_to_oriented']).tolist()
+            elif space!='exif_transposed_source_pixels':raise ValueError('GT_COORDINATE_SPACE_UNPROVEN')
+            result['source']=measure(quad,size)
+            result['source']['coordinate_space']='exif_transposed_source_pixels'
+            result['tv']=measure(project(quad,fit['oriented_photo_to_tv']).tolist(),[board['width'],board['height']])
+        except (ValueError,TypeError,KeyError) as exc:
+            for key in ('original','source','tv','camera'):result[key]=na('GT_GEOMETRY_UNQUALIFIED: '+str(exc))
+            continue
+        if image_metadata.get('raw_size') and image_metadata.get('exif_orientation') is not None:
+            try:
+                transform=presentation_profile.transformation(image_metadata['raw_size'],image_metadata['exif_orientation'],board)
+                if transform['source_size']!=size:raise ValueError('MATERIAL_EXIF_GEOMETRY_MISMATCH')
+                raw_quad=project(quad,np.linalg.inv(transform['original_photo_to_oriented'])).tolist()
+                result['original']=measure(raw_quad,image_metadata['raw_size'])
+                result['original']['coordinate_space']='raw_file_pixels'
+                result['original_photo_to_tv']=transform['original_photo_to_tv']
+            except (ValueError,TypeError,np.linalg.LinAlgError) as exc:result['original']=na(str(exc))
+        if station:
+            try:
+                from . import station_geometry
+                station_geometry.validate_profile(station)
+                measured=station.get('actual_measurement') or {}
+                if station['status']!='VERIFIED' or not measured:raise ValueError('STATION_NOT_VERIFIED')
+                forecast=project(result['tv']['quad'],measured['H_TV_to_camera']).tolist()
+                result['camera_forecast']=dict(measure(forecast,measured['frame_size'],bounded=False),status='PREDICTED',
+                    basis='SAVED_STATION_NOT_CURRENT_FRAME',station_sha256=station['sha256'])
+            except (ValueError,KeyError,TypeError) as exc:result['camera_forecast']=na(str(exc))
+        decoded=(frame or {}).get('marker_decoding') or {}
+        if not frame or frame.get('identity_status')!='PASS' or frame.get('exposure_id')!=exposure_id:
+            result['camera']=na('SOURCE_EXPOSURE_NOT_VERIFIED');continue
+        # MT input/ROI eligibility is not the calibration of the full camera
+        # image. A plate can have a known pixel size even outside the MT crop.
+        if decoded.get('status')!='PASS':
+            result['camera']=na(decoded.get('reason') or 'CALIBRATION_NOT_QUALIFIED');continue
+        if decoded.get('exposure_id')!=exposure_id or decoded.get('source_image_size')!=frame.get('image_size'):
+            result['camera']=na('CALIBRATION_SOURCE_BINDING_MISMATCH');continue
+        try:
+            q,chain=transform_gt(quad,size,board,decoded)
+            result['camera']=measure(q,frame['image_size'])
+            result['camera'].update(frame_key=frame['frame_key'],source_image=frame.get('source_image'),
+                source_stamp=frame.get('source_stamp'),transform_chain=chain,
+                calibration_policy=decoded.get('policy'),reprojection_max_px=decoded.get('reprojection_max_px'),
+                mt_geometry_status=frame.get('geometry_status'),mt_geometry_reason=frame.get('geometry_reason'))
+            region=frame.get('input_region')
+            if region:
+                from .mobile_pose_metrics import _clip_convex
+                clipped=_clip_convex(q,rect_points(region).tolist())
+                visible=abs(float(cv2.contourArea(np.asarray(clipped,dtype=np.float32)))) if len(clipped)>=3 else 0.
+                result['roi_visibility']=dict(status='MEASURED',reason='',input_region=region,visible_polygon_camera=clipped,
+                    visible_area_px2=visible,full_area_px2=result['camera']['area_px2'],
+                    visible_fraction=min(1.,visible/result['camera']['area_px2']),clipped=not all(region[0]<=x<=region[2] and region[1]<=y<=region[3] for x,y in q))
+            from .station_geometry import validate_mt_preprocessing
+            inputs=frame.get('actual_mt_inputs') or []
+            transforms=[]
+            for record in inputs:
+                if record.get('status')!='WRITTEN':continue
+                try:transforms.append((validate_mt_preprocessing(record),record))
+                except (ValueError,KeyError,TypeError) as exc:result['mt_tensor']=na(str(exc))
+            if transforms:
+                first,record=transforms[0]
+                if any(not np.array_equal(first,t) for t,_ in transforms):result['mt_tensor']=na('MULTIPLE_DIFFERENT_MT_PREPROCESSING_TRANSFORMS')
+                else:
+                    projected=project(q,first).tolist()
+                    result['mt_tensor']=dict(measure(projected,[record['input_width'],record['input_height']],bounded=False),
+                        coordinate_space='mt_tensor_pixel_edges',camera_to_mt=first,input_geometry=record['input_geometry'],
+                        input_entry=record.get('entry'),input_sha256=record.get('sha256'),
+                        visibility=result['roi_visibility'],geometry_only='FULL_PROJECTED_OBJECT_DISTINCT_FROM_VISIBLE_PART')
+            aid=(matched_attempts or {}).get(obj['object_id'])
+            crop=(frame.get('mz_crop_sizes') or {}).get(aid)
+            if crop:result['mz_crop']=dict(crop,attempt_id=aid)
+        except (ValueError,KeyError,TypeError) as exc:result['camera']=na('CAMERA_PROJECTION_UNQUALIFIED: '+str(exc))
+    return rows

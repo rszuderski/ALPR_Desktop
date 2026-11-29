@@ -1324,6 +1324,7 @@ class AutoAnnotationApp:
         except Exception as e:
             logger.error(f"Krytyczny błąd budowania zakładek GUI: {e}")
 
+
     def _create_menu(self):
         palette = self.palette
 
@@ -1443,8 +1444,24 @@ class AutoAnnotationApp:
         )
 
         make_menu_button(
-            "Integracje",
+            "Narzędzia",
             lambda: [
+                {
+                    "kind": "command",
+                    "label": "Sortownia fotografii",
+                    "command": self._open_photo_sorter_from_menu,
+                },
+                {
+                    "kind": "command",
+                    "label": "Wyświetlarka TV",
+                    "command": self._open_tv_presentation_from_menu,
+                },
+                {
+                    "kind": "command",
+                    "label": "Połączenie z telefonem",
+                    "command": self._open_phone_connection_from_menu,
+                },
+                {"kind": "separator"},
                 {
                     "kind": "command",
                     "label": "Eksport mobilny",
@@ -1735,6 +1752,31 @@ class AutoAnnotationApp:
         except Exception:
             _open_after_menu_event()
         return None
+
+    def _open_photo_sorter_from_menu(self):
+        if self._closing_in_progress:return None
+        from ..ranking import sorter_bridge
+        try:
+            from .phone_connection import owner_for
+            sorter_bridge.set_preview_owner(owner_for(self.root).bridge.environment)
+            process = sorter_bridge.launch()
+            self.update_status("Sortownia fotografii — ostatni projekt i profil stanowiska.")
+            return process
+        except (OSError, ValueError) as exc:
+            return self.themed_info("Sortownia fotografii", str(exc), parent=self.root, tone="error")
+
+    def _open_phone_connection_from_menu(self):
+        if self._closing_in_progress:return None
+        from .phone_connection import open_from_desktop
+        return open_from_desktop(self.root)
+
+    def _open_tv_presentation_from_menu(self):
+        if self._closing_in_progress:return None
+        from .final180_tv import open_from_desktop
+        try:
+            return open_from_desktop(self.root)
+        except Exception as exc:
+            return self.themed_info("Wyświetlarka TV", str(exc), parent=self.root, tone="error")
 
     def _open_mobile_report_browser_from_menu(self):
         try:

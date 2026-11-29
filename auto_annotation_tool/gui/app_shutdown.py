@@ -4,6 +4,7 @@
 """Sprzątanie runtime i bezpieczne zamykanie aplikacji."""
 
 import gc
+import time
 import tkinter as tk
 from tkinter import messagebox
 
@@ -216,6 +217,50 @@ def _on_closing(self):
                 self._closing_in_progress = False
                 return
 
+        # Close the existing tool controllers before deleting Tk windows.
+        # In particular, destroying a Toplevel bypasses WM_DELETE_WINDOW.
+        self.root._alpr_tools_closing = True
+        presenter = getattr(self.root, "_alpr_final_presentation", None)
+        if presenter is not None and not presenter.closed:
+            if presenter._close() is False:
+                raise OSError("Wyświetlarka nie potwierdziła zapisu. Sprawdź komunikat w jej oknie.")
+        _wait_for_integrated_tools(self, time.monotonic() + 60)
+    except Exception as exc:
+        _tool_close_failed(self, exc)
+
+
+def _tool_close_failed(self, error):
+    from ..ranking import sorter_bridge
+    sorter_bridge.cancel_shutdown()
+    self.root._alpr_tools_closing = False
+    self._closing_in_progress = False
+    logger.error("Nie zakończono zamykania narzędzi: %s", error)
+    messagebox.showerror("Zamykanie narzędzi", str(error) + "\nDesktop pozostaje otwarty; praca jest zachowana.", parent=self.root)
+
+
+def _wait_for_integrated_tools(self, deadline):
+    from ..ranking import sorter_bridge
+    try:
+        phone=getattr(self.root,'_alpr_phone_connection',None)
+        if phone is not None and not phone.shutdown():
+            if time.monotonic()>=deadline:raise TimeoutError('Konektor telefonu nie zakończył zamykania.')
+            self.root.after(100,lambda:_wait_for_integrated_tools(self,deadline))
+            return
+        if sorter_bridge.request_close():
+            if phone is not None:phone.finish_shutdown()
+            _finish_closing(self)
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Sortownia nie zakończyła zamykania. Sprawdź jej komunikat zapisu i ponów zamknięcie Desktopu.")
+        self.update_status("Zamykam Sortownię — czekam na zapis projektu i szkicu…")
+        self.root.after(100, lambda: _wait_for_integrated_tools(self, deadline))
+    except Exception as exc:
+        _tool_close_failed(self, exc)
+
+
+def _finish_closing(self):
+    """Original Desktop cleanup, reached only after the owned tools close."""
+    try:
         try:
             self._save_active_main_tab_preference()
         except Exception:

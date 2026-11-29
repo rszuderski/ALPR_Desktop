@@ -75,7 +75,7 @@ def test_native_preview_lifecycle_and_both_panel_entrypoints(tmp_path,monkeypatc
         original_status=app.status.get();original_mode=app.mode
         app.show_calibration()
         assert app.mode=='CALIBRATION' and app.run is None and app.cache is None and app.pending_id is None
-        assert str(app.calibration_btn.cget('text'))=='Zamknij planszę'
+        assert str(app.calibration_btn.cget('text'))=='Zamknij próbę'
         assert app.viewer.bind('<space>')=='' and app.viewer.bind('<Escape>')
         identity=deepcopy(app.calibration_preview['identity']);root.update()
         assert app.calibration_preview['identity']==identity and not (d/'runs').exists()
@@ -89,8 +89,9 @@ def test_native_preview_lifecycle_and_both_panel_entrypoints(tmp_path,monkeypatc
         for mode in tv.ACTIVE_MODES:
             app.mode=mode;app.show_calibration();assert app.viewer is None
         app.mode='IDLE';app.monitors[0]['w']=1280;app.show_calibration()
-        assert app.viewer is None and 'przeskalowana' in app.status.get()
+        assert app.viewer is None and 'Wybierz ekran ponownie' in app.status.get()
         app.monitors[0]['w']=1920
+        app.refresh_monitors();app.screen_choice.set(app.monitor_names[0])
         app.show_calibration();app.loaded(d);assert app.calibration_preview is None and app.viewer is None
         app.show_calibration();app.screen_choice.set(app.monitor_names[0]);assert app.calibration_preview is None
         app.show_calibration();preview_id=app.calibration_preview['identity']['technical_id']
@@ -107,8 +108,10 @@ def test_native_preview_lifecycle_and_both_panel_entrypoints(tmp_path,monkeypatc
         app.abort()
         assert all(photo.digest(p)==sha for p,sha in protected.items())
         # Existing app action delegates to the same function used by the launcher.
-        calls=[];monkeypatch.setattr(tv,'main',lambda argv,**kwargs:calls.append((argv,kwargs)) or NS(window=NS(winfo_exists=lambda:True)))
-        tv.open_from_desktop(root);assert calls[0]==(tv.accepted_arguments(),dict(parent=root))
-        browser=NS(window=root);MobileReportBrowser.open_final_presentation(browser)
-        assert calls[1]==calls[0]
+        calls=[];window=NS(winfo_exists=lambda:True,deiconify=lambda:None,lift=lambda:None,focus_set=lambda:None)
+        monkeypatch.setattr(tv,'main',lambda argv,**kwargs:calls.append((argv,kwargs)) or NS(window=window,closed=False))
+        opened=tv.open_from_desktop(root);assert calls[0]==(tv.accepted_arguments(),dict(parent=root))
+        report_window=tk.Toplevel(root);report_window.withdraw()
+        browser=NS(window=report_window);MobileReportBrowser.open_final_presentation(browser)
+        assert browser._final_presentation is opened and len(calls)==1
     finally:app._close();root.destroy()

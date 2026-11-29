@@ -5,11 +5,14 @@ their existing Canvas and F3 owners.
 """
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, font
+from types import SimpleNamespace
 import weakref
 from PIL import Image, ImageTk
 
 from ..gt_pack import _atomic_write_json
+from . import mobile_import_preferences as prefs
+from .app_tooltips import schedule_simple_tooltip, hide_simple_tooltip
 
 BG = '#f1f4f3'
 CARD = '#ffffff'
@@ -21,6 +24,62 @@ ACCENT = '#22684f'
 def wrapping(label):
     label.bind('<Configure>', lambda e: label.configure(wraplength=max(80,e.width-4)), add='+')
     return label
+
+
+def detail_tooltip(widget, value):
+    owner=SimpleNamespace(root=widget.winfo_toplevel(),palette={'panel':CARD,'fg':TEXT,'guide':'#c8d2cd'})
+    widget.bind('<Enter>',lambda _:schedule_simple_tooltip(owner,widget,value.get()),add='+')
+    for event in ('<Leave>','<ButtonPress-1>','<Destroy>'):
+        widget.bind(event,lambda _:hide_simple_tooltip(owner),add='+')
+
+
+def ellipsis_label(parent, variable, *, style='PhotoShow.Muted.TLabel'):
+    label=ttk.Label(parent,width=1,style=style)
+    def update(*_):
+        if not label.winfo_exists():return
+        full=variable.get();available=max(20,label.winfo_width()-6)
+        face=font.Font(root=label,font=ttk.Style(label).lookup(style,'font'))
+        text=full
+        while text and face.measure(text+('…' if text!=full else ''))>available:text=text[:-1]
+        label.configure(text=text+('…' if text!=full else ''))
+    token=variable.trace_add('write',update)
+    label.bind('<Configure>',update,add='+')
+    label.bind('<Destroy>',lambda _:variable.trace_remove('write',token),add='+')
+    detail_tooltip(label,variable)
+    return label
+
+
+class ScrollPanel:
+    """A local scroll area; no global wheel binding or font-size workaround."""
+    def __init__(self,parent):
+        self.frame=ttk.Frame(parent,style='PhotoShow.TFrame')
+        self.frame.columnconfigure(0,weight=1);self.frame.rowconfigure(0,weight=1)
+        self.canvas=tk.Canvas(self.frame,highlightthickness=0,bg=BG,width=310)
+        self.canvas.grid(row=0,column=0,sticky='nsew')
+        self.bar=ttk.Scrollbar(self.frame,orient='vertical',command=self.canvas.yview)
+        self.bar.grid(row=0,column=1,sticky='ns')
+        self.canvas.configure(yscrollcommand=self.bar.set)
+        self.content=ttk.Frame(self.canvas,style='PhotoShow.TFrame');self.content.columnconfigure(0,weight=1)
+        self.item=self.canvas.create_window(0,0,window=self.content,anchor='nw')
+        self.canvas.bind('<Configure>',lambda e:self.canvas.itemconfigure(self.item,width=e.width))
+        self.content.bind('<Configure>',lambda _:self.canvas.configure(scrollregion=self.canvas.bbox('all')))
+
+    def install(self):
+        def wheel(event):
+            if self.content.winfo_height()>self.canvas.winfo_height():
+                self.canvas.yview_scroll(-1 if event.num==4 else 1 if event.num==5 else -int(event.delta/120),'units')
+                return 'break'
+        def focus(event):
+            top=event.widget.winfo_rooty()-self.content.winfo_rooty()
+            bottom=top+event.widget.winfo_height();height=self.content.winfo_height()
+            visible_top=self.canvas.canvasy(0);visible_bottom=visible_top+self.canvas.winfo_height()
+            if top<visible_top:self.canvas.yview_moveto(max(0,top-8)/height)
+            elif bottom>visible_bottom:self.canvas.yview_moveto((bottom-self.canvas.winfo_height()+8)/height)
+        def bind(widget):
+            for event in ('<MouseWheel>','<Button-4>','<Button-5>'):widget.bind(event,wheel,add='+')
+            widget.bind('<FocusIn>',focus,add='+')
+            for child in widget.winfo_children():bind(child)
+        bind(self.content)
 
 
 class MaterialPreview:
@@ -39,7 +98,7 @@ class MaterialPreview:
         self.previous=ttk.Button(nav,text='←',width=4,command=lambda:self.move(-1),state='disabled')
         self.previous.grid(row=0,column=0,padx=(0,10))
         self.caption=tk.StringVar(value='Brak wybranych zdjęć')
-        self.caption_label=ttk.Label(nav,textvariable=self.caption,anchor='center',width=1,style='PhotoShow.Muted.TLabel')
+        self.caption_label=ellipsis_label(nav,self.caption)
         self.caption_label.grid(row=0,column=1,sticky='ew')
         self.next=ttk.Button(nav,text='→',width=4,command=lambda:self.move(1),state='disabled')
         self.next.grid(row=0,column=2,padx=(10,0))
@@ -132,11 +191,25 @@ def build(app):
     style=ttk.Style(app.window)
     style.configure('PhotoShow.TFrame',background=BG)
     style.configure('PhotoShow.Card.TFrame',background=CARD)
+    # Inner rows must not inherit the Desktop Card.TFrame border: their
+    # children otherwise cover parts of it and leave a broken outline.
+    style.configure('PhotoShow.Content.TFrame',background=CARD,borderwidth=0,relief='flat')
     style.configure('PhotoShow.TLabel',background=CARD,foreground=TEXT,font=('Segoe UI',10))
     style.configure('PhotoShow.Muted.TLabel',background=CARD,foreground=MUTED,font=('Segoe UI',9))
     style.configure('PhotoShow.Title.TLabel',background=BG,foreground=TEXT,font=('Segoe UI',18,'bold'))
     style.configure('PhotoShow.Section.TLabel',background=CARD,foreground=TEXT,font=('Segoe UI',11,'bold'))
     style.configure('PhotoShow.TCheckbutton',background=CARD,foreground=MUTED,font=('Segoe UI',9))
+    style.configure('PhotoShow.TButton',background='#eef1ef',foreground=TEXT,font=('Segoe UI',10),
+        borderwidth=1,padding=(10,6),bordercolor='#c7d0cb',lightcolor='#eef1ef',darkcolor='#eef1ef',focuscolor=TEXT)
+    style.map('PhotoShow.TButton',background=[('pressed','#d9e1dc'),('active','#e3e9e5'),('!disabled','#eef1ef')],
+        foreground=[('disabled','#8b9790'),('!disabled',TEXT)],bordercolor=[('focus',TEXT),('!focus','#c7d0cb')],
+        lightcolor=[('!disabled','#eef1ef')],darkcolor=[('!disabled','#eef1ef')])
+    style.configure('PhotoShow.TMenubutton',background='#eef1ef',foreground=TEXT,font=('Segoe UI',10),padding=(10,6),borderwidth=1)
+    style.map('PhotoShow.TMenubutton',background=[('active','#e3e9e5'),('!disabled','#eef1ef')],foreground=[('disabled','#8b9790'),('!disabled',TEXT)])
+    for kind in ('TEntry','TCombobox'):
+        style.configure('PhotoShow.'+kind,font=('Segoe UI',10),padding=5,borderwidth=1,fieldbackground=CARD,foreground=TEXT)
+        style.map('PhotoShow.'+kind,fieldbackground=[('readonly',CARD),('!disabled',CARD)],foreground=[('disabled','#8b9790'),('!disabled',TEXT)],
+            bordercolor=[('focus',TEXT),('!focus','#c7d0cb')],selectbackground=[('!disabled','#dde8e1')],selectforeground=[('!disabled',TEXT)])
     app.window.configure(background=BG)
     shell=ttk.Frame(app.window,padding=20,style='PhotoShow.TFrame');shell.pack(fill='both',expand=True)
     shell.columnconfigure(0,weight=1);shell.rowconfigure(1,weight=1)
@@ -149,33 +222,50 @@ def build(app):
     app.advanced_btn.grid(row=0,column=2,padx=(8,0))
     body=ttk.Frame(shell,style='PhotoShow.TFrame');body.grid(row=1,column=0,sticky='nsew')
     app.material_body=body
-    body.columnconfigure(0,weight=1,minsize=360);body.columnconfigure(1,minsize=310);body.rowconfigure(0,weight=1)
+    body.columnconfigure(0,weight=1,minsize=320);body.columnconfigure(1,minsize=310);body.rowconfigure(0,weight=1)
     left=ttk.Frame(body,padding=16,style='PhotoShow.Card.TFrame');left.grid(row=0,column=0,sticky='nsew',padx=(0,16))
     left.columnconfigure(0,weight=1);left.rowconfigure(2,weight=1)
     app.preview_title=tk.StringVar(value='Twoje fotografie')
-    ttk.Label(left,textvariable=app.preview_title,style='PhotoShow.Section.TLabel',width=1).grid(row=0,column=0,sticky='ew')
+    ellipsis_label(left,app.preview_title,style='PhotoShow.Section.TLabel').grid(row=0,column=0,sticky='ew')
     app.choose_material_btn=ttk.Button(left,text='Wybierz katalog…',command=app.choose_photographs)
     app.choose_material_btn.grid(row=0,column=1,padx=(10,0),sticky='e')
-    wrapping(ttk.Label(left,textvariable=app.selected_folder,style='PhotoShow.Muted.TLabel',width=1)).grid(row=1,column=0,columnspan=2,sticky='ew',pady=(6,0))
+    app.path_label=ellipsis_label(left,app.selected_folder)
+    app.path_label.grid(row=1,column=0,columnspan=2,sticky='ew',pady=(6,0))
     app.material_preview=MaterialPreview(app,left)
     app.recursive_checkbox=ttk.Checkbutton(left,text='Uwzględniaj podkatalogi przy wyborze materiału',
         variable=app.recursive_photographs,style='PhotoShow.TCheckbutton')
     app.recursive_checkbox.grid(row=4,column=0,columnspan=2,sticky='w',pady=(12,0))
-    sidebar=ttk.Frame(body,style='PhotoShow.TFrame');sidebar.grid(row=0,column=1,sticky='nsew');sidebar.columnconfigure(0,weight=1)
+    app.saved_show_info=tk.StringVar()
+    ellipsis_label(left,app.saved_show_info).grid(row=5,column=0,columnspan=2,sticky='ew',pady=(8,0))
+    app.sorter_btn=ttk.Button(left,text='Sortownia — wybór fotografii…',command=app.launch_sorter)
+    app.sorter_btn.grid(row=6,column=0,columnspan=2,sticky='w',pady=(8,0))
+    app.sidebar=ScrollPanel(body);app.sidebar.frame.grid(row=0,column=1,sticky='nsew')
+    sidebar=app.sidebar.content
     settings=ttk.Frame(sidebar,padding=16,style='PhotoShow.Card.TFrame');settings.grid(row=0,column=0,sticky='ew',pady=(0,12));settings.columnconfigure(0,weight=1)
     ttk.Label(settings,text='Ustawienia pokazu',style='PhotoShow.Section.TLabel').grid(row=0,column=0,sticky='w',pady=(0,12))
     ttk.Label(settings,text='Ekran wyświetlania',style='PhotoShow.TLabel').grid(row=1,column=0,sticky='w')
-    app.monitor_combo=ttk.Combobox(settings,textvariable=app.screen_choice,values=app.monitor_names,state='readonly',width=30,postcommand=app.refresh_monitors)
-    app.monitor_combo.grid(row=2,column=0,sticky='ew',pady=(5,14))
-    timing=ttk.Frame(settings,style='PhotoShow.Card.TFrame');timing.grid(row=3,column=0,sticky='ew');timing.columnconfigure(0,weight=1)
+    app.monitor_combo=ttk.Combobox(settings,textvariable=app.screen_choice,values=app.monitor_names,state='readonly',width=24,postcommand=app.refresh_monitors)
+    app.monitor_combo.grid(row=2,column=0,sticky='ew',pady=(5,4))
+    app.monitor_details=tk.StringVar();detail_tooltip(app.monitor_combo,app.monitor_details)
+    app.monitor_role=tk.StringVar()
+    wrapping(ttk.Label(settings,textvariable=app.monitor_role,style='PhotoShow.Muted.TLabel',width=1)).grid(row=3,column=0,sticky='ew',pady=(0,12))
+    timing=ttk.Frame(settings,style='PhotoShow.Content.TFrame');timing.grid(row=4,column=0,sticky='ew');timing.columnconfigure(0,weight=1)
     ttk.Label(timing,text='Czas zdjęcia',style='PhotoShow.TLabel').grid(row=0,column=0,sticky='w')
     app.dwell_entry=ttk.Entry(timing,textvariable=app.dwell,width=7,justify='right')
     app.dwell_entry.grid(row=0,column=1,padx=(12,6))
     ttk.Label(timing,text='s',style='PhotoShow.TLabel').grid(row=0,column=2)
     app.friendly_plan=tk.StringVar(value='Wybierz fotografie, aby obliczyć czas.')
-    wrapping(ttk.Label(settings,textvariable=app.friendly_plan,style='PhotoShow.Muted.TLabel',width=1)).grid(row=4,column=0,sticky='ew',pady=(10,12))
-    app.calibration_btn=ttk.Button(settings,text='Sprawdź kadr na ekranie',command=app.preview_calibration,state='disabled')
-    app.calibration_btn.grid(row=5,column=0,sticky='ew')
+    wrapping(ttk.Label(settings,textvariable=app.friendly_plan,style='PhotoShow.Muted.TLabel',width=1)).grid(row=5,column=0,sticky='ew',pady=(10,12))
+    app.calibration_btn=ttk.Button(settings,text='Plansza kalibracji',command=app.preview_calibration,state='disabled')
+    app.calibration_btn.grid(row=6,column=0,sticky='ew')
+    app.station_btn=ttk.Button(settings,text='Ustaw stanowisko…',command=app.open_station)
+    app.station_btn.grid(row=8,column=0,sticky='ew',pady=(6,0))
+    from .phone_connection import open_from_desktop as open_phone
+    app.phone_btn=ttk.Button(settings,text='Połączenie z telefonem…',command=lambda:open_phone(app.window))
+    app.phone_btn.grid(row=9,column=0,sticky='ew',pady=(6,0))
+    from .phone_connection import owner_for
+    app.phone_status=ttk.Label(settings,textvariable=owner_for(app.window).status,style='PhotoShow.Muted.TLabel',wraplength=290)
+    app.phone_status.grid(row=10,column=0,sticky='ew',pady=(6,0))
     refs=ttk.Frame(sidebar,padding=16,style='PhotoShow.Card.TFrame');refs.grid(row=1,column=0,sticky='ew',pady=(0,12));refs.columnconfigure(0,weight=1)
     ttk.Label(refs,text='Dane referencyjne',style='PhotoShow.Section.TLabel').grid(row=0,column=0,sticky='w')
     app.reference_caption=tk.StringVar(value='Opcjonalne — pokaz działa także bez oznaczeń.')
@@ -183,9 +273,25 @@ def build(app):
     app.edit_reference_btn=ttk.Button(refs,text='Utwórz oznaczenia',command=app.edit_material_reference,state='disabled')
     app.edit_reference_btn.grid(row=2,column=0,sticky='ew')
     app.reference_menu_btn=ttk.Menubutton(refs,text='Wczytaj / eksportuj…',state='disabled');app.reference_menu_btn.grid(row=3,column=0,sticky='ew',pady=(6,0))
-    menu=tk.Menu(app.reference_menu_btn,tearoff=False);app.reference_menu_btn.configure(menu=menu)
+    menu=tk.Menu(app.reference_menu_btn,tearoff=False);app.reference_menu_btn.configure(menu=menu);app.reference_menu=menu
     for title,command in (('Wczytaj istniejące GT',app.import_material_reference),('Pokaż powiązanie i zgodność',app.show_material_binding),('Eksportuj GT',app.export_material_reference)):
         menu.add_command(label=title,command=command)
+    app.reference_reason=tk.StringVar()
+    wrapping(ttk.Label(refs,textvariable=app.reference_reason,style='PhotoShow.Muted.TLabel',width=1)).grid(row=4,column=0,sticky='ew',pady=(8,0))
+    app.remember_folders=tk.BooleanVar(value=prefs.remember_enabled())
+    app.window.bind('<FocusIn>',lambda _:app.remember_folders.set(prefs.remember_enabled()),add='+')
+    def remember_changed():
+        prefs.set_remember_enabled(app.remember_folders.get())
+        if app.remember_folders.get():
+            if app.source_material:prefs.remember_material(app.source_material)
+            if app.prepared:prefs.remember_context(prepared=str(app.prepared),active='prepared')
+    ttk.Checkbutton(sidebar,text='Pamiętaj ostatnie foldery',variable=app.remember_folders,
+        command=remember_changed,style='PhotoShow.TCheckbutton').grid(row=2,column=0,sticky='ew',pady=(0,12))
+    app.sidebar.install()
+    def sidebar_width(_=None):
+        face=font.Font(root=app.window,family='Segoe UI',size=10)
+        app.sidebar.canvas.configure(width=max(310,face.measure('Ekran 1 — 1920 × 1080')+100))
+    app.window.bind('<<ThemeChanged>>',sidebar_width,add='+');sidebar_width()
     app.advanced=ttk.Frame(shell,padding=16,style='PhotoShow.Card.TFrame');app.advanced.grid(row=1,column=0,sticky='nsew');app.advanced.columnconfigure(1,weight=1);app.advanced.rowconfigure(6,weight=1)
     for row,(key,title) in enumerate((('xml','GT XML (opcjonalnie)'),('positives','Fotografie'),('negatives','Zdjęcia bez tablic (opcjonalnie)'),('output','Zapis nowych pokazów i raportów'))):
         ttk.Label(app.advanced,text=title,style='PhotoShow.TLabel').grid(row=row,column=0,sticky='w',padx=4,pady=3)
@@ -195,8 +301,9 @@ def build(app):
     ttk.Checkbutton(checks,text='Potwierdzam brak tablic w katalogu negatywów',variable=app.negative_confirmed,style='PhotoShow.TCheckbutton').pack(side='left')
     ttk.Checkbutton(checks,text='Nowy plan bez GT',variable=app.ignore_reference,style='PhotoShow.TCheckbutton').pack(side='right')
     extra=ttk.Frame(app.advanced,style='PhotoShow.Card.TFrame');extra.grid(row=5,column=0,columnspan=3,sticky='ew',pady=4)
-    for text,command in (('Sprawdź materiał',app.check),('Przygotuj nowy plan',app.prepare),('Wznów zapisany przebieg…',app.resume),('Oś czasu / CSV…',app.show_timeline)):
-        ttk.Button(extra,text=text,command=command).pack(side='left',padx=(0,6))
+    for i,(text,command) in enumerate((('Sprawdź materiał',app.check),('Przygotuj nowy plan',app.prepare),('Wznów zapisany przebieg…',app.resume),('Oś czasu / CSV…',app.show_timeline))):
+        extra.columnconfigure(i%2,weight=1)
+        ttk.Button(extra,text=text,command=command).grid(row=i//2,column=i%2,sticky='ew',padx=3,pady=3)
     app.details=tk.Text(app.advanced,wrap='word',height=3,font=('Segoe UI',9),background=CARD,foreground=MUTED,relief='flat')
     app.details.grid(row=6,column=0,columnspan=3,sticky='nsew',pady=6)
     wrapping(ttk.Label(app.advanced,textvariable=app.plan,style='PhotoShow.Muted.TLabel',width=1)).grid(row=7,column=0,columnspan=3,sticky='ew')
@@ -210,10 +317,19 @@ def build(app):
     app.clock_label=tk.Label(footer,textvariable=app.clock,bg=BG,fg=TEXT,font=('Segoe UI',10,'bold'),anchor='w',width=1)
     wrapping(app.clock_label).grid(row=1,column=0,sticky='ew',padx=(0,20))
     app.stop_btn=ttk.Button(footer,text='Zatrzymaj',command=app.abort,state='disabled');app.stop_btn.grid(row=0,column=1,rowspan=2,padx=(0,10));app.stop_btn.grid_remove()
-    app.start_btn=tk.Button(footer,text='Rozpocznij pokaz',command=app.begin_countdown,state='disabled',
+    app.new_show_btn=ttk.Button(footer,text='Nowy pokaz',command=app.begin_countdown)
+    app.new_show_btn.grid(row=0,column=1,rowspan=2,padx=(0,10));app.new_show_btn.grid_remove()
+    app.start_btn=tk.Button(footer,text='Rozpocznij pokaz',command=app.primary_action,state='disabled',
         bg=ACCENT,fg='white',activebackground='#194e3c',activeforeground='white',disabledforeground='#b7c8bf',
         font=('Segoe UI',11,'bold'),relief='flat',borderwidth=0,padx=22,pady=12,cursor='hand2')
     app.start_btn.grid(row=0,column=2,rowspan=2,sticky='e')
+    app.show_state=tk.StringVar(value='Wybierz materiał i ekran')
+    ttk.Label(settings,textvariable=app.show_state,style='PhotoShow.Section.TLabel').grid(row=7,column=0,sticky='ew',pady=(12,0))
+    def secondary_styles(widget):
+        styles={'TButton':'PhotoShow.TButton','TMenubutton':'PhotoShow.TMenubutton','TCombobox':'PhotoShow.TCombobox','TEntry':'PhotoShow.TEntry'}
+        if widget.winfo_class() in styles:widget.configure(style=styles[widget.winfo_class()])
+        for child in widget.winfo_children():secondary_styles(child)
+    secondary_styles(shell)
     def reference_changed(*_):
         value=app.reference_info.get().split('| GT:')[-1].strip()
         app.reference_caption.set(('Oznaczenia: '+value+'\n') if value else '' )
