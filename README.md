@@ -64,6 +64,11 @@ Menu **Narzędzia** otwiera istniejącą Sortownię, wyświetlarkę TV oraz wsp�
 [rszuderski/sortownia](https://github.com/rszuderski/sortownia) umieść w katalogu
 `menadzer_obrazow` obok katalogu Desktopu; nie jest kopiowana do tego repozytorium.
 
+Podgląd rzeczywistych klatek wymaga zgodnej wersji Sortowni z modułem
+`alpr_eval_sorter/live_preview.py`. Aktualizacja tego zależnego repozytorium
+nie jest częścią publikacji Desktop + Android. Starsza Sortownia zachowuje
+wybór offline; test połączenia obu modułów jest pomijany przy braku tej zależności.
+
 Do połączenia wystarczą Platform-Tools (`adb.exe`) i zgodny
 [ALPR Android](https://github.com/rszuderski/ALPR_Android). Na odblokowanym telefonie
 zaakceptuj debugowanie USB, otwórz podgląd kamery i wybierz **Podgląd USB** z menu.

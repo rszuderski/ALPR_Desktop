@@ -105,7 +105,7 @@ def test_real_loopback_bridge_and_sorter_client_latest_photo(monkeypatch):
     sorter=Path(__file__).resolve().parents[2]/'menadzer_obrazow'
     if not sorter.exists():pytest.skip('Local integrated Sortownia required')
     monkeypatch.syspath_prepend(str(sorter))
-    from alpr_eval_sorter.live_preview import LiveClient
+    LiveClient=pytest.importorskip('alpr_eval_sorter.live_preview', reason='Matching Sortownia USB module required for integration test').LiveClient
     profile=fixture_profile();monkeypatch.setattr(preview.station,'load',lambda _:deepcopy(profile))
     binding=dict(path='HOST_TEST',station_id=profile['station_id'],sha256=profile['sha256'])
     board={};drawn=[];events=[]
