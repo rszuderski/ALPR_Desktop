@@ -375,6 +375,7 @@ def summarize(rows, frames, manifest):
 
 def analyze_archive(prepared, archive_path, run_path, *, progress=None,reference_aware=False,reference_path=None):
     from .mobile_human_review import MobileReviewSession
+    from . import scene_classification
     reference_aware=reference_aware or photo.read_json(Path(prepared)/'manifest.json').get('schema')==ref.SCHEMA_V2 or reference_path is not None
     manifest,material,reference=ref.load(prepared,strict_reference=not reference_aware,reference_path=reference_path)
     reference_aware=reference_aware or manifest.get('schema')==ref.SCHEMA_V2 or reference_path is not None
@@ -411,7 +412,8 @@ def analyze_archive(prepared, archive_path, run_path, *, progress=None,reference
                 go='NO_GO',go_reasons=['NATIVE_ARCHIVE_IMPORT_FAILED'],
                 acceptance=dict(desktop_import='FAIL',producer_contract='NOT_VERIFIED',a12_tv='NOT_VERIFIED'),
                 policy=manifest['policy'],interpretation='SELECTED_SOURCE_FRAME_PROCESSING_NOT_FINAL_HUD')
-            return reference_report(failed,preflight,prepared,material=material,reference=reference) if preflight else failed
+            failed=reference_report(failed,preflight,prepared,material=material,reference=reference) if preflight else failed
+            return scene_classification.attach(failed,prepared,manifest)
         if not session.bundle.validation.ok:raise ValueError('NATIVE_ARCHIVE_INVALID')
         config=configuration(session.bundle,manifest['configuration'],layout_version=markers.F2_LAYOUT if reference_aware else manifest['layout'].get('layout_version'))
         probe=[]
@@ -503,8 +505,8 @@ def analyze_archive(prepared, archive_path, run_path, *, progress=None,reference
                     raw_prediction=samples[0].get('raw_prediction') if len(samples)==1 else None,
                     source_bound=call.get('source_stamp')==parent.get('source_stamp'),sample_count=len(samples)))
             report['raw_mz']=raw_mz
-            return reference_report(report,preflight,prepared,material=material,reference=reference)
-        return report
+            report=reference_report(report,preflight,prepared,material=material,reference=reference)
+        return scene_classification.attach(report,prepared,manifest)
 
 
 def readability_preflight(report,manifest):
@@ -748,6 +750,12 @@ def export_report(report, root):
     _atomic_write_json(target/'evaluation.json',report)
     from .final180_timeline import export_csv
     export_csv(target/'presentation_timeline.csv',report.get('presentation_timeline',[]))
+    if 'scene_groups' in report:
+        from . import scene_classification
+        export_csv(target/'scene_groups.csv',[{k:('N/A' if v is None else v) for k,v in r.items()} for r in report['scene_groups']])
+        _atomic_write_json(target/scene_classification.FILENAME,report['scene_classification'])
+        export_csv(target/'scene_tags.csv',[dict(photo_sha256=r['photo_sha256'],exposure_id=r['exposure_id'],
+            classification_status=r['scene_classification_status'],tags=r['scene_tags']) for r in report['rows']])
     if 'plate_pixel_sizes' in report:
         _atomic_write_json(target/'plate_pixel_sizes.json',report['plate_pixel_sizes'])
         flat=[]
@@ -831,10 +839,12 @@ def export_report(report, root):
             reason=(row.get('first_mt_risk') or {}).get('reason','')
             qualified='PASS_SOURCE_ORDER' if row.get('evidence') is not None else 'N/A'
             text.append(f"| {row['exposure_id']} | {qualified} | {labels.get(reason,reason or row.get('evidence_reason',''))} |")
+    if 'scene_groups' in report:
+        text.extend(scene_classification.report_lines(report['scene_groups']))
     (target/'report.md').write_text('\n'.join(text),'utf-8')
     _atomic_write_json(target/'manifest.json',dict(schema='alpr.final.result_manifest.v1',result_sha256=digest,
         created_utc=ref.utc(),files={p.name:photo.digest(p) for p in target.iterdir() if p.is_file()},
         algorithm_sha256={name:photo.digest(Path(__file__).with_name(name)) for name in (
-            'final180_mobile.py','final180_reference.py','final180_markers.py','presentation_profile.py','mobile_package_experiments.py',
+            'final180_mobile.py','final180_reference.py','final180_display.py','scene_classification.py','final180_markers.py','presentation_profile.py','mobile_package_experiments.py',
             'mobile_tv_bbox_evidence.py','mobile_f5a_scene_gt.py','mt_eval_metrics.py')}))
     return target

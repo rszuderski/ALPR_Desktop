@@ -314,6 +314,21 @@ def load(directory,*,strict_reference=True,reference_path=None):
     if doc.get('policy')!=POLICY or doc.get('geometry_policy')!=GEOMETRY_POLICY:
         raise ValueError('FROZEN_POLICY_DIFFERS_FROM_IMPLEMENTATION')
     if photo.digest(directory/'material.json')!=doc['material_sha256']:raise ValueError('FROZEN_MATERIAL_CHANGED')
+    from . import scene_classification
+    scene_classification.frozen(directory,doc)
+    if doc.get('study_freeze'):
+        frozen_labels=scene_classification.frozen(directory,doc)
+        population={e['photo_sha256'] for e in doc['exposures']}
+        if len(population)!=500 or len(doc['exposures'])!=500 or any(frozen_labels['classification_by_sha256'].get(s)!='REVIEWED' for s in population):
+            raise ValueError('FINAL500_FROZEN_POPULATION_OR_CLASSIFICATION_INCOMPLETE')
+        if reference_path is not None and photo.digest(reference_path)!=doc['reference_sha256']:
+            raise ValueError('FINAL500_FROZEN_GT_OVERRIDE_FORBIDDEN')
+        station=doc.get('station_snapshot',{})
+        if station.get('path')!='station_geometry.json' or photo.digest(directory/'station_geometry.json')!=station.get('sha256'):
+            raise ValueError('FINAL500_STATION_SNAPSHOT_CHANGED')
+        if any(doc['study_freeze'].get(k)!=v for k,v in dict(material_sha256=doc['material_sha256'],
+                reference_sha256=doc['reference_sha256'],scene_classification_sha256=doc['scene_classification']['sha256'],station_sha256=station['sha256']).items()):
+            raise ValueError('FINAL500_FREEZE_BINDINGS_CHANGED')
     material=FrozenMaterial(directory)
     ids=[e['exposure_id'] for e in doc['exposures']]
     if len(ids)!=len(set(ids)) or [e['position'] for e in doc['exposures']]!=list(range(1,len(ids)+1)):
@@ -331,7 +346,7 @@ def load(directory,*,strict_reference=True,reference_path=None):
         if photo.read_json(directory/'qr_plan_index.json')!=markers.f3_plan_index(doc,photo.digest(directory/'manifest.json')):
             raise ValueError('F3_FROZEN_PLAN_INDEX_MISMATCH')
     reference,error,_,_=_open_reference(directory,doc,material,reference_path)
-    if error and strict_reference:raise ValueError(error)
+    if error and (strict_reference or doc.get('study_freeze')):raise ValueError(error)
     return doc,material,reference
 
 
@@ -404,7 +419,10 @@ def _reference_coverage(doc,reference,error,sha,path,*,override=False):
             review=reference.data['reviews'].get(e['image_id'],{});current=(review.get('versions') or {}).get((review.get('timeline') or [''])[review.get('cursor',0)],{})
             imported=any(v.get('action')=='IMPORT_SAVED_XML' for v in review.get('versions',{}).values())
             declared_negative=state['presence']=='NO_PLATES' and e['photo_sha256'] in reference.data.get('import_declarations',{}).get('negative_images',[])
-            if imported and not legacy and not declared_negative:status='GT_INCOMPLETE';reason='XML_SCENE_COMPLETENESS_NOT_CONFIRMED'
+            prior=reference.data.get('prior_native_qualification',{}).get(e['photo_sha256'],{})
+            preserved=(prior.get('status')=='GT_COMPLETE' and prior.get('state_sha256')==fingerprint(state)
+                and bool(prior.get('source_reference_sha256')) and bool(prior.get('source_manifest_sha256')))
+            if imported and not legacy and not declared_negative and not preserved:status='GT_INCOMPLETE';reason='XML_SCENE_COMPLETENESS_NOT_CONFIRMED'
             elif photo.complete(state) and all(photo.text_kind(o)!='FULL_TEXT' or normalize_registration(o['gt_text']) for o in objects):status='GT_COMPLETE';reason=''
             else:status='GT_INCOMPLETE';reason='UNRESOLVED_REFERENCE_DECISIONS'
         rows.append(dict(exposure_id=e['exposure_id'],image_id=e['image_id'],photo_sha256=e['photo_sha256'],status=status,reason=reason,
@@ -546,6 +564,10 @@ def relayout(directory,screen,*,root=None,dwell_seconds=None,reference_aware=Fal
     """New F2 plan; preserve every material/GT byte, order, and old run."""
     from . import final180_markers as markers
     directory=Path(directory).resolve(strict=True);parent,material,_=load(directory,strict_reference=not ignore_reference)
+    if parent.get('study_freeze'):
+        if ignore_reference:raise ValueError('FINAL500_FROZEN_GT_DETACHMENT_FORBIDDEN')
+        if tuple(screen)!=(parent['layout']['width'],parent['layout']['height']) or (layout_version and layout_version!=parent['layout'].get('layout_version')):
+            raise ValueError('FINAL500_FROZEN_STATION_LAYOUT_CHANGED')
     parent_sha=photo.digest(directory/'manifest.json')
     seconds=parse_dwell(parent['dwell_seconds'] if dwell_seconds is None else dwell_seconds)
     version=layout_version or parent['layout'].get('layout_version') or markers.F2_LAYOUT
@@ -553,7 +575,7 @@ def relayout(directory,screen,*,root=None,dwell_seconds=None,reference_aware=Fal
     target_root=Path(root).resolve() if root is not None else directory.parent
     target=target_root/('prepared_'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'_'+uuid.uuid4().hex[:8])
     target.mkdir(parents=True,exist_ok=False);(target/'images').mkdir()
-    for name in ('material.json','reference.json','source_annotations.xml'):
+    for name in ('material.json','reference.json','source_annotations.xml','scene_classification.json','station_geometry.json'):
         if ignore_reference and name=='reference.json':continue
         if (directory/name).is_file():shutil.copy2(directory/name,target/name)
     for key,row in material.images.items():
@@ -585,7 +607,7 @@ def replan(directory,dwell_seconds,*,root=None):
     target_root.mkdir(parents=True,exist_ok=True)
     target=target_root/('prepared_'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'_'+uuid.uuid4().hex[:8])
     target.mkdir(exist_ok=False);(target/'images').mkdir()
-    for name in ('material.json','reference.json','source_annotations.xml'):
+    for name in ('material.json','reference.json','source_annotations.xml','scene_classification.json','station_geometry.json'):
         if (directory/name).is_file():shutil.copy2(directory/name,target/name)
     for key,row in material.images.items():
         source=material.verify(key);dest=target/'images'/row['relative_path'];dest.parent.mkdir(parents=True,exist_ok=True)

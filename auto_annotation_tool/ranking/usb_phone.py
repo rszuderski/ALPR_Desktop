@@ -13,6 +13,7 @@ import struct
 import subprocess
 import threading
 import time
+import uuid
 
 from PIL import Image
 
@@ -23,6 +24,7 @@ MAX_PIXELS=4*1024*1024
 
 
 class PhoneError(ValueError):pass
+class PhoneUnavailable(PhoneError):pass
 
 
 def find_adb(saved=None):
@@ -49,18 +51,51 @@ class Adb:
             attrs=dict(v.split(':',1) for v in parts[2:] if ':' in v)
             rows.append(dict(serial=parts[0],state=parts[1],model=attrs.get('model','Telefon').replace('_',' ')))
         return rows
-    def endpoint(self,serial):
+    def endpoint(self,serial,*,allow_inactive=False):
         text=self.run('-s',serial,'shell','content','query','--uri',f'content://{PACKAGE}.usbpreview/endpoint')
         match=re.search(r'endpoint_b64=([A-Za-z0-9+/=]+)',text)
         if not match:raise PhoneError('Aplikacja nie udostępnia protokołu USB. Otwórz zgodną wersję ALPR na telefonie.')
         try:value=json.loads(base64.b64decode(match[1],validate=True))
         except (ValueError,TypeError):raise PhoneError('Nieprawidłowa odpowiedź protokołu USB.') from None
         if value.get('protocol')!=PROTOCOL:raise PhoneError('Niezgodna wersja protokołu podglądu USB.')
-        if not value.get('active'):raise PhoneError('Na telefonie wybierz menu → Podgląd USB.')
+        if not value.get('active'):
+            if allow_inactive:return value
+            raise PhoneUnavailable('Na telefonie wybierz menu → Podgląd USB.')
         if (type(value.get('port')) is not int or not 0<value['port']<65536
                 or not re.fullmatch('[a-f0-9]{64}',str(value.get('token','')))):
             raise PhoneError('Nieprawidłowy punkt dostępu aplikacji.')
         return value
+
+    def activate_preview(self,serial):
+        state=self.endpoint(serial,allow_inactive=True)
+        if state.get('active') and state.get('preview_enabled') is not False:return state
+        if state.get('remote_preview_protocol')!='alpr.usb_remote_preview.v1':
+            raise PhoneUnavailable('Zaktualizuj Androida do wersji ze zdalnym podglądem USB.')
+        if not state.get('remote_preview_allowed'):
+            raise PhoneUnavailable('Jednorazowo na telefonie: menu → Zdalna obsługa stanowiska USB → Zezwól. Zgodę można odwołać w tym samym miejscu.')
+        if state.get('device_locked'):raise PhoneUnavailable('Telefon jest zablokowany. Odblokuj go; konektor nie omija blokady Androida.')
+        request=uuid.uuid4().hex
+        self.run('-s',serial,'shell','content','call','--uri',f'content://{PACKAGE}.usbpreview','--method','preview_enable','--arg',request)
+        state=self.endpoint(serial,allow_inactive=True)
+        if state.get('remote_request_id')!=request:raise PhoneUnavailable('Telefon nie potwierdził żądania podglądu.')
+        if state.get('remote_request_state')=='WAITING_FOR_APP':
+            self.run('-s',serial,'shell','am','start','-W','-n',f'{PACKAGE}/.MainActivity',
+                '--activity-clear-top','--activity-single-top','--es','alpr_usb_preview_request',request,timeout=15)
+        deadline=time.monotonic()+30
+        while True:
+            state=self.endpoint(serial,allow_inactive=True)
+            if state.get('remote_request_id')!=request:raise PhoneUnavailable('Żądanie podglądu zostało zastąpione.')
+            phase=state.get('remote_request_state')
+            if phase=='ACTIVE' and state.get('active') and state.get('preview_enabled'):return state
+            if phase!='WAITING_FOR_APP' or time.monotonic()>=deadline:
+                reasons={'CONSENT_REQUIRED':'Włącz jednorazową zgodę na zdalną obsługę USB w menu telefonu.',
+                    'CONSENT_REVOKED':'Zgoda na zdalną obsługę została odwołana.',
+                    'DEVICE_LOCKED':'Odblokuj telefon; blokada Androida pozostaje aktywna.',
+                    'CAMERA_PERMISSION_REQUIRED':'Nadaj aplikacji dostęp do aparatu na telefonie.',
+                    'ANALYSIS_BUSY':'Na telefonie trwa analiza. Zatrzymaj ją przed podglądem stanowiska.',
+                    'CALIBRATION_EDITOR_OPEN':'Zamknij edytor kalibracji na telefonie bez zmiany geometrii.'}
+                raise PhoneUnavailable(reasons.get(phase,'Nie włączono podglądu telefonu: '+str(phase)))
+            time.sleep(.2)
 
 
 class PhoneChannel:
@@ -73,7 +108,7 @@ class PhoneChannel:
         if device is None:raise PhoneError('Wybrany telefon nie jest podłączony przez USB.')
         if device['state']=='unauthorized':raise PhoneError('Odblokuj telefon i zaakceptuj „Zezwalać na debugowanie USB?”.')
         if device['state']!='device':raise PhoneError('Telefon jest niedostępny: '+device['state'])
-        endpoint=self.adb.endpoint(self.serial)
+        endpoint=self.adb.activate_preview(self.serial)
         self.remote_port=endpoint['port'];self.token=endpoint['token'];self.connection_id=endpoint['connection_id']
         try:
             self.port=int(self.adb.run('-s',self.serial,'forward','tcp:0',f'tcp:{self.remote_port}'))

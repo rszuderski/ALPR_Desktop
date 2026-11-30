@@ -99,6 +99,36 @@ def monitor_identity(monitor):
         rotation=monitor.get('display_path',{}).get('rotation'),verified=monitor.get('verified') is True)
 
 
+class StationNotReady(ValueError):
+    """A station/configuration problem, independent of the USB transport."""
+
+
+def bound_profile(value):
+    try:
+        doc=load(value['path'])
+        expected=dict(schema='alpr.station_binding.v1',path=str(Path(value['path']).absolute()),sha256=doc['sha256'],
+            station_id=doc['station_id'],revision=doc['revision'],status=doc['status'],presentation_sha256=doc['presentation_profile']['sha256'])
+        if expected!=value:raise ValueError('Powiązanie nie odpowiada zapisanej wersji stanowiska.')
+        return doc
+    except (OSError,ValueError,KeyError,TypeError) as exc:
+        raise StationNotReady('Stanowisko: '+str(exc)) from exc
+
+
+def select_monitor(doc,monitors):
+    """Restore the sealed device identity, never an index or a primary fallback."""
+    expected=doc['tv'].get('monitor') or {};device=expected.get('device','')
+    if not device:raise StationNotReady('Profil nie wskazuje telewizora. Wybierz TV w Wyświetlarce i pokaż planszę w widoku „Geometria”. Podgląd kamery pozostaje dostępny.')
+    matches=[m for m in monitors if str(monitor_identity(m)['device']).casefold()==device.casefold()]
+    if len(matches)!=1:raise StationNotReady('TV zapisany w profilu stanowiska jest niedostępny albo niejednoznaczny. Sprawdź połączenie ekranu; monitor główny nie zostanie użyty.')
+    monitor=matches[0];actual=monitor_identity(monitor);actual['device']=device
+    if actual!=expected:
+        changed=', '.join(k for k in expected if actual.get(k)!=expected[k])
+        raise StationNotReady('TV jest podłączony, ale nie odpowiada profilowi stanowiska ('+changed+'). Przywróć zapisaną rozdzielczość, DPI i obrót.')
+    # Display identity is independent of camera calibration. Experiment START
+    # checks current_status; a stale H must not prevent showing a technical board.
+    return monitor
+
+
 def safe_rectangle(size,margins):
     w,h=[positive(v,'wymiary klatki') for v in size]
     mx,my=map(float,margins)
@@ -338,6 +368,15 @@ def read_android_capture(path,ticket,*,limit=12):
     recording=dict(status=recording_status,scope='SHORT_TECHNICAL_RECORDING_ONLY_NOT_FINAL500_ACCEPTANCE',
         native_session_state=native_state,dropped_sample_count=dropped,dropped_telemetry_count=telemetry,
         session_id=session.get('session_id'))
+    if f6.get('available') is True:
+        calls=list(f6.get('mt_invocations',{}).values())
+        unfinished=[c for c in calls if c.get('final_population_complete') is not True]
+        stopped=sum(f6.get('frames',{}).get(c.get('frame_key'),{}).get('finished',{}).get('details',{}).get('cancel_reason')=='session_stopped' for c in unfinished)
+        recording.update(mt_invocation_count=len(calls),mt_final_result_missing_count=len(unfinished),mt_stopped_before_final_result_count=stopped)
+    display=getattr(bundle,'f6_display_evidence',{}) or {}
+    if display.get('available') is True:
+        recording.update(display_pixels_verified=display.get('summary',{}).get('pixel_images_verified'),
+            display_pixels_missing=display.get('summary',{}).get('pixel_images_missing_or_invalid'))
     return dict(schema='alpr.station_camera_capture.v1',capture_id=uuid.uuid4().hex,imported_at=utc(),
         status=status,camera=camera,frame_size=frame_size,session_id=bundle.collection_session.get('session_id'),
         archive_path=str(path),archive_sha256=bundle.source_archive_sha256,ticket_sha256=ticket['sha256'],
@@ -345,6 +384,7 @@ def read_android_capture(path,ticket,*,limit=12):
         qualified_frames=len(accepted),stability_max_corner_displacement_px=stability,policy=deepcopy(POLICY),
         source_frames_written=len(written),mt_candidate_frames=len(candidates),
         scene_only_frames_not_sampled=len(written)-len(candidates),
+        photo_roi=deepcopy(f6.get('photo_roi') or {}),
         recording_readiness=recording,
         representative=accepted[len(accepted)//2] if accepted else None,
         android_calibration=deepcopy(descriptor.get('calibration_snapshot')),physical_status='NOT_VERIFIED')
@@ -384,6 +424,17 @@ def confirm_measurement(doc,capture,monitor,*,overscan_checked,focus_checked,pos
             measured_distance_mm=measured_distance_mm,measurement_time=utc(),
             geometry_metrics=sample['geometry'],stability_px=capture['stability_max_corner_displacement_px']))
     value['tv'].update(monitor=monitor_identity(monitor),overscan='OPERATOR_VERIFIED_ABSENT')
+    configuration=capture.get('native_roi_configuration')
+    if configuration:
+        raw=Path(configuration['source_path']).read_bytes()
+        if hashlib.sha256(raw).hexdigest()!=configuration['source_sha256']:raise ValueError('Zmieniono zapis konfiguracji ROI sprzed próby.')
+        recorded=json.loads(json.loads(raw)['photo_roi_record']);archived=capture.get('photo_roi') or {}
+        keys=('schema','coordinate_space','source_width_px','source_height_px','corners_norm','photo_roi_camera_xy')
+        if recorded!=configuration['record'] or any(recorded.get(k)!=archived.get(k) for k in keys):raise ValueError('ROI w ustawieniach przed próbą różni się od ROI zapisanej sesji. Nie zatwierdzono pomiaru.')
+        # The session rebinds the same coordinates to its current TV context;
+        # retain both identities, never substitute one digest for the other.
+        value['actual_measurement']['native_roi_sha256']=recorded['digest_sha256']
+        value['actual_measurement']['session_roi_sha256']=archived['digest_sha256']
     value['verification_scope']='STATION_GEOMETRY_AND_OPERATOR_OBSERVATION'
     value['recording_readiness']=deepcopy(capture.get('recording_readiness',dict(status='NOT_VERIFIED')))
     value['limitations']=['Kalibracja dotyczy wskazanego ustawienia. Ruch telefonu/TV wymaga nowej próby.',

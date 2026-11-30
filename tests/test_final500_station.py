@@ -68,6 +68,8 @@ def synthetic_capture(tmp_path,monkeypatch,*,count=3,scene_only=0,session_state=
 
 
 def synthetic_project(tmp_path):
+    pytest.importorskip('alpr_eval_sorter.session', reason='Sibling Sortownia sources required for integration fixture')
+    if not (STAGE/'tests/conftest.py').is_file():pytest.skip('Sibling Sortownia test fixtures required')
     from alpr_eval_sorter.session import SortingSession
     from alpr_eval_sorter.project import Project,session_metadata
     spec=importlib.util.spec_from_file_location('station_sorter_fixtures',STAGE/'tests/conftest.py')
@@ -133,7 +135,7 @@ def test_G2_contract_native_pixels_redundancy_and_staleness(isolated,monkeypatch
     assert checked['status']=='VERIFIED' and checked['recording_readiness']['status']=='NO_GO'
     path=isolated/'partial_station.json';g.save(path,checked)
     from auto_annotation_tool.gui.final_station import StationActions
-    with pytest.raises(ValueError,match='Zapis telefonu jest niekompletny'):
+    with pytest.raises(ValueError,match='Nie można rozpocząć eksperymentu'):
         StationActions().station_start_gate(dict(configuration=dict(station_geometry=g.binding(path))),monitor())
 
 
@@ -228,7 +230,7 @@ def test_G5_native_Tk_station_entry_and_missing_device_not_accepted(isolated,mon
         panel.doc['captures']=[final_capture];panel.doc['selected_capture']=final_capture['capture_id']
         panel.doc=g.seal(panel.doc);panel.refresh_captures();panel.select_capture()
         assert panel.distance.get()=='100'  # final measurement must not erase d0
-        assert '80.0 cm' in panel.details.get('1.0','end') and 'NO-GO' in panel.details.get('1.0','end')
+        assert '80.0 cm' in panel.details.get('1.0','end') and 'Nie można rozpocząć eksperymentu' in panel.details.get('1.0','end')
         panel.autosave()
         before=g.load(panel.path)['sha256'];panel.close();assert g.load(panel.path)['sha256']==before
         assert not errors

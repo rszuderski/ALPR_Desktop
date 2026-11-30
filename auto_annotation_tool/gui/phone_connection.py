@@ -3,10 +3,12 @@ from concurrent.futures import Future, ThreadPoolExecutor
 import queue
 import threading
 import time
+import base64,io
 import tkinter as tk
 from tkinter import ttk, filedialog
 
-from ..ranking.usb_phone import Adb, find_adb, PhoneError
+from ..ranking.usb_phone import Adb, find_adb, PhoneError,PhoneUnavailable
+from ..ranking.station_geometry import StationNotReady
 from ..ranking.usb_preview import PreviewController
 from ..ranking.usb_preview_ipc import PreviewBridge
 from . import mobile_import_preferences as prefs
@@ -29,7 +31,8 @@ class PhoneConnection:
         self.controls=ThreadPoolExecutor(max_workers=1,thread_name_prefix='usb-controls')
         self.controller=PreviewController(self._draw,self._close_tv)
         self.bridge=PreviewBridge(self.controller,lambda:self.post(self.connect_default),
-            action=lambda name:self.post(lambda:self.action(name)))
+            action=lambda name:self.post(lambda:self.action(name)),station_selected=lambda value:self.post(lambda:self.station_selected(value)))
+        self.station_binding=None;self.station_serial=None;self.icon_images={}
         self.icons=[];self.experiment=None;self.experiment_future=None
         self.status=tk.StringVar(value=self.controller.snapshot()['message']);self.device=tk.StringVar();self.rows=[]
         store=prefs.session();self.adb_path=store.get('usb_preview','adb_path','') if store else ''
@@ -70,7 +73,7 @@ class PhoneConnection:
         state=self.controller.snapshot()
         for button,tip in list(self.icons):
             if not button.winfo_exists():self.icons.remove((button,tip));continue
-            button.configure(text=state['icon_text'],fg=state['icon_color']);tip.set(state['message'])
+            self._paint_icon(button,state);tip.set(state['message'])
         if not self.busy:self.status.set(state['message'])
         if self.dialog and self.dialog.winfo_exists():
             self.connect_btn.configure(text='Rozłącz' if state['connected'] else 'Połącz',state='disabled' if self.busy else 'normal')
@@ -100,20 +103,49 @@ class PhoneConnection:
                 if done:self.post(lambda:done(value))
             except Exception as exc:
                 message=str(exc)
-                self.post(lambda:self._error(message))
+                phase='STATION_NOT_READY' if isinstance(exc,StationNotReady) else 'OFFLINE' if isinstance(exc,PhoneUnavailable) else 'ERROR'
+                self.post(lambda:self._error(message,phase))
             finally:self.post(lambda:setattr(self,'busy',False))
         self.controls.submit(run)
 
-    def _error(self,message):
-        with self.controller.condition:self.controller.state.update(message=message,phase='ERROR')
+    def _error(self,message,phase='ERROR'):
+        with self.controller.condition:self.controller.state.update(message=message,phase=phase)
         self.status.set(message)
+
+    def _paint_icon(self,button,state):
+        from PIL import Image,ImageTk
+        size=max(22,round(button.winfo_fpixels('1i')/96*22));key=(state['icon_state'],size)
+        if key not in self.icon_images:
+            with Image.open(io.BytesIO(base64.b64decode(state['icon_png']))) as image:
+                self.icon_images[key]=ImageTk.PhotoImage(image.resize((size,size),Image.Resampling.LANCZOS),master=self.root)
+        button.configure(text='',image=self.icon_images[key]);button.icon_state=state['icon_state']
+
+    def station_selected(self,value):
+        from ..ranking import station_geometry
+        from .final180_tv import open_from_desktop
+        previous_binding=self.station_binding;self.station_binding=value
+        self.station_serial=None
+        try:
+            profile=station_geometry.bound_profile(value)
+            if previous_binding!=value:
+                with self.controller.condition:self.controller.station_verified=None;self.controller.station_reason=''
+            self.station_serial=(profile.get('device_identity') or {}).get('adb_serial')
+            app=getattr(self.root,'_alpr_final_presentation',None)
+            if app is None or app.closed:
+                app=open_from_desktop(self.root);app.window.withdraw()
+            app.bind_station(value)
+            if app.usb_preview is None:app.show_station_preview(profile)
+        except (ValueError,OSError) as exc:self._error(str(exc),'STATION_NOT_READY')
+        # One request on project restoration, never a recurrent reconnect or scan.
+        self.connect_default()
 
     def toolbar_icon(self,parent):
         from .photo_presentation_layout import detail_tooltip
-        button=tk.Button(parent,text='USB ×',command=lambda:self.icon_click(button),font=('Segoe UI',9,'bold'),
+        button=tk.Button(parent,text='',command=lambda:self.icon_click(button),font=('Segoe UI',9,'bold'),
             relief='flat',borderwidth=1,highlightthickness=0,padx=5,pady=0,bg='#eef1ef',activebackground='#dde8e1',cursor='hand2',takefocus=True)
         button.bind('<Button-3>',lambda _e:self.show())
         tip=tk.StringVar(master=parent,value=self.status.get());detail_tooltip(button,tip)
+        self._paint_icon(button,self.controller.snapshot())
         self.icons.append((button,tip));return button
 
     def icon_click(self,button):
@@ -132,18 +164,55 @@ class PhoneConnection:
         if self.controller.snapshot().get('controlled'):
             self._error('Trwa sterowanie eksperymentem. Użyj STOP w Wyświetlarce.');return
         if name=='disconnect':self._background(self.controller.disconnect)
-        elif name=='retry':self._background(self.controller.retry)
+        elif name=='retry':
+            def retry():
+                if self.controller.photometry_verified is False:self.restore_station_camera()
+                self.controller.retry()
+            self._background(retry)
+
+    def restore_station_camera(self):
+        from pathlib import Path
+        import json,time
+        from ..ranking import station_geometry,station_photometry
+        if not self.station_binding:return
+        profile=station_geometry.bound_profile(self.station_binding)
+        if not profile.get('photometry'):return
+        self.controller.pause_for_station_measurement()
+        try:
+            scene=station_photometry.scene(self.station_binding)
+            self._draw(scene,lambda:not self.stopped)
+            result=station_photometry.restore_camera(self.controller.channel,profile)
+            if not result:raise StationNotReady('Brak potwierdzenia fotometrii stanowiska.')
+            self.controller.photometry_verified=True
+        except Exception as exc:
+            self.controller.photometry_verified=False
+            if isinstance(exc,station_photometry.CameraCommandError):
+                directory=Path(self.station_binding['path']).parent/'photometry'/'restoration_attempts'
+                directory.mkdir(parents=True,exist_ok=True)
+                (directory/(str(time.time_ns())+'.json')).write_text(json.dumps(dict(status='N/A',action=exc.action,
+                    observations=exc.observations,station_sha256=profile['sha256']),indent=2),encoding='utf-8')
+            raise
+        finally:self.controller.finish_station_measurement()
 
     def connect_default(self):
         if self.busy or self.controller.snapshot()['connected']:return
         def work():
             path=find_adb(self.adb_path);rows=Adb(path).devices()
             ready=[r for r in rows if r['state']=='device']
-            chosen=next((r for r in ready if r['serial']==self.serial),None)
-            if chosen is None and len(ready)==1:chosen=ready[0]
+            expected=self.station_serial or self.serial
+            chosen=next((r for r in ready if r['serial']==expected),None)
+            if chosen is None and not self.station_serial and len(ready)==1:chosen=ready[0]
             if chosen is None:raise PhoneError('Brak jednego gotowego telefonu. Sprawdź kabel i zgodę USB albo wybierz urządzenie w ustawieniach zaawansowanych konektora.')
-            self.controller.connect(path,chosen['serial']);return path,chosen['serial']
-        def done(value):self.adb_path,self.serial=value;self._remember()
+            self.controller.connect(path,chosen['serial'])
+            self.restore_station_camera()
+            return path,chosen['serial']
+        def done(value):
+            self.adb_path,self.serial=value;self._remember()
+            if self.station_binding:
+                app=getattr(self.root,'_alpr_final_presentation',None)
+                try:
+                    if app is not None and not app.closed:app.bind_station(self.station_binding)
+                except (OSError,ValueError) as exc:self._error(str(exc),'STATION_NOT_READY')
         self.controller.state.update(phase='CONNECTING',message='Łączę z zapamiętanym lub jedynym dostępnym telefonem…')
         self._background(work,done)
 
@@ -189,6 +258,8 @@ class PhoneConnection:
         if self.controller.snapshot()['connected']:self._background(self.controller.disconnect);return
         index=self.combo.current()
         if not 0<=index<len(self.rows):self._error('Wybierz dostępny telefon USB.');return
+        if self.station_serial and self.rows[index]['serial']!=self.station_serial:
+            self._error('Wybrany telefon nie odpowiada profilowi stanowiska.','STATION_NOT_READY');return
         self.serial=self.rows[index]['serial']
         try:self.adb_path=find_adb(self.adb_path);self._remember()
         except Exception as exc:self._error(str(exc));return
@@ -196,6 +267,10 @@ class PhoneConnection:
         self._background(lambda:self.controller.connect(self.adb_path,self.serial))
 
     def before_experiment(self,continue_start,on_error):
+        if self.controller.snapshot().get('controlled'):
+            on_error('Kanał telefonu jest zajęty. Zakończ pomiar stanowiska lub bieżącą sesję.');return True
+        if self.controller.station_verified is False:
+            on_error('START wstrzymany. '+self.controller.station_reason+' Otwórz „Ustaw stanowisko → Geometria” i sprawdź aktualny pomiar.');return True
         if not self.controller.must_drain:return False
         if self.busy:on_error('Trwa zmiana połączenia telefonu. Poczekaj i ponów START.');return True
         def work():
@@ -210,6 +285,7 @@ class PhoneConnection:
         from ..ranking.usb_experiment import ExperimentControl
         if self.experiment_future and not self.experiment_future.done():raise PhoneError('START już trwa.')
         if self.busy:raise PhoneError('Poczekaj na zakończenie zmiany połączenia USB.')
+        if self.controller.snapshot().get('controlled'):raise PhoneError('Kanał telefonu jest już zajęty; zakończ pomiar stanowiska.')
         if not self.controller.snapshot()['connected']:raise PhoneError('Połącz telefon ikoną USB przed START.')
         control=ExperimentControl(self.controller,pc_run_id,record=record,expected_camera=expected_camera);self.experiment=control
         self.experiment_future=Future()

@@ -334,6 +334,9 @@ def _write_annotation_run_manifest(self, run_dir: Path, input_dir: Path):
     }
     payload.update(self._collect_plate_model_manifest_fields())
     payload.update(self._collect_annotation_run_scope_manifest_fields())
+    from ..ranking.scene_classification import inherit_z2
+    scene_binding=inherit_z2(run_dir,source_input_dir)
+    if scene_binding:payload['scene_classification']=scene_binding
     manifest_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8"

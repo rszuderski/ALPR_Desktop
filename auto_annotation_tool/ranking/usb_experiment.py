@@ -35,11 +35,21 @@ class ExperimentControl:
             self.record(dict(action=action,request=body,response=answer,pc_observed_monotonic=self.clock(),purpose='CONTROL_NOT_ACQUISITION_TIME'))
         self.last_phase=answer.get('phase');return answer
 
-    def start(self,minimum_seconds=0):
+    def start(self,minimum_seconds=0,*,technical_ticket=None):
         with self.command_lock:
             if self.started:raise PhoneError('START został już wysłany dla tego pokazu.')
             if self.stop_requested.is_set():raise PhoneError('Anulowano START.')
-            proof=self.command('preflight');native=proof.get('native',{})
+            def preflight():
+                deadline=self.clock()+6
+                while True:
+                    answer=self.command('preflight');n=answer.get('native',{})
+                    if (technical_ticket is None or n.get('can_start') is True or self.clock()>=deadline
+                            or not str(n.get('reason','')).startswith(('NO_FRESH_CAMERA_FRAME','CAMERA_NOT_READY'))):return answer
+                    if self.stop_requested.is_set():raise PhoneError('Anulowano START.')
+                    # Wait for the unchanged native freshness criterion. These
+                    # are observations only, never repeated START commands.
+                    self.wait(.15)
+            proof=preflight();native=proof.get('native',{})
             # Preflight is not ownership; native id here may belong to an older run.
             self.native_id=''
             if native.get('can_start') is not True:raise PhoneError('Telefon niegotowy: '+native.get('reason','brak dowodu gotowości'))
@@ -48,7 +58,25 @@ class ExperimentControl:
                 raise PhoneError('Timer telefonu jest krótszy niż pokaz z rezerwą na gotowość. Zmień go w natywnych ustawieniach telefonu.')
             configuration=native.get('configuration_id')
             if not configuration:raise PhoneError('Brak identyfikatora konfiguracji telefonu.')
-            self.preview.stop_for_experiment()
+            if technical_ticket is None:self.preview.stop_for_experiment()
+            else:
+                # The calibration board needs native MT before its H can be
+                # accepted. Only a sealed, empty TEST_ONLY board may use this
+                # route. All native START/readiness/STOP checks below are shared.
+                from . import station_geometry as geometry,final180_markers as markers
+                geometry.check_seal(technical_ticket)
+                manifest=technical_ticket['manifest'];identity=technical_ticket['identity']
+                if (technical_ticket.get('purpose')!='TEST_ONLY_NO_RESEARCH_PHOTOS' or manifest.get('exposures')!=[]
+                        or manifest.get('layout')!=markers.layout_f3(1920,1080)
+                        or identity.get('token')!=markers.payload(manifest,identity['manifest_sha256'],identity['technical_id'],'TEST_ONLY','T',test_only=True)
+                        or not getattr(self.preview,'state',{}).get('controlled')):
+                    raise PhoneError('Próba MT wymaga własnej planszy technicznej i zarezerwowanego kanału kalibracji. Nie uruchomiono analizy.')
+                # Keep the board on TV and keep the USB control channel open.
+                self.channel.pause_images()
+                drained=preflight().get('native',{})
+                if drained.get('can_start') is not True:raise PhoneError('Telefon niegotowy: '+drained.get('reason','brak bieżącej klatki'))
+                if drained.get('configuration_id')!=configuration:raise PhoneError('Konfiguracja telefonu zmieniła się podczas przygotowania próby. Nie wysłano START.')
+                self.check_camera(drained)
             if self.stop_requested.is_set():raise PhoneError('Anulowano START.')
             self.started=True
             self.command('start',configuration_id=configuration)

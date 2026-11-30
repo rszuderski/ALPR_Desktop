@@ -17,9 +17,10 @@ ENVIRONMENT_KEY='ALPR_DESKTOP_USB_PREVIEW'
 
 
 class PreviewBridge:
-    def __init__(self,controller,open_dialog,action=None):
+    def __init__(self,controller,open_dialog,action=None,station_selected=None):
         self.controller=controller;self.open_dialog=open_dialog;self.token=secrets.token_hex(32)
         self.action=action
+        self.station_selected=station_selected
         self.upload=threading.Lock();self.slots=threading.BoundedSemaphore(4);owner=self
         class Server(ThreadingHTTPServer):
             daemon_threads=True
@@ -59,6 +60,11 @@ class PreviewBridge:
                     elif self.path=='/open':owner.open_dialog();self.reply(200,{'ok':True})
                     elif self.path in ('/connect','/disconnect','/retry','/advanced') and owner.action:
                         owner.action(self.path[1:]);self.reply(200,{'queued':True})
+                    elif self.path=='/station':
+                        if len(raw)>16384:raise ValueError('Opis stanowiska jest za duży.')
+                        binding=json.loads(raw)
+                        if owner.station_selected:owner.station_selected(binding).result(timeout=7)
+                        self.reply(200,{'ok':True})
                     elif self.path=='/clear':self.reply(200,{'ok':owner.controller.clear(client,generation)})
                     elif self.path=='/source':
                         if len(raw)<4:raise ValueError('Brak opisu fotografii.')

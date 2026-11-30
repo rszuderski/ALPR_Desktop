@@ -46,8 +46,8 @@ def test_fresh_f3_pair_for_a_b_a_exact_same_frame_and_camera_guard(monkeypatch):
     assert result['ok'] and result['qualification']['status']=='N/A' and result['qualification']['phase']=='T'
     assert not preview.qualify_frame(camera,metadata,scenes[1],'TEST_USB')['ok']
     wrong=deepcopy(metadata);wrong['source_geometry']['zoom_ratio']=2
-    with pytest.raises(phone.PhoneError,match='kalibracja'):preview.qualify_frame(camera,wrong,scene,'TEST_USB')
-    with pytest.raises(phone.PhoneError,match='telefon'):preview.qualify_frame(camera,metadata,scene,'OTHER_USB')
+    with pytest.raises(preview.station.StationNotReady,match='kalibracja'):preview.qualify_frame(camera,wrong,scene,'TEST_USB')
+    with pytest.raises(preview.station.StationNotReady,match='telefon'):preview.qualify_frame(camera,metadata,scene,'OTHER_USB')
 
 
 def test_payload_identity_hash_limits_and_only_owned_forward():

@@ -10,6 +10,12 @@ from auto_annotation_tool.gui.phone_connection import owner_for
 from auto_annotation_tool.ranking import final180_reference as ref,station_geometry
 
 
+@pytest.fixture(autouse=True)
+def no_real_station_restore(monkeypatch):
+    from auto_annotation_tool.ranking import sorter_bridge
+    monkeypatch.setattr(sorter_bridge,'latest_project',lambda:None)
+
+
 def pump(root,predicate,seconds=6):
     end=time.monotonic()+seconds
     while not predicate() and time.monotonic()<end:root.update();time.sleep(.01)
@@ -25,10 +31,11 @@ def test_icons_share_controller_and_advanced_is_explicit(tmp_path,monkeypatch):
         connected=[];monkeypatch.setattr(phone,'connect_default',lambda:connected.append(True))
         app.phone_btn.invoke();assert connected==[True] and phone.dialog is None
         phone.controller.state.update(connected=True,phase='WAITING',message='USB bez klatki')
-        pump(root,lambda:app.phone_btn.cget('text')=='USB ◌')
+        pump(root,lambda:app.phone_btn.icon_state=='WAITING_FRAME')
         phone.controller.result=({},b'fixture');phone.controller.state['phase']='READY'
-        pump(root,lambda:app.phone_btn.cget('text')=='USB ✓')
-        phone.controller.clear();pump(root,lambda:app.phone_btn.cget('text')=='USB ◌')
+        pump(root,lambda:app.phone_btn.icon_state=='CURRENT_FRAME')
+        assert app.phone_btn.cget('text')=='' and app.phone_btn.cget('image')
+        phone.controller.clear();pump(root,lambda:app.phone_btn.icon_state=='WAITING_FRAME')
         app.sync_phone_btn.invoke()
         assert app.start_btn.cget('text')=='Rozpocznij eksperyment'
         from auto_annotation_tool.gui import mobile_import_preferences as prefs

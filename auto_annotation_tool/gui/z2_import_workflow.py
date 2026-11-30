@@ -386,6 +386,10 @@ def _import_external_annotation_run_to_workspace(
                 else str(source_manifest.get("input_dir") or "").strip()
             ),
         }
+        from ..ranking.scene_classification import carry_z2
+        scene_binding=carry_z2(imported_run_dir,[r[2] for r in resolved_images],
+            [source_run_dir,compatible_images_dir,source_manifest.get('input_dir')])
+        if scene_binding:imported_manifest['scene_classification']=scene_binding
         self._annotation_run_manifest_path(imported_run_dir).write_text(
             json.dumps(imported_manifest, ensure_ascii=False, indent=2),
             encoding="utf-8",

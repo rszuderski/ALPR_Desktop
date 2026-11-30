@@ -67,11 +67,14 @@ Aktywna ikona ma menu rozłączenia i ponowienia podglądu; szczegóły są w po
 Urządzenie i `adb.exe` wybiera się w ustawieniach zaawansowanych konektora.
 
 Na telefonie ze zgodnym [ALPR Android](https://github.com/rszuderski/ALPR_Android)
-zaakceptuj debugowanie USB i włącz **Podgląd USB** w menu kamery. Android Studio
+zaakceptuj debugowanie USB i jednorazowo udziel odwoływalnej zgody
+**Zdalna obsługa stanowiska USB**. Desktop może potem włączać podgląd bez
+dotykania telefonu; ręczne **Podgląd USB** pozostaje dostępne. Android Studio
 nie jest potrzebne do obsługi; potrzebne są Platform-Tools/ADB.
 
-Połączenie USB i zgodna klatka fotografii mają różne oznaczenia. Zielone USB ✓
-wymaga potwierdzenia obu QR, SHA PNG/RGB oraz geometrii i tożsamości źródła.
+Piktogram rozróżnia stan połączenia, gotowość stanowiska i poprawną klatkę
+bieżącej fotografii. Klatka wymaga potwierdzenia obu QR, SHA PNG/RGB oraz
+geometrii i tożsamości źródła.
 Projekt Sortowni korzysta ze swojego zweryfikowanego profilu stanowiska.
 
 Opcja TV **Synchronizuj start i zakończenie analizy na telefonie** jest zapamiętywana
@@ -86,3 +89,35 @@ QR i zegary akwizycji pozostają podstawą oceny; czas komendy USB nie jest czas
 Zgodna wersja Androida udostępnia `alpr.usb_experiment.v1`; starsze APK wymagają aktualizacji.
 Publikacja kodu i testy hosta nie oznaczają fizycznego odbioru A12/TV.
 Dotychczasowa bramka NO_GO i kontrole integralności pozostają aktywne.
+
+### Kalibracja i etykiety scen
+
+Wyświetlarka ma jedno skalowalne okno: **Pokaz fotografii**, **Geometria** oraz
+**Obraz i optyka**. Pasek zakładek pozostaje nieruchomy, a projekt, połączenie
+i podgląd są współdzielone. Ekran TV jest przywracany według tożsamości profilu.
+Brak zapisanego TV lub niezgodność DPI nie powoduje wyboru monitora głównego.
+
+**Wykonaj pomiar geometrii** prowadzi krótką próbę techniczną natywnymi
+mechanizmami Androida i importuje jej archiwum. Program kwalifikuje klatki
+automatycznie. Archiwum jest osobnym trybem przeglądania w szczegółach pomiaru;
+wybranie starej klatki nie zmienia bieżącego wyniku. **Zatwierdź kalibrację**
+zapisuje świadomą akceptację obrazu i wykonuje trzy kontrole. Nie oznacza
+nowego fizycznego pomiaru odległości; należy go podać dopiero po zmierzeniu.
+
+Panel obrazu i optyki używa planszy technicznej, pełnych klatek CameraX,
+sprawdzonych ustawień kamery i opcjonalnego odświeżania bez nakładania żądań.
+Niedostępne odczyty nastaw TV nadal wymagają rzeczywistej obserwacji operatora.
+Podgląd techniczny, aktualność kalibracji oraz kompletność rejestracji Androida
+mają osobne stany i bramki. Zapis profilu zachowuje wcześniejsze rewizje.
+
+Etykiety Sortowni są wiązane przez SHA-256 fotografii w Z2, materiale TV i Z4.
+Opisują całą scenę. Weryfikator rozróżnia brak klasyfikacji od oceny bez cech,
+zachowuje wspólne grupy etykiet i właściwe mianowniki. Tryb uzupełniania samych
+cech zachowuje istniejące GT. Zamrożenie obejmuje populację, GT, etykiety i profil.
+Funkcje wymagające aktualnej Sortowni korzystają z jej osobnego repozytorium;
+ta publikacja obejmuje Desktop i Androida.
+
+Próba techniczna po poprawce kolejki Androida potwierdziła zapis obrazów bez
+strat, ale STOP nadal przerwał końcowe przetwarzanie jednej próby MT. Geometria
+nie dowodzi kompletności sesji. Eksperyment FINAL500 pozostaje zablokowany do
+osobnego odbioru zapisu. Publikacja nie zamraża ani nie zatwierdza danych operatora.

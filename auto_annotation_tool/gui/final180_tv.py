@@ -8,6 +8,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import importlib.util
+import hashlib,io
 import json
 import logging
 import os
@@ -346,6 +347,13 @@ class FinalResultsWindow:
         if photo.digest(self.prepared/'manifest.json')!=self.report['manifest_sha256']:raise ValueError('Plan prezentacji zmienił się od zapisu raportu.')
         if self.reference is not None and photo.digest(self.reference.path)!=self.report['reference_preflight']['reference_sha256']:raise ValueError('GT zmienił się od zapisu raportu.')
         self.exposures={e['exposure_id']:e for e in self.manifest['exposures']};self.pictures=[];self.thumbnails={}
+        from ..ranking import scene_classification
+        self.scene_data=scene_classification.frozen(self.prepared,self.manifest)
+        # Legacy reports remain unchanged on disk; absent classification is explicit.
+        if self.report.get('scene_classification') is not None and self.report['scene_classification']!=self.scene_data:
+            raise ValueError('Cechy raportu nie odpowiadają zamrożonemu pokazowi.')
+        self.scene_tag_vars={};self.scene_all=tk.BooleanVar(value=False)
+        self.scene_state=tk.StringVar(value='Wszystkie')
         self.window=tk.Toplevel(parent);self.window.title('Wyniki pokazu i ocena względem GT');self.window.geometry('1380x900+35+35')
         self.window.rowconfigure(2,weight=1);self.window.columnconfigure(0,weight=1)
         s=self.report['summary'];gt=self.report['reference_preflight'];pc=sum(p['status']=='COMPLETED' for p in self.report.get('presentation_timeline',[]))
@@ -360,13 +368,25 @@ class FinalResultsWindow:
             +f"  Metryki: {self.report['metrics_status']} · {self.manifest['layout'].get('layout_version','F6v1')} / {self.manifest['layout'].get('qr_version','F6v1')}")
         if self.report.get('readability_preflight'):
             qr=self.report['readability_preflight']['summary']
-            self.summary_text+=f"\nF3: poprawne pary L/R + geometria {qr['verified_pairs']}/{qr['source_frames']} klatek · szczegóły w readability_preflight.json · A12/AF: NOT_VERIFIED"
+            self.summary_text+=f"\nF3: poprawne pary L/R + geometria {qr['verified_pairs']}/{qr['source_frames']} klatek · szczegóły w readability_preflight.json · brak potwierdzenia ostrości na A12; sprawdź ją na telefonie."
         if self.report.get('display_evidence'):
             display=self.report['display_evidence']['summary']
-            self.summary_text+=f"\nZapis renderu: {display['measured_exposures']}/{display['planned_exposures']} ocenialnych ekspozycji; brak dowodu: {display['unknown_exposures']}. Odbiór fizyczny A12: NOT_VERIFIED."
+            self.summary_text+=f"\nZapis renderu: {display['measured_exposures']}/{display['planned_exposures']} ocenialnych ekspozycji; nieustalony wynik na ekranie: {display['unknown_exposures']}. Nie zapisano porównania z ekranem A12; sprawdź go przed odbiorem eksperymentu."
         ttk.Label(self.window,text=self.summary_text,wraplength=1300,justify='left',padding=10).grid(row=0,column=0,sticky='ew')
-        bar=ttk.Frame(self.window,padding=6);bar.grid(row=1,column=0,sticky='ew')
+        bars=ttk.Frame(self.window,padding=6);bars.grid(row=1,column=0,sticky='ew')
+        bar=ttk.Frame(bars);bar.pack(fill='x')
         self.filter=tk.StringVar(value='Wszystkie');combo=ttk.Combobox(bar,textvariable=self.filter,values=self.FILTERS,state='readonly',width=22);combo.pack(side='left');combo.bind('<<ComboboxSelected>>',lambda _:self.populate())
+        features=ttk.Menubutton(bar,text='Cechy ▾');features.pack(side='left',padx=4)
+        menu=tk.Menu(features,tearoff=False);features.configure(menu=menu)
+        for tag in self.scene_data['tag_catalog']:
+            var=tk.BooleanVar(value=False);self.scene_tag_vars[tag]=var
+            menu.add_checkbutton(label=tag,variable=var,command=self.populate)
+        menu.add_separator();menu.add_checkbutton(label='Wymagaj wszystkich wybranych cech',variable=self.scene_all,command=self.populate)
+        state=ttk.Combobox(bar,textvariable=self.scene_state,values=('Wszystkie','Brak klasyfikacji','Bez wyróżnionych cech'),state='readonly',width=23)
+        state.pack(side='left');state.bind('<<ComboboxSelected>>',lambda _:self.populate())
+        ttk.Button(bar,text='Według cech',command=self.show_scene_groups).pack(side='left',padx=4)
+        ttk.Button(bar,text='CSV cech…',command=self.export_scene_groups).pack(side='left')
+        bar=ttk.Frame(bars);bar.pack(fill='x',pady=(3,0))
         if on_reference:
             button=ttk.Button(bar,text='Utwórz / uzupełnij GT',command=on_reference);button.pack(side='left',padx=8)
             def choose_reference():
@@ -392,6 +412,11 @@ class FinalResultsWindow:
         ttk.Label(photos,text='Oryginalne zdjęcie').grid(row=0,column=0);ttk.Label(photos,text='Klatka telefonu / dowód źródłowy').grid(row=0,column=1)
         self.original_label=ttk.Label(photos);self.original_label.grid(row=1,column=0,sticky='n');self.camera_label=ttk.Label(photos);self.camera_label.grid(row=1,column=1,sticky='n')
         self.details=tk.Text(right,height=10,wrap='word');self.details.grid(row=2,column=0,sticky='ew')
+        self.group_table=ttk.Treeview(right,columns=('feature','n','read','rate','missing','time'),show='headings',height=10)
+        for key,title,width in [('feature','Cecha fotografii',210),('n','Zdjęcia',60),('read','Popr. / GT / pokryte',145),
+                ('rate','Skuteczność',95),('missing','Brak / N/A eksp.',115),('time','Czas p50 ms / n',135)]:
+            self.group_table.heading(key,text=title);self.group_table.column(key,width=width,minwidth=45)
+        self.group_table.bind('<Double-1>',self._choose_scene_group)
         self.tree.bind('<<TreeviewSelect>>',self.select);self.populate()
 
     def show_display_evidence(self):
@@ -414,6 +439,10 @@ class FinalResultsWindow:
             messagebox.showerror('Zapisany ekran',str(exc),parent=self.window)
 
     def matches(self,row):
+        from ..ranking import scene_classification
+        if hasattr(self,'scene_data') and not scene_classification.matches(self.scene_data,row['photo_sha256'],
+                [t for t,v in self.scene_tag_vars.items() if v.get()],all_tags=self.scene_all.get(),
+                state={'Wszystkie':'ALL','Brak klasyfikacji':'UNCLASSIFIED','Bez wyróżnionych cech':'REVIEWED_EMPTY'}[self.scene_state.get()]):return False
         f=self.filter.get();reason=(row.get('reason','')+' '+row.get('evidence_reason','')).upper()
         checks={'Wszystkie':True,'Poprawne':row['status']=='MEASURED' and not any(row.get(k) for k in ('fp','fn','wrong_reads','missing_reads')),
             'Błędne':any(row.get(k) for k in ('fp','fn','wrong_reads','missing_reads')) or row['status']=='SYSTEM_FAILURE',
@@ -447,6 +476,7 @@ class FinalResultsWindow:
     def select(self,_event=None):
         chosen=self.tree.selection()
         if not chosen or chosen[0] not in self.rows:return
+        if hasattr(self,'group_table'):self.group_table.grid_remove();self.details.grid()
         row=self.rows[chosen[0]];e=self.exposures[chosen[0]];frame=row.get('evidence') or self.frames.get(row.get('diagnostic_frame_key'))
         qualified=row['status']=='MEASURED' and row.get('evidence') is not None
         reasons=[row['reason'] or row.get('evidence_reason','')]
@@ -454,6 +484,8 @@ class FinalResultsWindow:
         self.selection_info.set(f"Zdjęcie {row['position']} · {row['gt_status']} · {row['status']}\n"
             +('Automatyczna ocena GT / FINAL / MZ' if qualified else 'Dowód diagnostyczny — bez przypisywania TP/FP/FN')
             +('\n'+' · '.join(filter(None,reasons)) if any(reasons) else ''))
+        from ..ranking.scene_classification import describe
+        self.selection_info.set(self.selection_info.get()+'\nCechy całej fotografii: '+describe(self.scene_data,e['photo_sha256']))
         self.pictures=[];self.original_label.configure(image='',text='');self.camera_label.configure(image='',text='Brak przypisanej klatki')
         def display(label,image):
             image.thumbnail((385,480));picture=ImageTk.PhotoImage(image,master=self.window);label.configure(image=picture,text='');self.pictures.append(picture)
@@ -504,6 +536,59 @@ class FinalResultsWindow:
         lines.extend(['',f"Zdjęcie SHA: {e['photo_sha256']}",f"Klatka: {frame['frame_key'] if frame else 'N/A'}",f"MT: {', '.join(frame.get('mt_invocation_ids',[])) if frame else 'N/A'}"])
         self.details.delete('1.0','end');self.details.insert('1.0','\n'.join(lines))
 
+    def show_scene_groups(self):
+        from ..ranking.scene_classification import report_lines
+        rows=self.report.get('scene_groups')
+        self.details.delete('1.0','end')
+        if rows is None:
+            self.details.insert('1.0','Historyczny raport nie zawiera zestawienia cech. Nie podłączono późniejszych etykiet do zamrożonego wyniku.')
+            return
+        visible=self.scene_group_rows()
+        self.details.insert('1.0','\n'.join(report_lines(visible)))
+        self.group_table.delete(*self.group_table.get_children())
+        shown=lambda v:'N/A' if v is None else str(round(v,2) if isinstance(v,float) else v)
+        for r in visible:
+            self.group_table.insert('','end',iid=r['group_id'],values=(r['feature'],r['photographs'],
+                ' / '.join(shown(r[k]) for k in ('full_read_correct','full_read_gt','full_read_covered')),
+                'N/A' if r['full_read_rate'] is None else f"{r['full_read_rate']:.1%}",
+                f"{shown(r['no_reads'])} / {r['unassessable_exposures']}",f"{shown(r['terminal_time_p50_ms'])} / {r['terminal_time_n']}"))
+        self.details.grid_remove();self.group_table.grid(row=2,column=0,sticky='ew')
+        self.selection_info.set('Cechy scen, nie tablic. Grupy nakładają się — nie sumować liczebności.\n'
+            'Dwuklik: fotografie z grupy. Czas: zapis renderu Androida; n = odczyty z dowodem czasu. Brak odczytu nie ma czasu 0.')
+
+    def scene_group_rows(self):
+        from ..ranking.scene_classification import groups
+        selected=[r for r in self.rows.values() if self.matches(r)]
+        ids={r['exposure_id'] for r in selected}
+        subset=dict(self.report,rows=selected,frames=[f for f in self.report['frames'] if f.get('exposure_id') in ids],scene_classification=self.scene_data)
+        combined=groups(subset,dict(self.manifest,exposures=[e for e in self.manifest['exposures'] if e['exposure_id'] in ids]))[0]
+        combined.update(group_id='CURRENT_FILTER',feature='Bieżący filtr (także filtr oceny)',
+            filter_tags=[t for t,v in self.scene_tag_vars.items() if v.get()],filter_match='ALL' if self.scene_all.get() else 'ANY',
+            filter_state=self.scene_state.get(),filter_result=self.filter.get())
+        return [combined]+self.report['scene_groups']
+
+    def _choose_scene_group(self,_event=None):
+        selected=self.group_table.selection()
+        if not selected:return
+        group=selected[0]
+        if group=='CURRENT_FILTER':return
+        self.filter.set('Wszystkie');self.scene_all.set(False)
+        for tag,var in self.scene_tag_vars.items():var.set(group=='TAG:'+tag)
+        self.scene_state.set({'UNCLASSIFIED':'Brak klasyfikacji','REVIEWED_EMPTY':'Bez wyróżnionych cech'}.get(group,'Wszystkie'))
+        self.populate()
+
+    def export_scene_groups(self):
+        rows=self.report.get('scene_groups')
+        if rows is None:
+            self.show_scene_groups();return
+        rows=self.scene_group_rows()
+        path=filedialog.asksaveasfilename(parent=self.window,title='Zestawienie według cech fotografii',initialfile='scene_groups.csv',defaultextension='.csv',filetypes=[('CSV','*.csv')])
+        if not path:return
+        try:
+            from ..ranking.final180_timeline import export_csv
+            export_csv(Path(path),[{k:('N/A' if v is None else v) for k,v in r.items()} for r in rows])
+        except (OSError,ValueError) as exc:messagebox.showerror('Nie zapisano CSV',str(exc),parent=self.window)
+
 
 def plate_size_lines(rows):
     """Use the existing details panel; no new form or size threshold."""
@@ -529,10 +614,16 @@ def make_app(legacy, args, parent=None):
             # The main Desktop has already fixed its process DPI policy. Only
             # standalone startup may configure it, before creating any Tk root.
             if parent is None and tk._default_root is None:monitor_dpi.enable_windows_dpi_awareness()
-            self.window=tk.Toplevel(parent) if parent is not None else tk.Tk();self.window.title('Pokaz fotografii i ocena klatki źródłowej')
-            self.window.geometry('1240x780');self.window.minsize(960,620)
+            self.window=tk.Toplevel(parent) if parent is not None else tk.Tk();self.window.title('Wyświetlarka TV — pokaz i kalibracja stanowiska')
+            self.window.geometry('1240x780');self.window.minsize(960,780)
             self.monitors=[];self.monitor_names=[];self._selected_device=None;self._monitor_error=''
             self._selected_display=prefs.get_context('display');self._monitor_requires_choice=False
+            self._station_profile=None;self._station_binding=None;self._station_problem=''
+            try:
+                from ..ranking import sorter_bridge,station_geometry
+                self._station_binding=sorter_bridge.project_station()
+                if self._station_binding:self._station_profile=station_geometry.bound_profile(self._station_binding)
+            except (OSError,ValueError) as exc:self._station_problem=str(exc)
             self.layout_version=getattr(args,'layout',None) or markers.F3_LAYOUT
             self._refreshing_monitors=False;self._last_monitor_probe=0;self._viewer_geometry=None;self._opening_viewer=False
             self._post_roll_hold=False
@@ -578,11 +669,34 @@ def make_app(legacy, args, parent=None):
             self.ignore_reference.trace_add('write',lambda *_:None if self._loading else self.refresh_plan())
 
         def _build_final(self):
-            from .photo_presentation_layout import build
+            from .photo_presentation_layout import build,local_control_surfaces
+            from .station_window_layout import styles,WindowPlacement
+            styles(self.window)
+            self.workspace=ttk.Frame(self.window,padding=(8,6),style='PhotoShow.TFrame');self.workspace.pack(fill='both',expand=True)
+            self.workspace.columnconfigure(0,weight=1);self.workspace.rowconfigure(0,weight=1)
+            self.workspace_tabs=ttk.Notebook(self.workspace,style='Station.TNotebook');self.workspace_tabs.grid(row=0,column=0,sticky='nsew')
+            self.presentation_page=ttk.Frame(self.workspace_tabs,style='PhotoShow.TFrame')
+            self.geometry_page=ttk.Frame(self.workspace_tabs,style='PhotoShow.Card.TFrame');self.optics_page=ttk.Frame(self.workspace_tabs,style='PhotoShow.Card.TFrame')
+            for page,title in ((self.presentation_page,'Pokaz fotografii'),(self.geometry_page,'Geometria'),(self.optics_page,'Obraz i optyka')):self.workspace_tabs.add(page,text=title)
+            self._station_loading=False
+            self.workspace_tabs.bind('<<NotebookTabChanged>>',self._workspace_changed)
             build(self)
+            # The main Desktop already walks apply_theme hooks after a palette
+            # change. Reuse it; never replace the shared application's theme.
+            self.window.apply_theme=lambda:(styles(self.window),local_control_surfaces(self.window))
+            self.window.apply_theme()
+            self.workspace_placement=WindowPlacement(self.window)
+
+        def _workspace_changed(self,_event=None):
+            selected=self.workspace_tabs.select()
+            if selected==str(self.presentation_page):
+                station=getattr(self,'station_window',None)
+                if station is not None:station._view_changed()
+                return
+            self.open_station(view='photo' if selected==str(self.optics_page) else 'geometry')
 
         def toggle_advanced(self):
-            if self.mode in ACTIVE_MODES or self._post_roll_hold:return
+            if not self.material_actions_available():return
             visible=not self.advanced_visible.get();self.advanced_visible.set(visible)
             if visible:
                 self.material_body.grid_remove();self.advanced.grid()
@@ -605,6 +719,9 @@ def make_app(legacy, args, parent=None):
             except ValueError as exc:self.status.set(str(exc))
 
         def refresh_plan(self):
+            if hasattr(self,'workspace_tabs'):
+                state='disabled' if self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION') else 'normal'
+                for page in (self.geometry_page,self.optics_page):self.workspace_tabs.tab(page,state=state)
             self.calibration_btn.configure(state='normal' if self.prepared and self.mode not in ACTIVE_MODES else 'disabled')
             try:seconds=reference.parse_dwell(self.dwell.get())
             except ValueError as exc:
@@ -621,16 +738,16 @@ def make_app(legacy, args, parent=None):
             except ValueError as exc:geometry_ok=False;geometry=str(exc)+'\n'
             self.plan.set(geometry+f"{count} fotografii × {seconds:g} s; zdjęcia: {times['planned_photo_seconds']:g} s ({reference.format_seconds(times['planned_photo_seconds'])}); plan: {times['planned_total_seconds']:g} s ({reference.format_seconds(times['planned_total_seconds'])})."+note)
             self.friendly_plan.set(f"{count} zdjęć · łączny czas {reference.format_seconds(times['planned_total_seconds'])}\nZ odliczaniem i przerwami." if count else 'Wybierz fotografie, aby obliczyć czas.')
-            enabled=(bool(self.source_material) or (self.prepared and reference.display_ready(self.manifest))) and self.mode not in ACTIVE_MODES and not self._post_roll_hold
+            enabled=(bool(self.source_material) or (self.prepared and reference.display_ready(self.manifest))) and self.material_actions_available()
             if enabled and self.gt_preflight and self.gt_preflight['mode']=='invalid':enabled=self.ignore_reference.get()
             selection_ok=not self._selection_loading and not self._selection_error
             self.start_btn.configure(state='normal' if enabled and geometry_ok and selection_ok else 'disabled')
             self.calibration_btn.configure(state='normal' if self.calibration_preview is not None or (self.prepared and geometry_ok and selection_ok and self.mode not in ACTIVE_MODES and not self._post_roll_hold) else 'disabled')
-            self.choose_set_btn.configure(state='disabled' if self.mode in ACTIVE_MODES or self._post_roll_hold else 'normal')
-            self.choose_material_btn.configure(state='disabled' if self.mode in ACTIVE_MODES or self._post_roll_hold or self._selection_loading else 'normal')
+            self.choose_set_btn.configure(state='normal' if self.material_actions_available() else 'disabled')
+            self.choose_material_btn.configure(state='normal' if self.material_actions_available() else 'disabled')
             self.reference_menu_btn.configure(state='normal' if self.source_material is not None and self.mode=='IDLE' and not self._post_roll_hold else 'disabled')
             self.import_btn.configure(state='disabled' if self.mode in ACTIVE_MODES or self._selection_loading else 'normal')
-            self.sync_phone_btn.configure(state='disabled' if self._phone_wait or self.mode in ACTIVE_MODES else 'normal')
+            self.sync_phone_btn.configure(state='disabled' if self._phone_wait or not self.material_actions_available() else 'normal')
             self.sync_presentation_ui(geometry_ok=geometry_ok,selection_ok=selection_ok)
             if self.sync_phone.get():
                 self.start_btn.configure(text='Wznów eksperyment' if self.mode=='STOPPED' and self.run and self.run.next_index<len(self.manifest['exposures']) else 'Rozpocznij eksperyment')
@@ -638,14 +755,22 @@ def make_app(legacy, args, parent=None):
             elif self._phone_wait and self.mode=='PREPARING':self.show_state.set('Oczekiwanie na telefon')
 
         def _current_monitor(self):
+            if self._station_problem:
+                from ..ranking.station_geometry import StationNotReady
+                raise StationNotReady(self._station_problem)
+            if self._station_profile is not None:
+                from ..ranking.station_geometry import select_monitor
+                return select_monitor(self._station_profile,self.monitors)
             if self._monitor_requires_choice:
                 raise ValueError('Wybrany ekran jest niedostępny lub zmienił rozdzielczość. Wybierz ekran ponownie.')
             for m in self.monitors:
                 if m['name']==self._selected_device and display_identity(m)==self._selected_display:return m
-            raise ValueError('NO_GO: '+(self._selected_device or 'Monitor')+' — odłączony lub niedostępny. '+self._monitor_error)
+            raise ValueError((self._selected_device or 'Monitor')+' — ekran odłączony lub niedostępny. Sprawdź przewód i wybór TV. '+self._monitor_error)
 
         def monitor_changed(self,*_):
             if self._refreshing_monitors:return
+            if self._station_profile is not None or self._station_problem:
+                self.refresh_monitors();self.status.set('Ekran jest wskazany przez profil stanowiska.');return
             if self.usb_preview is not None:self.stop_usb_preview()
             if self.screen_choice.get() in self.monitor_names:
                 monitor=self.monitors[self.monitor_names.index(self.screen_choice.get())]
@@ -669,10 +794,16 @@ def make_app(legacy, args, parent=None):
             self._last_monitor_probe=time.monotonic()
             try:self.monitors=monitor_dpi.final_monitors();self._monitor_error=''
             except (OSError,ValueError,AttributeError) as exc:self.monitors=[];self._monitor_error=str(exc)
-            if self._selected_display is None and self.monitors:
+            if self._station_profile is not None:
+                from ..ranking.station_geometry import select_monitor
+                try:
+                    restored=select_monitor(self._station_profile,self.monitors)
+                    self._selected_display=display_identity(restored);self._station_problem='';self._monitor_requires_choice=False
+                except ValueError as exc:self._station_problem=str(exc)
+            if self._selected_display is None and self.monitors and self._station_profile is None and not self._station_problem:
                 first=next((m for m in self.monitors if m.get('primary')),self.monitors[0])
                 self._selected_display=display_identity(first)
-            current=next((m for m in self.monitors if self._selected_display and display_identity(m)==self._selected_display),None)
+            current=None if self._station_problem else next((m for m in self.monitors if self._selected_display and display_identity(m)==self._selected_display),None)
             if current:self._selected_device=current['name']
             invalid=current is None and self._selected_display is not None
             if invalid and not self._monitor_requires_choice:
@@ -687,13 +818,27 @@ def make_app(legacy, args, parent=None):
             def identity(m):
                 return tuple(m.get(k) for k in ('name','x','y','w','h','hmonitor','verified'))+(m.get('display_path',{}).get('device_path'),)
             if self.viewer is not None and self.monitor and (current is None or identity(current)!=identity(self.monitor)):
-                self.abort();self.status.set('NO_GO: zmienił się monitor lub jego geometria. Widok zamknięty; wybierz zgodny monitor/plan.')
+                if self.usb_preview is not None:
+                    self.close_usb_preview()
+                    phone=getattr(self.window._root(),'_alpr_phone_connection',None)
+                    if phone:
+                        phone.controller.clear()
+                        with phone.controller.condition:phone.controller.state.update(phase='STATION_NOT_READY',message=self._station_problem or 'Zmieniono konfigurację TV; połączenie USB pozostaje aktywne.')
+                else:self.abort()
+                self.status.set('Widok TV zamknięto: zmienił się ekran, rozdzielczość lub DPI. Przywróć konfigurację ekranu zapisaną w profilu. Połączenie z telefonem jest sprawdzane osobno.')
             self._describe_monitor()
             self.refresh_plan()
 
         def _select_monitor(self):
             self.refresh_monitors()
             return monitor_dpi.validate_final_monitor(self._current_monitor())
+
+        def bind_station(self,value):
+            from ..ranking import station_geometry
+            profile=station_geometry.bound_profile(value)
+            self._station_binding=value;self._station_profile=profile;self._station_problem=''
+            self.refresh_monitors()
+            return self._current_monitor()
 
         def _position_viewer(self,screen):
             # Tk's pack allocates child pixels on MapNotify. Verify HWND before
@@ -772,10 +917,9 @@ def make_app(legacy, args, parent=None):
             """Existing TV surface, fresh F3 TEST_ONLY identity; no PresentationRun."""
             if self.closed or (self.mode in ACTIVE_MODES and self.mode!='USB_PREVIEW') or self._post_roll_hold:
                 raise ValueError('TV prowadzi pokaz. Podgląd USB jest niedostępny.')
-            monitor=self._current_monitor();expected=scene['profile']['tv']['monitor']
-            identity=display_identity(monitor)
-            if identity['device']!=expected['device'] or [identity['width'],identity['height']]!=expected['raster']:
-                raise ValueError('Wybierz w wyświetlarce ekran TV zapisany w profilu stanowiska.')
+            from ..ranking import station_geometry
+            self._station_profile=scene['profile'];self._station_problem='';self.refresh_monitors()
+            monitor=station_geometry.select_monitor(scene['profile'],self.monitors)
             monitor_dpi.validate_final_monitor(monitor,scene['manifest']['layout'])
             if self.usb_preview is None:
                 self.close_calibration()
@@ -790,9 +934,21 @@ def make_app(legacy, args, parent=None):
             self.usb_preview['scene_id']=scene['run_id']
             self.draw(scene['board'])
             geometry=monitor_dpi.final_window_geometry(self.viewer,self.canvas,monitor)
-            self.status.set('Podgląd USB — fotografia z Sortowni. Pokaz badawczy nie jest uruchomiony.')
-            self.clock.set('TEST_ONLY · Esc kończy podgląd');self.refresh_plan()
+            self.status.set('Podgląd obrazu na TV. Pokaz fotografii nie jest uruchomiony.')
+            self.clock.set('Próba techniczna · Esc kończy podgląd');self.refresh_plan()
             return geometry
+
+        def show_station_preview(self,profile):
+            """Existing TV surface and sealed technical board; no photo or session."""
+            from ..ranking.station_geometry import StationNotReady
+            raw=Path(profile['preview']['path']).read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=profile['preview']['sha256']:raise StationNotReady('Niezgodny SHA planszy stanowiska.')
+            with Image.open(io.BytesIO(raw)) as image:board=image.convert('RGB')
+            capture=next(c for c in profile['captures'] if c['capture_id']==profile['selected_capture'])
+            scene=dict(profile=profile,manifest=capture['technical_display']['manifest'],run_id='STATION_TECHNICAL_PREVIEW',board=board)
+            result=self.show_usb_preview(scene)
+            self.status.set('Stanowisko odtworzone. Czekam na wybór fotografii w Sortowni.')
+            return result
 
         def close_usb_preview(self):
             if self.usb_preview is None:return
@@ -928,7 +1084,7 @@ def make_app(legacy, args, parent=None):
             variant='F3' if manifest['layout'].get('layout_version')==markers.F3_LAYOUT else 'F2' if manifest['layout'].get('layout_version') in markers.F2_LAYOUTS else 'F6v1'
             name=f"FINAL{len(manifest['exposures'])}" if manifest.get('mode')=='FINAL' else f"Zestaw {len(manifest['exposures'])}"
             self.set_info.set(f'Wybrany zestaw: {name} · {variant}');self.selected_folder.set(path.name)
-            self.status.set(f'Wczytano {variant}: {path.name}. Gotowość A12/TV: '+manifest['acceptance']['a12_tv'])
+            self.status.set(f'Wczytano {variant}: {path.name}. Przed START sprawdź kalibrację stanowiska i wynik próby zapisu telefonu w „Ustaw stanowisko”.')
             self.clock.set('')
             names=dict(complete='kompletne',partial='częściowe',none='brak',invalid='niezgodne');gt=self.gt_preflight
             self.reference_info.set(f"Materiał: {len(manifest['exposures'])} fotografii | GT: {names[gt['mode']]}")
@@ -961,6 +1117,7 @@ def make_app(legacy, args, parent=None):
             self.status.set(self._selection_error);self.refresh_plan()
 
         def open_prepared(self):
+            if self.release_station_preview(self.open_prepared):return
             if self.mode in ACTIVE_MODES or self._post_roll_hold:return
             self.close_calibration()
             saved=prefs.get_context('prepared','')
@@ -1001,7 +1158,7 @@ def make_app(legacy, args, parent=None):
                 self.manifest,self.material,_=reference.load(self.prepared,strict_reference=False)
                 self.gt_preflight=reference.reference_preflight(self.prepared,reference_path=self.analysis_reference)
                 if self.gt_preflight['mode']=='invalid':raise ValueError('Niezgodne GT. Wybierz jawnie nowy plan bez GT albo wskaż poprawne przygotowanie.')
-                if not reference.display_ready(self.manifest):raise ValueError('NO_GO: nierozstrzygnięte wyjątki referencji.')
+                if not reference.display_ready(self.manifest):raise ValueError('START wstrzymany: nie rozstrzygnięto wyjątków danych referencyjnych. Otwórz kontrolę materiału i sprawdź wskazane fotografie.')
                 self.monitor=self._select_monitor()
                 self.station_start_gate(self.manifest,self.monitor)
                 monitor_dpi.validate_final_monitor(self.monitor,self.manifest['layout'])
@@ -1013,6 +1170,15 @@ def make_app(legacy, args, parent=None):
                     if phone is None or not phone.controller.snapshot()['connected']:raise ValueError('Połącz telefon ikoną USB przed START.')
                     if phone.controller.channel.serial!=(profile.get('device_identity') or {}).get('adb_serial'):
                         raise ValueError('Telefon USB nie odpowiada profilowi stanowiska.')
+                station=getattr(self,'station_window',None);panel=getattr(station,'photometry_panel',None)
+                if station is not None and station.geometry_measuring:raise ValueError('Trwa próba geometrii MT. Poczekaj na zapis jej sesji przed uruchomieniem pokazu.')
+                if panel is not None and (panel.active or panel.busy):
+                    if not getattr(self,'_releasing_station_preview',False):
+                        self._releasing_station_preview=True
+                        def released():
+                            self._releasing_station_preview=False;self.begin_countdown(resume)
+                        panel.close(callback=released)
+                    return
                 if phone is not None and phone.before_experiment(lambda:self.begin_countdown(resume),self.status.set):return
                 # No new research run until the actual HWND/Canvas raster is proven.
                 if reuse_preview and self.calibration_preview and self.viewer is not None:
@@ -1257,7 +1423,7 @@ def make_app(legacy, args, parent=None):
             def done(result):
                 if 'path' not in result:
                     self._unmatched_archive=archive;self.manual_run_btn.pack(side='left',padx=8)
-                    self.status.set('Nie udało się jednoznacznie odnaleźć pokazu. Możesz użyć „Wskaż ręcznie”; nieudowodnione przypisania pozostaną N/A.')
+                    self.status.set('Nie odnaleziono jednoznacznie pokazu. Użyj „Wskaż ręcznie”. Wyników bez potwierdzonego przypisania nie można ocenić.')
                     logging.warning('FINAL: automatyczne powiązanie runu: %s',result['match']);return
                 path=result['path'];selected=result['run']
                 prefs.remember_successful_import([archive])
@@ -1294,11 +1460,15 @@ def make_app(legacy, args, parent=None):
 
         def _close(self):
             if self.closed:return True
+            station=getattr(self,'station_window',None)
+            if station is not None:
+                station.close(callback=self._close);return self.closed
             self.abort()
             if self._phone_wait:self._close_after_phone=True;return False
             if self.mode=='ERROR' and not self._phone_error:return False  # Retain only a failed PC journal; USB uncertainty is already recorded.
             if self.run and self.run.log_error:return False
             self.closed=True
+            self.workspace_placement.close()
             if getattr(self,'_poll_id',None):self.window.after_cancel(self._poll_id);self._poll_id=None
             self.material_preview.dispose();self.workers.shutdown(wait=False,cancel_futures=True);self.window.destroy()
             return True

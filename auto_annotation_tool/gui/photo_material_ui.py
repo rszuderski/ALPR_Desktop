@@ -16,6 +16,10 @@ def choose_material(parent, *, recursive=None):
         initialdir=str(recent.root if recent else prefs.initial_directory(kind='material_folder')), mustexist=True)
     if not source:
         return None
+    if (Path(source)/'material.json').is_file() and (Path(source)/'location.json').is_file():
+        material=model.DirectoryMaterial(source)
+        prefs.remember_material(material)
+        return material
     if recursive is None:
         recursive = messagebox.askyesnocancel('Podkatalogi',
             'Uwzględnić także fotografie w podkatalogach?\nTak — cały wybrany katalog. Nie — tylko jego pierwszy poziom.', parent=parent)
@@ -26,7 +30,7 @@ def choose_material(parent, *, recursive=None):
     return material
 
 
-def open_material_editor(parent, material=None, *, on_close=None, choose=False):
+def open_material_editor(parent, material=None, *, on_close=None, choose=False, labels_only=False):
     from .z4_photo_reference import PhotoReferenceWindow
     try:
         if material is None and not choose:
@@ -40,7 +44,7 @@ def open_material_editor(parent, material=None, *, on_close=None, choose=False):
         root = parent._root()
         windows = getattr(root, '_material_gt_windows', {})
         root._material_gt_windows = windows
-        key = str(material.default_output.resolve())
+        key = str(material.default_output.resolve())+(':labels' if labels_only else '')
         previous = windows.get(key)
         if previous is not None and not previous._closed and previous.window.winfo_exists():
             if on_close is not None and on_close not in previous._material_close_callbacks:
@@ -51,12 +55,12 @@ def open_material_editor(parent, material=None, *, on_close=None, choose=False):
         if reference is None:
             reference = model.photo.PhotoReference(material)
             reference.data['material_binding'] = material.binding()
-        editor = PhotoReferenceWindow(parent, reference.material, reference=reference)
+        editor = PhotoReferenceWindow(parent, reference.material, reference=reference,labels_only=labels_only)
         editor._material_close_callbacks = [on_close] if on_close is not None else []
         editor.window.title('Oznaczanie fotografii — ' + material.root.name)
         editor.header_title.configure(text='Oznaczanie fotografii · ' + material.root.name)
         assisted = material.annotation_context().get('predictions_exposed') or reference.predictions_exposed
-        editor.status_var.set('Zaznacz tablice i wpisz numery. ' +
+        editor.status_var.set('Zmieniasz wyłącznie cechy fotografii. GT pozostaje tylko do odczytu.' if labels_only else 'Zaznacz tablice i wpisz numery. ' +
             ('Korekty po obejrzeniu wyników pozostają asystowane.' if assisted else 'Zmiany są zapisywane w sesji GT.'))
         windows[key] = editor
         def closed(event):
@@ -144,7 +148,10 @@ def export_material_reference(parent, material):
 class MaterialPresentationActions:
     """Adds material actions to FinalApp; renderer/run/scoring stay in their owners."""
     def material_actions_available(self):
-        return (not self.closed and self.mode not in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION','USB_PREVIEW')
+        station=getattr(self,'station_window',None);panel=getattr(station,'photometry_panel',None)
+        own_preview=bool(station and panel and panel.active and not station.geometry_measuring)
+        return (not self.closed and self.mode not in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION')
+            and (self.mode!='USB_PREVIEW' or own_preview)
             and not self._post_roll_hold and not self._selection_loading)
 
     def sync_presentation_ui(self, *, geometry_ok=True, selection_ok=True):
@@ -180,7 +187,7 @@ class MaterialPresentationActions:
         self.show_state.set('Próba ekranu' if self.calibration_preview is not None else
             'Zakończony · plansza końcowa' if self._post_roll_hold else
             'Trwa pokaz' if running else 'Przerwany' if self.mode=='STOPPED' and self.run else
-            'Zakończony' if self.mode=='COMPLETED' else 'Gotowy' if material and geometry_ok and selection_ok else 'Wybierz materiał i ekran')
+            'Zakończony' if self.mode=='COMPLETED' else 'Materiał wybrany' if material and geometry_ok and selection_ok else 'Wybierz materiał i ekran')
         if resumable:self.new_show_btn.grid()
         else:self.new_show_btn.grid_remove()
         if self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION') or self._post_roll_hold:
@@ -199,6 +206,7 @@ class MaterialPresentationActions:
         return self.toggle_calibration()
 
     def primary_action(self):
+        if self.release_station_preview(self.primary_action):return
         if self.mode=='STOPPED' and self.run and not self.run.log_error and self.run.next_index<len(self.manifest['exposures']):
             return self.begin_countdown(resume=self.run.directory)
         return self.begin_countdown()
@@ -222,6 +230,7 @@ class MaterialPresentationActions:
     def choose_photographs(self):
         if not self.material_actions_available():
             return
+        if self.release_station_preview(self.choose_photographs):return
         source = filedialog.askdirectory(parent=self.window, title='Wybierz katalog fotografii', mustexist=True,
             initialdir=str(prefs.initial_directory(kind='material_folder')))
         if not source:
@@ -241,7 +250,8 @@ class MaterialPresentationActions:
             if not self.closed and generation == self._selection_generation:
                 self.use_material(material)
         remember=prefs.remember_enabled()
-        self.background(lambda:model.DirectoryMaterial.select(source, recursive=recursive,remember_recent=remember), selected, failed)
+        self.background(lambda:model.DirectoryMaterial(source) if (Path(source)/'material.json').is_file() and (Path(source)/'location.json').is_file()
+            else model.DirectoryMaterial.select(source, recursive=recursive,remember_recent=remember), selected, failed)
 
     def use_material(self, material, *, remember=True):
         self.close_calibration(); self._dispose_viewer()
@@ -263,7 +273,7 @@ class MaterialPresentationActions:
         self.audit_result = dict(no_reference=True, images=list(material.order))
         self.set_info.set(material.root.name)
         self.selected_folder.set(str(material.root))
-        self.status.set('Wybierz Dane referencyjne lub rozpocznij pokaz. GT jest opcjonalne.')
+        self.status.set('Fotografie wczytane. Oznaczenia możesz uzupełnić w sekcji „Oznaczenia fotografii”.')
         if remember:prefs.remember_material(material)
         self.refresh_material_reference(); self.refresh_plan()
 
@@ -277,6 +287,12 @@ class MaterialPresentationActions:
                 error='Nie znaleziono zapamiętanej sesji GT: '+remembered+'. Wczytaj zgodny plik GT')
         self._material_reference_state=status
         self.reference_info.set(f'Materiał: {status["total"]} fotografii | GT: {status["label"]} ({status["complete"]}/{status["total"]})')
+        if self.source_material.data.get('presentation',{}).get('study')=='FINAL500':
+            from ..ranking.scene_classification import Store
+            labels=Store(self.source_material).data
+            reviewed=sum(s=='REVIEWED' for s in labels['classification_by_sha256'].values())
+            self.reference_info.set(self.reference_info.get()+f' | Cechy: {reviewed}/{status["total"]}')
+            self.status.set('FINAL500: przed pokazem wymagane 132 + 368 unikalnych fotografii, kompletne GT, cechy i zweryfikowane stanowisko.')
         if status['state'] == 'invalid':
             self.analysis_reference = None
             self.status.set('GT niezgodne: '+status.get('error','')+'. Pokaz fotografii nie zmienia oryginalnego GT.')
@@ -307,6 +323,20 @@ class MaterialPresentationActions:
                 messagebox.showerror('Nie można odczytać GT',str(exc),parent=self.window)
             return
         return open_material_editor(self.window, self.source_material, on_close=self.refresh_material_reference)
+
+    def edit_scene_labels(self):
+        if self.source_material is not None and self.material_actions_available():
+            return open_material_editor(self.window,self.source_material,labels_only=True,on_close=self.refresh_material_reference)
+
+    def combine_scene_material(self):
+        if self.source_material is None or not self.material_actions_available():return
+        path=filedialog.askopenfilename(parent=self.window,title='Połącz 132 zdjęcia z zatwierdzonymi 368 — manifest Sortowni',filetypes=[('Manifest Sortowni','*.json')])
+        if not path:return
+        try:
+            material=model.combine_final500(self.source_material,path)
+            self.use_material(material)
+            self.status.set('Połączono 132 + 368 zdjęć według SHA. Uzupełnij GT i cechy przed zamrożeniem pokazu.')
+        except (OSError,ValueError,KeyError) as exc:messagebox.showerror('Nie połączono zbiorów',str(exc),parent=self.window)
 
     def import_material_reference(self):
         if self.source_material is not None and self.material_actions_available():

@@ -85,6 +85,9 @@ class PhotographCanvasSource:
             self.h.empty_button.configure(text='Brak tablic ✓' if self.scene()['presence']=='NO_PLATES' else 'Brak tablic')
 
     def caption(self):
+        if self.h.readonly:
+            self.h.image_help.configure(text='Oznaczenia zamrożone · tylko do odczytu · rolka: zoom · przeciągnij tło: przesuń')
+            return
         ed=self.ed
         key=(self.key,self.editing(),self.data.data['revision'])
         if getattr(self,'_display_key',None)!=key:
@@ -100,13 +103,16 @@ class PhotographCanvasSource:
             or (ed.entry is not None and ed.entry_var.get()!=ed.entry_original))
 
     def available(self):
+        if self.h.readonly:
+            self.h.status_var.set('Oznaczenia zamrożone — tylko do odczytu.')
+            return False
         ok=bool(self.key and self.h._image is not None and not self.h._saving)
         if not ok:self.h.status_var.set('Nie można edytować fotografii. Sprawdź komunikat odczytu.')
         return ok
 
     def policy(self, oid):
-        ok=any(o['object_id']==oid for o in self.scene()['objects'])
-        return dict(gt_editable=ok,gt_reason='' if ok else 'Wybierz tablicę.',gt_note='')
+        ok=not self.h.readonly and any(o['object_id']==oid for o in self.scene()['objects'])
+        return dict(gt_editable=ok,gt_reason='Oznaczenia zamrożone — tylko do odczytu.' if self.h.readonly else '' if ok else 'Wybierz tablicę.',gt_note='')
 
     def report_error(self, exc, operation):
         """Keep diagnostics out of the workspace UI and out of the GT store."""
@@ -131,6 +137,9 @@ class PhotographCanvasSource:
         return reason
 
     def commit(self, action):
+        if self.h.readonly:
+            self.h.status_var.set('Oznaczenia zamrożone — tylko do odczytu.')
+            return False
         try:
             value=action()
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
@@ -508,8 +517,11 @@ class PhotoReferenceWindow:
     zoom_image=MobileSampleReviewWindow.zoom_image
     _wheel_zoom=MobileSampleReviewWindow._wheel_zoom
 
-    def __init__(self, parent, material, *, output=None, reference=None, source_factory=PhotographCanvasSource):
+    def __init__(self, parent, material, *, output=None, reference=None, source_factory=PhotographCanvasSource,labels_only=False):
         self.session=reference if reference is not None else PhotoReference(material,output)
+        self.readonly=labels_only or bool(getattr(self.session.material,'readonly',False))
+        self.labels_only=labels_only
+        self.scene_store=None
         self.window=tk.Toplevel(parent);self.window.title('GT fotografii — Z4')
         self.window._aat_skip_window_recovery=True
         self.window.geometry(f'{min(1450,self.window.winfo_screenwidth()-60)}x{min(900,self.window.winfo_screenheight()-100)}+25+25')
@@ -553,10 +565,11 @@ class PhotoReferenceWindow:
         self.source=source_factory(self)
         self._canvas_editor=CanvasReviewEditor(self,None,work,viewer,reference_source=self.source)
         for text,command in [('Dodaj tablicę (D)',self._canvas_editor.draw_toggle)]:
-            ttk.Button(toolbar,text=text,command=command).pack(side='left',padx=3)
+            ttk.Button(toolbar,text=text,command=command,state='disabled' if self.readonly else 'normal').pack(side='left',padx=3)
         self.empty_button=ttk.Button(toolbar,text='Brak tablic',command=self.source.empty);self.empty_button.pack(side='left',padx=3)
         self.more_button=ttk.Button(toolbar,text='Więcej ▾',command=self.source.context_menu);self.more_button.pack(side='left',padx=3)
         self.pending_button=ttk.Button(toolbar,text='Następne niegotowe',command=self.next_pending)
+        if labels_only:self.pending_button.configure(text='Następne bez klasyfikacji')
         self.pending_button.pack(side='right',padx=3)
         ttk.Button(toolbar,text='Dalej →',command=lambda:self.source.navigate(1)).pack(side='right',padx=3)
         ttk.Button(toolbar,text='← Wstecz',command=lambda:self.source.navigate(-1)).pack(side='right',padx=3)
@@ -565,10 +578,25 @@ class PhotoReferenceWindow:
         self.status_label=tk.Label(self.window,textvariable=self.status_var,bg=self.bg,fg=self.muted,anchor='w',padx=12,pady=5)
         self.status_label.grid(row=4,column=0,sticky='ew')
         self.retry_button=ttk.Button(self.window,text='Ponów zapis',command=self.source.retry)
+        if self.readonly:
+            self.empty_button.configure(state='disabled');self.more_button.configure(state='disabled')
+            self.status_var.set('Oznaczenia zamrożone — tylko do odczytu.')
         self.subject_tree.bind('<<TreeviewSelect>>',self._selected)
         self.canvas.bind('<Configure>',lambda e:self._paint_image())
         for event in ('<MouseWheel>','<Button-4>','<Button-5>'):self.canvas.bind(event,self._wheel_zoom)
         self.window.protocol('WM_DELETE_WINDOW',self.close)
+        from ..ranking.photo_material import DirectoryMaterial
+        if isinstance(material,DirectoryMaterial):
+            from ..ranking.scene_classification import Store
+            self.scene_store=Store(material)
+            self.scene_panel=ttk.LabelFrame(left,text='Cechy fotografii (całej sceny)',padding=5)
+            self.scene_panel.grid(row=1,column=0,columnspan=2,sticky='ew',pady=5)
+            self.scene_status=tk.StringVar()
+            ttk.Label(self.scene_panel,textvariable=self.scene_status,wraplength=270).pack(fill='x')
+            self.scene_choices=ttk.Frame(self.scene_panel);self.scene_choices.pack(fill='x')
+            ttk.Button(self.scene_panel,text='Bez wyróżnionych cech',command=lambda:self._save_scene_tags([])).pack(fill='x')
+            ttk.Button(self.scene_panel,text='Wczytaj etykiety Sortowni…',command=self._import_scene_tags).pack(fill='x',pady=(4,0))
+            self._build_scene_choices()
         self.source.refresh_list()
         self.select(self.session.data['last_image_id'],initial=True)
 
@@ -591,7 +619,7 @@ class PhotoReferenceWindow:
             return False
         try:
             image=self.session.material.image(key)
-            if not initial:self.session.remember(key)
+            if not initial and not self.readonly and self.session.path.exists():self.session.remember(key)
         except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
             self.source.error=self.source.report_error(exc,'odczyt')
             self.status_var.set('Nie można otworzyć fotografii: '+self.source.error);self.status_label.configure(fg='#b02020')
@@ -602,9 +630,52 @@ class PhotoReferenceWindow:
         self._view_zoom=1.;self._view_center=None
         ed.sync();self.subject_tree.selection_set(key);self.subject_tree.focus(key);self.subject_tree.see(key)
         self._paint_image();self.source.error='';self.status_label.configure(fg=self.muted)
+        self._refresh_scene_tags()
         return True
 
+    def _build_scene_choices(self):
+        for child in self.scene_choices.winfo_children():child.destroy()
+        self.scene_vars={}
+        for tag in self.scene_store.data['tag_catalog']:
+            var=tk.BooleanVar();self.scene_vars[tag]=var
+            ttk.Checkbutton(self.scene_choices,text=tag,variable=var,
+                command=lambda:self._save_scene_tags([t for t,v in self.scene_vars.items() if v.get()])).pack(anchor='w')
+
+    def _refresh_scene_tags(self):
+        if self.scene_store is None or not self.current_invocation:return
+        from ..ranking.scene_classification import describe
+        sha=self.session.material.images[self.current_invocation]['source_file_sha256']
+        tags=self.scene_store.data['tags_by_sha256'].get(sha,[])
+        for tag,var in self.scene_vars.items():var.set(tag in tags)
+        self.scene_status.set(describe(self.scene_store.data,sha))
+        if self.labels_only:
+            ready=sum(s=='REVIEWED' for s in self.scene_store.data['classification_by_sha256'].values())
+            self.progress.set(f'Cechy: {ready}/{len(self.scene_store.population)} · GT bez zmian')
+
+    def _save_scene_tags(self,tags):
+        if self.scene_store is None or not self.current_invocation:return
+        try:
+            sha=self.session.material.images[self.current_invocation]['source_file_sha256']
+            self.scene_store.set_tags(sha,tags)
+            self.status_var.set('Zapisano cechy sceny. Anotacje tablic pozostają bez zmian.')
+        except (OSError,ValueError) as exc:
+            messagebox.showerror('Nie zapisano cech',str(exc),parent=self.window)
+        self._refresh_scene_tags()
+
+    def _import_scene_tags(self):
+        path=filedialog.askopenfilename(parent=self.window,title='Manifest Sortowni',filetypes=[('Manifest JSON','*.json')])
+        if not path:return
+        try:
+            self.scene_store.import_sorter(path);self._build_scene_choices();self._refresh_scene_tags()
+        except (OSError,ValueError,KeyError) as exc:messagebox.showerror('Nie wczytano cech',str(exc),parent=self.window)
+
     def next_pending(self):
+        if self.labels_only and self.scene_store is not None:
+            order=self.session.material.order;at=order.index(self.current_invocation)
+            for key in order[at+1:]+order[:at+1]:
+                sha=self.session.material.images[key]['source_file_sha256']
+                if self.scene_store.data['classification_by_sha256'].get(sha)!='REVIEWED':return self.select(key)
+            self.status_var.set('Wszystkie fotografie mają zapisaną klasyfikację.');return
         target=self.session.next_pending(self.current_invocation)
         if target:self.select(target)
         else:self.status_var.set('Wszystkie fotografie mają zapisane, kompletne oznaczenia.')

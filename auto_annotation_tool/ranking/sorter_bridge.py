@@ -104,6 +104,15 @@ def latest_project():
     return Path(json.loads(path.read_bytes())['path']) if path.is_file() else None
 
 
+def project_station(project_path=None):
+    """Only the small project configuration; no photographs or scan records."""
+    path=project_path or latest_project()
+    if path is None:return None
+    project=json.loads(Path(path).read_bytes())
+    if project.get('schema')!='alpr.sorter_project.v1':raise station.StationNotReady('Nieprawidłowy zapis projektu Sortowni.')
+    return project.get('setup',{}).get('station_geometry')
+
+
 def inspect_project(path):
     path=Path(path).resolve(strict=True);raw=path.read_bytes();project=json.loads(raw)
     if project.get('schema')!='alpr.sorter_project.v1':raise ValueError('Wybierz istniejący projekt *.sortownia.json.')
@@ -157,6 +166,10 @@ def approved_material(project_path,station_path,*,store=None):
     for key,label in labels.items():
         if exports[key]['bucket']!=label or (meta['state'].get('selection_mode')=='multilabel' and exports[key].get('tags',[])!=draft.get('tags',{}).get(key,[])):
             raise ValueError('Wybór lub etykiety zmieniły się po eksporcie. Zapisz zbiór ponownie w Sortowni.')
+        if meta['state'].get('selection_mode')=='multilabel':
+            reviewed=bool(draft.get('tags',{}).get(key) or draft.get('classification_reviewed',{}).get(key))
+            recorded=exports[key].get('classification_status','REVIEWED' if exports[key].get('tags') else 'UNCLASSIFIED')=='REVIEWED'
+            if reviewed!=recorded:raise ValueError('Klasyfikacja zmieniła się po eksporcie. Zapisz zbiór ponownie w Sortowni.')
     current=station.binding(station_path)
     if draft.get('station_geometry')!=current:raise ValueError('Zapisany zbiór nie jest powiązany z bieżącym profilem stanowiska.')
     manifest_path=output/'sorting_manifest.json';raw=manifest_path.read_bytes();manifest=json.loads(raw)
@@ -164,8 +177,16 @@ def approved_material(project_path,station_path,*,store=None):
         raise ValueError('Manifest nie potwierdza eksportu z bieżącym profilem stanowiska.')
     if set(manifest.get('selected_image_sha256',[]))!={meta['state']['records'][int(k)]['candidate_sha256'] for k in labels}:
         raise ValueError('Manifest nie odpowiada aktualnemu wyborowi fotografii.')
+    for key in labels:
+        sha=meta['state']['records'][int(key)]['candidate_sha256']
+        current_tags=draft.get('tags',{}).get(key,[])
+        current_state='REVIEWED' if current_tags or draft.get('classification_reviewed',{}).get(key) else 'UNCLASSIFIED'
+        recorded_tags=manifest.get('tags_by_sha256',{}).get(sha,[])
+        recorded_state=manifest.get('classification_by_sha256',{}).get(sha,'REVIEWED' if recorded_tags else 'UNCLASSIFIED')
+        if set(recorded_tags)!=set(current_tags) or recorded_state!=current_state:
+            raise ValueError('Manifest nie zawiera aktualnej klasyfikacji. Zapisz zbiór ponownie w Sortowni.')
     # Existing reader preserves EXIF, source SHA and the native GT store.
-    material=photo_material.DirectoryMaterial.select(output/'fotografie',recursive=False,store=store,remember_recent=False)
+    material=photo_material.sorter_export(manifest_path,store=store)
     if manifest_path.read_bytes()!=raw:raise ValueError('Eksport Sortowni zmienił się podczas importu.')
     return material
 

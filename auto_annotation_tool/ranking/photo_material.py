@@ -64,9 +64,13 @@ class DirectoryMaterial(photo.Material):
         return self.directory / 'reference.json'
 
     @classmethod
-    def select(cls, source, *, recursive=False, store=None, remember_recent=True):
+    def select(cls, source, *, recursive=False, store=None, remember_recent=True, paths=None):
         if not str(source).strip():
             raise ValueError('Wybierz katalog fotografii.')
+        from . import scene_classification
+        linked=scene_classification.material_directory(source)
+        if linked is not None and paths is None:
+            return cls(linked)
         root = Path(source).resolve(strict=True)
         if not root.is_dir() or root.is_symlink() or root.is_junction():
             raise ValueError('Wybierz zwykły katalog fotografii.')
@@ -74,7 +78,10 @@ class DirectoryMaterial(photo.Material):
         if store.is_relative_to(root):
             raise ValueError('Wybierz katalog zdjęć poza katalogiem danych aplikacji.')
         images = {}
-        for path in presentation.files(root, recursive=recursive):
+        scene_labels = None
+        for path in (presentation.files(root, recursive=recursive) if paths is None else paths):
+            path=Path(path).resolve(strict=True)
+            if not path.is_relative_to(root):raise ValueError('Fotografia spoza zatwierdzonego katalogu.')
             before = photo.stamp(path)
             sha = photo.digest(path)
             relative = path.relative_to(root).as_posix()
@@ -111,6 +118,9 @@ class DirectoryMaterial(photo.Material):
                 raise ValueError('Fotografie nie odpowiadają zatwierdzonemu zbiorowi Sortowni (SHA).')
             if path.read_bytes()!=raw:raise ValueError('Manifest Sortowni zmienił się podczas odczytu.')
             import hashlib
+            if saved.get('tag_scope')=='photograph':
+                from . import scene_classification
+                scene_labels=scene_classification.from_sorter(path,{v['source_file_sha256'] for v in images.values()})
             data['presentation'].update(profile=saved['presentation_profile'],sorter_manifest_sha256=hashlib.sha256(raw).hexdigest())
             if saved.get('station_geometry'):
                 from . import station_geometry
@@ -128,6 +138,22 @@ class DirectoryMaterial(photo.Material):
         else:
             _atomic_write_json(manifest, data)
         material = cls(directory, source=root)
+        if scene_labels is None:
+            from . import scene_classification
+            for label_path in (root/scene_classification.FILENAME,root.parent/scene_classification.FILENAME):
+                if not label_path.is_file():continue
+                incoming=scene_classification.read(label_path)
+                hashes=scene_classification.population(material)
+                if not hashes<=set(incoming['population_sha256']):
+                    raise ValueError('Zapis cech nie obejmuje fotografii materiału (SHA).')
+                scene_labels=deepcopy(incoming);scene_labels['population_sha256']=sorted(hashes)
+                for field in ('tags_by_sha256','classification_by_sha256'):
+                    scene_labels[field]={s:v for s,v in incoming[field].items() if s in hashes}
+                break
+        if scene_labels is not None:
+            from . import scene_classification
+            label_store=scene_classification.Store(material)
+            if not label_store.path.exists():label_store.save(scene_labels)
         _atomic_write_json(directory / 'location.json', dict(source_root=str(root)))
         if remember_recent:
             _atomic_write_json(store / 'recent.json', dict(material_id=material.material_id, directory=str(directory)))
@@ -231,11 +257,10 @@ def reference_compatibility(material, path):
     for key in material.order:
         row = material.images[key]
         matches = [old for old, item in source_images.items()
-            if item.get('source_relative_path', item.get('relative_path')) == row['relative_path']]
-        if not matches and key in source_images:
-            matches = [key]
+            if item.get('source_file_sha256') == row['source_file_sha256']]
         if len(matches) != 1:
-            differences.append(dict(kind='NEW_OR_AMBIGUOUS_IMAGE', path=row['relative_path']))
+            same_name=any(item.get('source_relative_path',item.get('relative_path'))==row['relative_path'] for item in source_images.values())
+            differences.append(dict(kind='IMAGE_IDENTITY_OR_GEOMETRY_CONFLICT' if not matches and same_name else 'NEW_OR_AMBIGUOUS_IMAGE', path=row['relative_path']))
             continue
         old = matches[0]
         fields = [f for f in IDENTITY_FIELDS if source_images[old].get(f) != row.get(f)]
@@ -358,6 +383,13 @@ def reference_for_presentation(material, prepared):
 
 
 def prepare_presentation(material, *, screen, dwell_seconds, root=None, layout_version=None):
+    from . import scene_classification
+    labels=scene_classification.Store(material)
+    gt_before=photo.digest(material.default_output) if material.default_output.exists() else None
+    study=material.data.get('presentation',{}).get('study')
+    if study=='FINAL500':
+        problems=final500_readiness(material)
+        if problems:raise ValueError('FINAL500 nie jest gotowy do zamrożenia: '+ '; '.join(problems))
     expected=material.data.get('presentation',{}).get('profile')
     if expected:
         from . import final180_markers as markers, presentation_profile
@@ -372,6 +404,8 @@ def prepare_presentation(material, *, screen, dwell_seconds, root=None, layout_v
         configuration={'station_geometry':deepcopy(material.data['presentation']['station_geometry'])} if material.data['presentation'].get('station_geometry') else None)
     doc = photo.read_json(prepared/'manifest.json')
     doc['material_binding'] = material.binding()
+    _atomic_write_json(prepared/scene_classification.FILENAME,labels.data)
+    doc['scene_classification']=dict(path=scene_classification.FILENAME,sha256=photo.digest(prepared/scene_classification.FILENAME),tag_scope='photograph')
     station_binding=material.data['presentation'].get('station_geometry')
     if station_binding:
         from . import station_geometry
@@ -380,15 +414,174 @@ def prepare_presentation(material, *, screen, dwell_seconds, root=None, layout_v
         _atomic_write_json(prepared/'station_geometry.json',snapshot)
         doc['station_snapshot']=dict(path='station_geometry.json',sha256=photo.digest(prepared/'station_geometry.json'),
             profile_sha256=snapshot['sha256'],purpose='FORECAST_ONLY_NEVER_SUBSTITUTES_SAME_FRAME_CALIBRATION')
+    # FINAL500 binds GT before any experimental exposure. Historical plans keep
+    # their native explicit-reference path and are never rewritten.
+    if study=='FINAL500':
+        source=material.reference()
+        frozen_data=photo.read_json(prepared/'material.json')
+        frozen_data.update(annotation_protocol=source.annotation_protocol,predictions_exposed=source.predictions_exposed)
+        _atomic_write_json(prepared/'material.json',frozen_data)
+        frozen=presentation.FrozenMaterial(prepared)
+        data=deepcopy(source.data)
+        data.update(images=deepcopy(frozen.images),source_manifests={Path(p).name:v['sha256'] for p,v in frozen.proof.items()},dataset_independence=frozen.independence)
+        data.pop('presentation_binding',None)
+        _atomic_write_json(prepared/'reference.json',data)
+        doc.update(material_sha256=photo.digest(prepared/'material.json'),reference_sha256=photo.digest(prepared/'reference.json'),reference_mode='complete')
+        doc.pop('reference_binding',None)
+        coverage=presentation.bind_reference_metadata(doc,prepared)
+        if coverage['mode']!='complete':raise ValueError('FINAL500: GT nie jest kompletne; pokaz nie został zatwierdzony.')
+        for e in doc['exposures']:
+            e['source_role']='NEGATIVE' if source.state(e['image_id'])['presence']=='NO_PLATES' else 'POSITIVE'
+        doc['study_freeze']=dict(schema='alpr.final500.freeze.v1',photographs=len(material.order),
+            scene_classification_sha256=doc['scene_classification']['sha256'],reference_sha256=doc['reference_sha256'],
+            material_sha256=doc['material_sha256'],station_sha256=doc['station_snapshot']['sha256'])
+    if scene_classification.Store(material).data!=labels.data:
+        raise ValueError('Cechy zmieniły się podczas przygotowania. Przygotuj pokaz ponownie.')
+    if study=='FINAL500' and photo.digest(material.default_output)!=gt_before:
+        raise ValueError('GT zmieniło się podczas zamrażania. Przygotuj pokaz ponownie.')
     presentation._write_plan(prepared, doc)
     # A reference is bound explicitly by its immutable snapshot. Frozen runs can
     # later use a new snapshot without changing the original plan or Android data.
     state = material.reference_status()
-    bound = reference_for_presentation(material, prepared) if state['state'] != 'invalid' else None
+    bound = None if study=='FINAL500' else reference_for_presentation(material, prepared) if state['state'] != 'invalid' else None
     _atomic_write_json(material.directory/'last_presentation.json', dict(prepared_path=str(prepared),
         manifest_sha256=photo.digest(prepared/'manifest.json'), reference_path=str(bound) if bound else None,
         reference_status=state))
     return prepared, bound
+
+
+def final500_readiness(material):
+    from . import scene_classification,station_geometry
+    labels=scene_classification.Store(material).data
+    hashes=scene_classification.population(material)
+    problems=[]
+    if len(material.order)!=500 or len(hashes)!=500:problems.append(f'fotografie {len(hashes)}/500')
+    cohorts=material.data['presentation'].get('cohorts',{})
+    if len(cohorts.get('existing_gt',[]))!=132 or len(cohorts.get('new',[]))!=368:problems.append('wymagane rozłączne części 132 + 368')
+    old=set(cohorts.get('existing_gt',[]));new=set(cohorts.get('new',[]))
+    if old&new or old|new!=hashes:problems.append('części nie odpowiadają populacji SHA')
+    reviewed=sum(labels['classification_by_sha256'].get(s)==scene_classification.REVIEWED for s in hashes)
+    if reviewed!=len(hashes):problems.append(f'klasyfikacja {reviewed}/{len(hashes)}')
+    status=material.reference_status()
+    if status['state']!='complete':problems.append(f"GT {status['complete']}/{status['total']}")
+    bound=material.data['presentation'].get('station_geometry')
+    try:
+        if not bound:raise ValueError('brak profilu stanowiska')
+        profile=station_geometry.bound_profile(bound)
+        if profile.get('status')!='VERIFIED':raise ValueError('stanowisko nie jest zweryfikowane')
+    except (ValueError,OSError,KeyError) as exc:problems.append(str(exc))
+    return problems
+
+
+def sorter_export(path, *, store=None):
+    """Read the explicit approved export list; never scan the candidate pool."""
+    path=Path(path).resolve(strict=True);data=photo.read_json(path)
+    if data.get('schema')!='alpr.eval_sorting_manifest.v2' or data.get('copy_status')!='completed':
+        raise ValueError('Najpierw zakończ zapis zbioru w Sortowni.')
+    selected=set(data.get('selected_image_sha256',[]));by_sha={}
+    root=path.parent/'fotografie'
+    for row in data.get('records',[]):
+        sha=row.get('candidate_sha256')
+        if sha not in selected:continue
+        output=Path(row.get('output_path') or '')
+        if not output.is_absolute():output=path.parent/output
+        if not output.is_file() or not output.resolve().is_relative_to(root.resolve()):
+            raise ValueError('Brak zatwierdzonej kopii fotografii: '+str(output))
+        if photo.digest(output)!=sha:raise ValueError('SHA wyeksportowanej fotografii jest niezgodny.')
+        if sha in by_sha:raise ValueError('Powtórzona fotografia w eksporcie Sortowni.')
+        by_sha[sha]=output
+    if set(by_sha)!=selected or not selected:raise ValueError('Eksport Sortowni nie jest kompletny.')
+    return DirectoryMaterial.select(root,store=store,remember_recent=False,paths=list(by_sha.values()))
+
+
+def assemble_material(parts, *, store, catalog, station, existing_shas, study='FINAL500'):
+    """Copy explicit native material subsets, preserving their exact GT states.
+
+    parts: (native material, native PhotoReference or None, SHA subset).
+    No dataset discovery, inference or new GT decisions.
+    """
+    import shutil
+    from . import scene_classification
+    rows={};reviews={};qualifications={};source_refs=[]
+    labels=scene_classification.empty([],catalog)
+    exposed=False;protocols=set();schema=photo.SCHEMA_V3
+    for source,ref,subset in parts:
+        subset=set(subset)
+        by_sha={}
+        for key in source.order:
+            sha=source.images[key]['source_file_sha256']
+            if sha in subset:
+                if sha in by_sha:raise ValueError('Niejednoznaczny SHA w części zbioru.')
+                by_sha[sha]=key
+        if set(by_sha)!=subset:raise ValueError('Brak fotografii z zatwierdzonej listy SHA.')
+        if set(rows)&subset:raise ValueError('Części zbioru zawierają wspólne fotografie (SHA).')
+        src_labels=scene_classification.Store(source).data if isinstance(source,DirectoryMaterial) else scene_classification.empty(subset,catalog)
+        if src_labels['tag_catalog'] and src_labels['tag_catalog']!=list(catalog):
+            raise ValueError('Części mają różne katalogi cech; ujednolić je przed połączeniem.')
+        coverage={}
+        if ref:
+            exposed=exposed or ref.predictions_exposed;protocols.add(ref.annotation_protocol)
+            source_refs.append(dict(path=str(ref.path),sha256=photo.digest(ref.path)))
+            if isinstance(source,presentation.FrozenMaterial):
+                pre=presentation.reference_preflight(source.directory)
+                coverage={r['photo_sha256']:r for r in pre['coverage']}
+            for sha,key in by_sha.items():
+                if key in ref.data['reviews']:reviews[sha]=deepcopy(ref.data['reviews'][key])
+                if coverage.get(sha,{}).get('status')=='GT_COMPLETE':
+                    qualifications[sha]=dict(status='GT_COMPLETE',state_sha256=presentation.fingerprint(ref.state(key)),
+                        source_reference_sha256=photo.digest(ref.path),source_manifest_sha256=photo.digest(source.directory/'manifest.json'))
+                elif sha in ref.data.get('prior_native_qualification',{}):
+                    qualifications[sha]=deepcopy(ref.data['prior_native_qualification'][sha])
+        else:
+            protocols.add(photo.PROTOCOL)  # future manual GT; never claim it is saved XML
+        for sha,key in by_sha.items():
+            rows[sha]=(source,key)
+            labels['tags_by_sha256'][sha]=src_labels['tags_by_sha256'].get(sha,[])
+            labels['classification_by_sha256'][sha]=src_labels['classification_by_sha256'].get(sha,scene_classification.UNCLASSIFIED)
+        labels['sources'].extend(src_labels.get('sources',[]))
+    if not rows:raise ValueError('Brak fotografii do połączenia.')
+    existing=set(existing_shas)
+    if not existing<=set(rows):raise ValueError('Brak części ze wcześniejszym GT.')
+    store=Path(store);store.mkdir(parents=True,exist_ok=True)
+    # Independent bytes in a new workspace; all originals stay untouched.
+    root=store/('photos_'+uuid.uuid4().hex);root.mkdir()
+    images={}
+    for sha,(source,old) in sorted(rows.items()):
+        original=source.verify(old);relative=sha+original.suffix.lower();target=root/relative
+        shutil.copyfile(original,target)
+        if photo.digest(target)!=sha or photo.digest(original)!=sha:raise ValueError('Fotografia zmieniła się podczas kopiowania.')
+        key='img-sha256-'+sha+'-'+presentation.fingerprint(relative)[:12]
+        row=deepcopy(source.images[old]);row.update(image_id=key,relative_path=relative,aliases=[source.images[old].get('source_relative_path',source.images[old]['relative_path'])])
+        row.pop('source_relative_path',None);images[key]=row
+    data=dict(schema=SCHEMA,recursive=False,images=images,order=list(images),presentation=dict(
+        scale='FIT',orientation='EXIF_TRANSPOSE',coordinates='exif_transposed_source_pixels',study=study,
+        profile=__import__(__package__+'.presentation_profile',fromlist=['descriptor']).descriptor(),
+        station_geometry=deepcopy(station),cohorts=dict(existing_gt=sorted(existing),new=sorted(set(rows)-existing))))
+    data['material_id']='material-'+presentation.fingerprint(data)
+    directory=store/data['material_id'];directory.mkdir(exist_ok=False)
+    _atomic_write_json(directory/'material.json',data);_atomic_write_json(directory/'location.json',dict(source_root=str(root)))
+    material=DirectoryMaterial(directory)
+    labels['population_sha256']=sorted(rows);scene_classification.Store(material).save(labels)
+    adapted=copy(material);adapted.predictions_exposed=exposed
+    adapted.annotation_protocol=next(iter(protocols)) if len(protocols)==1 else photo.ASSISTED_PROTOCOL if exposed else photo.PROTOCOL
+    ref=photo.PhotoReference(adapted);result=deepcopy(ref.data);result['schema']=schema
+    result.update(material_binding=material.binding(),imported_references=source_refs,prior_native_qualification=qualifications)
+    result['reviews']={key:reviews[r['source_file_sha256']] for key,r in images.items() if r['source_file_sha256'] in reviews}
+    ref._save(result,material.order[0],'COPY_EXISTING_GT_BY_SOURCE_SHA_NO_NEW_ANNOTATION')
+    _atomic_write_json(root/'.alpr_material.json',dict(schema='alpr.photo_material_location.v1',
+        material_directory=str(directory.resolve()),material_sha256=photo.digest(material.sort_path)))
+    return material
+
+
+def combine_final500(existing, new_manifest, *, store=None):
+    new=sorter_export(new_manifest,store=store)
+    from . import scene_classification
+    old_sha=scene_classification.population(existing);new_sha=scene_classification.population(new)
+    if len(old_sha)!=132 or len(new_sha)!=368:raise ValueError(f'Wymagane 132 + 368 fotografii; wybrano {len(old_sha)} + {len(new_sha)}.')
+    if old_sha&new_sha:raise ValueError('Części nie są rozłączne (wspólne SHA).')
+    return assemble_material([(existing,existing.reference(),old_sha),(new,new.reference(),new_sha)],
+        store=store or storage_root(),catalog=scene_classification.Store(existing).data['tag_catalog'],
+        station=new.data['presentation'].get('station_geometry'),existing_shas=old_sha)
 
 
 def material_for_presentation(prepared, *, store=None):

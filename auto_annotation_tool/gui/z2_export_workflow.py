@@ -858,6 +858,13 @@ def _start_plate_annotation_package_export(self):
             "approved_plates_in_source_run": int(approved_plates),
             "import_hint": "W E1 wybierz import anotacji tablic i wskaż plik annotations.xml z tego katalogu.",
         }
+        from ..ranking.scene_classification import carry_z2,inherit_z2
+        if include_images:
+            scene_binding=carry_z2(package_dir,[r[2] for r in resolved_images],[run_dir,compatible_images_dir])
+        else:
+            scene_binding=inherit_z2(package_dir,run_dir)
+            if not scene_binding and compatible_images_dir:scene_binding=inherit_z2(package_dir,compatible_images_dir)
+        if scene_binding:manifest_payload['scene_classification']=scene_binding
         manifest_path.write_text(
             json.dumps(manifest_payload, ensure_ascii=False, indent=2),
             encoding="utf-8",

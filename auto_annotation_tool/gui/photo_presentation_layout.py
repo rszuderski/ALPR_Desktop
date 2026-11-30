@@ -19,6 +19,12 @@ CARD = '#ffffff'
 TEXT = '#182b25'
 MUTED = '#586b63'
 ACCENT = '#22684f'
+BUTTON = '#eef1ef'
+HOVER = '#e3e9e5'
+PRESSED = '#d9e1dc'
+BORDER = '#c7d0cb'
+DISABLED = '#8b9790'
+SELECTION = '#dde8e1'
 
 
 def wrapping(label):
@@ -56,7 +62,7 @@ class ScrollPanel:
         self.frame.columnconfigure(0,weight=1);self.frame.rowconfigure(0,weight=1)
         self.canvas=tk.Canvas(self.frame,highlightthickness=0,bg=BG,width=310)
         self.canvas.grid(row=0,column=0,sticky='nsew')
-        self.bar=ttk.Scrollbar(self.frame,orient='vertical',command=self.canvas.yview)
+        self.bar=ttk.Scrollbar(self.frame,orient='vertical',command=self.canvas.yview,style='PhotoShow.Vertical.TScrollbar')
         self.bar.grid(row=0,column=1,sticky='ns')
         self.canvas.configure(yscrollcommand=self.bar.set)
         self.content=ttk.Frame(self.canvas,style='PhotoShow.TFrame');self.content.columnconfigure(0,weight=1)
@@ -187,10 +193,10 @@ class MaterialPreview:
         self.app=None
 
 
-def build(app):
-    style=ttk.Style(app.window)
+def configure_style(window):
+    style=ttk.Style(window)
     style.configure('PhotoShow.TFrame',background=BG)
-    style.configure('PhotoShow.Card.TFrame',background=CARD)
+    style.configure('PhotoShow.Card.TFrame',background=CARD,bordercolor=BORDER,lightcolor=BORDER,darkcolor=BORDER)
     # Inner rows must not inherit the Desktop Card.TFrame border: their
     # children otherwise cover parts of it and leave a broken outline.
     style.configure('PhotoShow.Content.TFrame',background=CARD,borderwidth=0,relief='flat')
@@ -199,19 +205,62 @@ def build(app):
     style.configure('PhotoShow.Title.TLabel',background=BG,foreground=TEXT,font=('Segoe UI',18,'bold'))
     style.configure('PhotoShow.Section.TLabel',background=CARD,foreground=TEXT,font=('Segoe UI',11,'bold'))
     style.configure('PhotoShow.TCheckbutton',background=CARD,foreground=MUTED,font=('Segoe UI',9))
+    # A configured normal colour does not override an inherited ttk state map.
+    # Keep every state in the existing Sorter/TV palette, even after Desktop
+    # switches its shared Tcl interpreter to a dark palette.
+    style.map('PhotoShow.TCheckbutton',background=[('disabled',CARD),('active',BUTTON),('!active',CARD)],
+        foreground=[('disabled',DISABLED),('!disabled',TEXT)],
+        indicatorbackground=[('disabled',BUTTON),('pressed',PRESSED),('!disabled',CARD)],
+        indicatorforeground=[('disabled',DISABLED),('!disabled',ACCENT)],
+        focuscolor=[('focus',TEXT),('!focus',CARD)],
+        upperbordercolor=[('focus',ACCENT),('!focus',BORDER)],lowerbordercolor=[('focus',ACCENT),('!focus',BORDER)])
     style.configure('PhotoShow.TButton',background='#eef1ef',foreground=TEXT,font=('Segoe UI',10),
         borderwidth=1,padding=(10,6),bordercolor='#c7d0cb',lightcolor='#eef1ef',darkcolor='#eef1ef',focuscolor=TEXT)
-    style.map('PhotoShow.TButton',background=[('pressed','#d9e1dc'),('active','#e3e9e5'),('!disabled','#eef1ef')],
+    style.map('PhotoShow.TButton',background=[('disabled',BUTTON),('pressed','#d9e1dc'),('active','#e3e9e5'),('!disabled','#eef1ef')],
         foreground=[('disabled','#8b9790'),('!disabled',TEXT)],bordercolor=[('focus',TEXT),('!focus','#c7d0cb')],
-        lightcolor=[('!disabled','#eef1ef')],darkcolor=[('!disabled','#eef1ef')])
+        lightcolor=[('disabled',BUTTON),('!disabled',BUTTON)],darkcolor=[('disabled',BUTTON),('!disabled',BUTTON)])
     style.configure('PhotoShow.TMenubutton',background='#eef1ef',foreground=TEXT,font=('Segoe UI',10),padding=(10,6),borderwidth=1)
-    style.map('PhotoShow.TMenubutton',background=[('active','#e3e9e5'),('!disabled','#eef1ef')],foreground=[('disabled','#8b9790'),('!disabled',TEXT)])
-    for kind in ('TEntry','TCombobox'):
+    style.map('PhotoShow.TMenubutton',background=[('disabled',BUTTON),('active',HOVER),('!disabled',BUTTON)],
+        foreground=[('disabled',DISABLED),('!disabled',TEXT)],arrowcolor=[('disabled',DISABLED),('!disabled',TEXT)],
+        bordercolor=[('focus',TEXT),('!focus',BORDER)],lightcolor=[('disabled',BUTTON),('!disabled',BUTTON)],darkcolor=[('disabled',BUTTON),('!disabled',BUTTON)])
+    for kind in ('TEntry','TCombobox','TSpinbox'):
         style.configure('PhotoShow.'+kind,font=('Segoe UI',10),padding=5,borderwidth=1,fieldbackground=CARD,foreground=TEXT)
-        style.map('PhotoShow.'+kind,fieldbackground=[('readonly',CARD),('!disabled',CARD)],foreground=[('disabled','#8b9790'),('!disabled',TEXT)],
-            bordercolor=[('focus',TEXT),('!focus','#c7d0cb')],selectbackground=[('!disabled','#dde8e1')],selectforeground=[('!disabled',TEXT)])
-    app.window.configure(background=BG)
-    shell=ttk.Frame(app.window,padding=20,style='PhotoShow.TFrame');shell.pack(fill='both',expand=True)
+        style.map('PhotoShow.'+kind,fieldbackground=[('disabled',BUTTON),('readonly',CARD),('!disabled',CARD)],
+            background=[('disabled',BUTTON),('active',HOVER),('!disabled',BUTTON)],foreground=[('disabled',DISABLED),('!disabled',TEXT)],
+            arrowcolor=[('disabled',DISABLED),('!disabled',TEXT)],lightcolor=[('disabled',BORDER),('!disabled',BORDER)],darkcolor=[('disabled',BORDER),('!disabled',BORDER)],
+            bordercolor=[('focus',TEXT),('!focus',BORDER)],selectbackground=[('disabled',BUTTON),('!disabled',SELECTION)],selectforeground=[('disabled',DISABLED),('!disabled',TEXT)])
+    style.configure('PhotoShow.TPanedwindow',background=BORDER)
+    for orient in ('Horizontal','Vertical'):
+        name='PhotoShow.'+orient+'.TScrollbar'
+        style.configure(name,background=BORDER,troughcolor=BG,bordercolor=BG,lightcolor=BORDER,darkcolor=BORDER,arrowcolor=MUTED)
+        style.map(name,background=[('disabled',BUTTON),('active',DISABLED),('!active',BORDER)],
+            lightcolor=[('active',DISABLED),('!active',BORDER)],darkcolor=[('active',DISABLED),('!active',BORDER)],
+            arrowcolor=[('disabled',DISABLED),('!disabled',MUTED)])
+    window.configure(background=BG)
+
+
+def local_control_surfaces(window):
+    """Restyle existing menu/list surfaces after the Desktop theme callback."""
+    def walk(widget):
+        if isinstance(widget,tk.Menu):
+            widget.configure(background=CARD,foreground=TEXT,activebackground=SELECTION,activeforeground=TEXT,
+                disabledforeground=DISABLED,selectcolor=ACCENT)
+        elif isinstance(widget,ttk.Combobox) and str(widget.cget('style')).startswith('PhotoShow.'):
+            popup=widget.tk.call('ttk::combobox::PopdownWindow',str(widget))
+            widget.tk.call(str(popup)+'.f.l','configure','-background',CARD,'-foreground',TEXT,
+                '-selectbackground',SELECTION,'-selectforeground',TEXT)
+        for child in widget.winfo_children():walk(child)
+    walk(window)
+
+
+def build(app):
+    configure_style(app.window)
+    page=getattr(app,'presentation_page',app.window)
+    shell=ttk.Frame(page,padding=20,style='PhotoShow.TFrame')
+    if hasattr(app,'presentation_page'):
+        page.columnconfigure(0,weight=1);page.rowconfigure(1,weight=1)
+        shell.grid(row=1,column=0,sticky='nsew')
+    else:shell.pack(fill='both',expand=True)
     shell.columnconfigure(0,weight=1);shell.rowconfigure(1,weight=1)
     heading=ttk.Frame(shell,style='PhotoShow.TFrame');heading.grid(row=0,column=0,sticky='ew',pady=(0,14))
     heading.columnconfigure(0,weight=1)
@@ -235,7 +284,7 @@ def build(app):
     app.path_label=ellipsis_label(left,app.selected_folder)
     app.path_label.grid(row=1,column=0,columnspan=2,sticky='ew',pady=(6,0))
     app.material_preview=MaterialPreview(app,left)
-    app.recursive_checkbox=ttk.Checkbutton(left,text='Uwzględniaj podkatalogi przy wyborze materiału',
+    app.recursive_checkbox=ttk.Checkbutton(left,text='Uwzględniaj podkatalogi',
         variable=app.recursive_photographs,style='PhotoShow.TCheckbutton')
     app.recursive_checkbox.grid(row=4,column=0,columnspan=2,sticky='w',pady=(12,0))
     app.saved_show_info=tk.StringVar()
@@ -272,15 +321,18 @@ def build(app):
         variable=app.sync_phone,command=remember_sync,style='PhotoShow.TCheckbutton')
     app.sync_phone_btn.grid(row=9,column=0,sticky='w',pady=(6,0))
     refs=ttk.Frame(sidebar,padding=16,style='PhotoShow.Card.TFrame');refs.grid(row=1,column=0,sticky='ew',pady=(0,12));refs.columnconfigure(0,weight=1)
-    ttk.Label(refs,text='Dane referencyjne',style='PhotoShow.Section.TLabel').grid(row=0,column=0,sticky='w')
+    ttk.Label(refs,text='Oznaczenia fotografii',style='PhotoShow.Section.TLabel').grid(row=0,column=0,sticky='w')
     app.reference_caption=tk.StringVar(value='Opcjonalne — pokaz działa także bez oznaczeń.')
     wrapping(ttk.Label(refs,textvariable=app.reference_caption,style='PhotoShow.Muted.TLabel',width=1)).grid(row=1,column=0,sticky='ew',pady=(6,12))
     app.edit_reference_btn=ttk.Button(refs,text='Utwórz oznaczenia',command=app.edit_material_reference,state='disabled')
     app.edit_reference_btn.grid(row=2,column=0,sticky='ew')
     app.reference_menu_btn=ttk.Menubutton(refs,text='Wczytaj / eksportuj…',state='disabled');app.reference_menu_btn.grid(row=3,column=0,sticky='ew',pady=(6,0))
     menu=tk.Menu(app.reference_menu_btn,tearoff=False);app.reference_menu_btn.configure(menu=menu);app.reference_menu=menu
-    for title,command in (('Wczytaj istniejące GT',app.import_material_reference),('Pokaż powiązanie i zgodność',app.show_material_binding),('Eksportuj GT',app.export_material_reference)):
+    for title,command in (('Wczytaj oznaczenia',app.import_material_reference),('Powiązanie oznaczeń ze zdjęciami',app.show_material_binding),('Eksportuj oznaczenia',app.export_material_reference)):
         menu.add_command(label=title,command=command)
+    menu.add_separator()
+    menu.add_command(label='Uzupełnij tylko cechy fotografii',command=app.edit_scene_labels)
+    menu.add_command(label='Połącz 132 + 368 (manifest Sortowni)…',command=app.combine_scene_material)
     app.reference_reason=tk.StringVar()
     wrapping(ttk.Label(refs,textvariable=app.reference_reason,style='PhotoShow.Muted.TLabel',width=1)).grid(row=4,column=0,sticky='ew',pady=(8,0))
     app.remember_folders=tk.BooleanVar(value=prefs.remember_enabled())
