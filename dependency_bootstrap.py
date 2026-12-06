@@ -642,7 +642,7 @@ def ensure_runtime_dependencies(app_argv: list[str] | None = None) -> bool:
         blockers = _get_blocking_issues(issues)
         if not blockers:
             return True
-        raise RuntimeError("Niekompletna instalacja ALPR Desktop. Rozpakuj ponownie ca?y pakiet.\n" +
+        raise RuntimeError("Niekompletna instalacja ALPR Desktop. Rozpakuj ponownie cały pakiet.\n" +
                            "\n".join(issue.spec.display_name + ": " + issue.error_text for issue in blockers))
 
     argv = list(app_argv or sys.argv)
