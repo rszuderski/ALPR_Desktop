@@ -1,6 +1,8 @@
 """Native ranking catalog windows; selection/execution remain in existing Z4 callbacks."""
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 from pathlib import Path
 import queue
@@ -326,7 +328,7 @@ def open_models(host):
     if existing:
         return existing
     if not hasattr(host, "rank_scope_var"):
-        host.rank_scope_var = tk.StringVar(value="Projekt" if CAMPAIGN.get_active_project_name() else "Globalne")
+        host.rank_scope_var = tk.StringVar(value="Projekt" if resolve_work_context(host).project else "Globalne")
     ui = Catalog(host, "Uczestnicy rankingu modeli", (
         ("participant", "ID uczestnika", 205), ("role", "Rola", 90), ("architecture", "Architektura", 165),
         ("size", "n / s", 90), ("run_id", "ID treningu", 160), ("checkpoint", "Pełna nazwa checkpointu", 300),

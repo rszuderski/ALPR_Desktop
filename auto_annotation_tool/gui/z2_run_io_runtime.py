@@ -117,6 +117,7 @@ from .z2_shared_ui import (
 )
 from .z2_view_models import Step2CtaViewModel, Step2ViewModel
 
+from ..workflow_context import resolve_work_context
 from ..config import CONFIG, logger, YOLO_AVAILABLE, AVAILABLE_DETECT_MODELS, SESSION
 from ..annotators.runtime_factory import validate_pt_model_path_for_runtime
 from ..icons import IconManager
@@ -406,7 +407,7 @@ def _repair_campaign_step2_generated_state_for_input(self, expected_input_dir) -
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return False
         if str(CAMPAIGN.get_iteration_target() or "").strip().lower() != "plate":
             return False
@@ -884,32 +885,7 @@ def _prompt_z2_export_choice(self, *args, **kwargs):
 
 
 def _start_z2_export_choice_flow(self):
-    if not self._is_free_mode_session_context():
-        self._start_plate_dataset_export()
-        return
-    state = self._build_z2_free_export_status_state()
-    if bool(state.get("dataset_ready") or state.get("annotation_ready")):
-        try:
-            self._manual_review_export_ready = True
-            self._dataset_export_completed = False
-            self.free_mode_screen_var.set("export")
-            self._refresh_plate_dataset_export_sources()
-            self._refresh_left_panel_route_copy()
-            self._refresh_detection_configuration_ui()
-            self._refresh_step2_action_states()
-            self._refresh_free_mode_workflow_ui()
-            self._scroll_left_panel_to_widget(getattr(self, "export_section", None))
-            try:
-                self.frame.update_idletasks()
-            except Exception:
-                pass
-        except Exception:
-            pass
-    choice = self._prompt_z2_export_choice(state)
-    if choice == "dataset":
-        self._start_plate_dataset_export()
-    elif choice == "annotations":
-        self._start_plate_annotation_package_export()
+    return self._start_plate_dataset_export()
 
 
 def _prompt_plate_annotation_package_export_options(self, *args, **kwargs):
@@ -1308,7 +1284,7 @@ def _get_plate_dataset_export_approval_state(self, run_dir: Path | None = None) 
 def _is_plate_dataset_export_allowed_for_current_selection(self) -> bool:
     state = dict(self._get_plate_dataset_export_approval_state() or {})
     if self._is_free_mode_session_context():
-        min_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
+        min_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
         return bool(int(state.get("approved_plates", 0) or 0) >= int(min_plates))
     return bool(state.get("ok"))
 
@@ -1319,7 +1295,7 @@ def _warn_plate_dataset_export_requires_ok(self, approval_state: dict | None = N
     approved_plates = int(state.get("approved_plates", 0) or 0)
     total_images = int(state.get("total_images", 0) or 0)
     total_plates = int(state.get("total_plates", 0) or 0)
-    min_dataset_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
+    min_dataset_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
     missing_dataset_plates = max(0, int(min_dataset_plates) - int(approved_plates or 0))
     message = (
         "Eksport datasetu YOLO Pose jest zablokowany, bo bramka datasetu nie jest spełniona.\n\n"
@@ -1392,7 +1368,9 @@ def _get_campaign_step2_approval_context(self) -> dict:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        context["project_active"] = bool(CAMPAIGN.get_active_project_name())
+        context["project_active"] = bool(resolve_work_context(self).project)
+        if not context["project_active"]:
+            return context
         context["current_step"] = int(CAMPAIGN.get_current_step() or 0)
         context["iteration_target"] = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
         context["repair_mode"] = bool(
@@ -1594,7 +1572,7 @@ def _select_plate_dataset_run_dir(self):
         try:
             from ..campaign_manager import CAMPAIGN
 
-            if CAMPAIGN.get_active_project_name() and not self._is_free_mode_session_context():
+            if resolve_work_context(self).project and not self._is_free_mode_session_context():
                 auto_dir = CAMPAIGN.get_dir("auto_ann")
                 staging_dir = CAMPAIGN.get_staging_dir("auto_ann")
                 initialdir = str(auto_dir or staging_dir or "")

@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import time
 
 from ..campaign_manager import CAMPAIGN
@@ -157,7 +159,7 @@ def bind_annotation_widget_help_and_events(
     _mark_binding_phase("right_panel_visibility")
     campaign_active = False
     try:
-        campaign_active = bool(CAMPAIGN.get_active_project_name()) and not bool(
+        campaign_active = bool(resolve_work_context(host).project) and not bool(
             getattr(getattr(self, "app", None), "campaign_free_mode", False)
         )
     except Exception:

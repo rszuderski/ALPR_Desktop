@@ -17,13 +17,14 @@ from auto_annotation_tool.ranking.mobile_package_experiments import read_alpr_pa
 from test_mobile_ncnn_output_contract import output_spec
 
 
-def export_fixture_model(root, role):
+def export_fixture_model(root, role, *, extra_training=None):
     root.mkdir(parents=True, exist_ok=True)
     checkpoint = root / f"{role}.pt"
     checkpoint.write_bytes(f"fixture checkpoint {role}".encode())
     count = {"plate": 1, "character": 36, "vehicle": 80}[role]
     metadata = {"training": {"best_epoch": 17, "dataset_id": "DS-contract-fixture"},
                 "lineage": {"parent": "baseline"}, "metrics": {"map50": 0.82}}
+    metadata['training'].update(copy.deepcopy(extra_training or {}))
     request = mobile.MobileExportRequest(
         checkpoint=checkpoint, destination=root / f"{role}.alprmodel", role=role,
         formats=("ncnn",), quantizations=("fp32",), image_size=512, metadata=metadata,
@@ -181,9 +182,11 @@ def test_d8_selection_names_the_actual_export_contract(markers, schema):
         assert noun.lower() in selection.success_title.lower()
 
 
-def test_d9_ui_help_does_not_allow_single_model_as_alpr_package():
+def test_d9_documentation_does_not_allow_single_model_as_alpr_package():
     root = Path(__file__).resolve().parents[1]
-    paths = ["auto_annotation_tool/gui/tab_help.py"]
+    paths = ["auto_annotation_tool/gui/tab_help.py", "docs/specyfikacja_agenta_aplikacji_mobilnej_alpr.md",
+             "docs/eksport_mobilny_kwantyzacja.md", "docs/model_mobilny_vs_pakiet_alpr.md",
+             "docs/DZIENNIK_ARCHITEKTURY_I_ZMIAN.md", "docs/freeze_smoke_test_checklist.md"]
     for name in paths:
         text = (root / name).read_text(encoding="utf-8")
         assert "alpr.package.v1 może zawierać jeden model" not in text, name

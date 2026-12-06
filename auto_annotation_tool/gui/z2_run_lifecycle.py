@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Z2 annotation run lifecycle helpers extracted from tab_annotation.py."""
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import json
@@ -474,7 +476,7 @@ def _get_plate_dataset_base_dir(self) -> Path:
         try:
             from ..campaign_manager import CAMPAIGN
 
-            if CAMPAIGN.get_active_project_name():
+            if resolve_work_context(self).project:
                 datasets_dir = CAMPAIGN.get_dir("datasets")
                 if datasets_dir is not None:
                     return Path(datasets_dir)
@@ -489,7 +491,7 @@ def _get_manual_plate_stage_dir(self) -> Path:
         try:
             from ..campaign_manager import CAMPAIGN
 
-            if CAMPAIGN.get_active_project_name():
+            if resolve_work_context(self).project:
                 base_dir = CAMPAIGN.get_staging_dir("plate_stage")
                 if base_dir is not None:
                     iter_num = int(CAMPAIGN.get_current_iteration_num() or 1)

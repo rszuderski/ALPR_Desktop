@@ -129,8 +129,8 @@ def _build_ui(self):
     self.tab_val = None
     self.tab_ranking = None
 
-    self.main_nb.add(self.tab_dataset, text="[PZ1] Wariant treningowy")
-    self.main_nb.add(self.tab_train, text="[PZ2] Trening i wyniki")
+    self.main_nb.add(self.tab_dataset, text="[PZ1] Przygotowanie danych treningowych")
+    self.main_nb.add(self.tab_train, text="[PZ2] Trening i analiza modeli")
     self.main_nb.bind("<<NotebookTabChanged>>", self._on_main_nb_tab_changed, add="+")
     self._step4_dataset_tab_visible = True
 
@@ -199,7 +199,7 @@ def get_free_mode_assistant_context(self) -> dict:
 
     if selected_tab == str(getattr(self, "tab_dataset", "")):
         return {
-            "location": "[Z4] Trening i analiza / [PZ1] Wariant treningowy",
+            "location": "[Z4] Trening i analiza / [PZ1] Przygotowanie danych treningowych",
             "goal": (
                 "PZ1 zamienia źródło danych w gotowy wariant treningowy YOLO: układa train / val / test "
                 "i zapisuje data.yaml. Ten wariant wybierzesz później w PZ2."
@@ -232,7 +232,7 @@ def get_free_mode_assistant_context(self) -> dict:
     if selected_tab == str(getattr(self, "tab_train", "")):
         mobile_export = get_mobile_export_assistant_context()
         return {
-            "location": "[Z4] Trening i analiza / [PZ2] Trening i wyniki",
+            "location": "[Z4] Trening i analiza / [PZ2] Trening i analiza modeli",
             "goal": (
                 "PZ2 korzysta z wariantu splitu przygotowanego w PZ1, wybiera model startowy treningu, "
                 "uruchamia run i pozwala wyeksportować model mobilny z gotowego checkpointu."

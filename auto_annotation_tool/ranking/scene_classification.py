@@ -46,6 +46,17 @@ def validate(data, population=None):
         state = states.get(sha, UNCLASSIFIED)
         if state not in (UNCLASSIFIED, REVIEWED) or (values and state != REVIEWED):
             raise ValueError('Niezgodny status klasyfikacji fotografii.')
+    groups=data.get('groups_by_sha256',{})
+    origins=data.get('material_origin_by_sha256',{})
+    if not isinstance(origins,dict) or set(origins)-set(hashes) or any(v not in ('original','synthetic','unknown') for v in origins.values()):
+        raise ValueError('Nieprawidłowe pochodzenie fotografii.')
+    if not isinstance(groups,dict) or set(groups)-set(hashes):
+        raise ValueError('Grupy wskazują fotografię spoza materiału.')
+    for group in groups.values():
+        if not isinstance(group,dict) or set(group)-{'dataset_group','session_group'}:
+            raise ValueError('Nieprawidłowe powiązanie grup fotografii.')
+        if any(not isinstance(v,str) or not v.strip() for v in group.values()):
+            raise ValueError('Pusta nazwa grupy fotografii.')
     return data
 
 
@@ -65,6 +76,8 @@ def from_sorter(path, population, *, require_completed=True):
     if not set(population) <= selected:
         raise ValueError('Manifest Sortowni nie obejmuje fotografii materiału (SHA).')
     data = empty(population, source['tag_catalog'])
+    data['groups_by_sha256']={s:deepcopy(v) for s,v in source.get('groups_by_sha256',{}).items() if s in population}
+    data['material_origin_by_sha256']={s:v for s,v in source.get('material_origin_by_sha256',{}).items() if s in population}
     for sha in data['population_sha256']:
         tags = list(source.get('tags_by_sha256', {}).get(sha, []))
         # Old manifests wrote [] even for selection with no classification.
@@ -203,6 +216,13 @@ def carry_z2(destination, image_paths, source_roots):
             if tag not in merged['tag_catalog']:
                 merged['tag_catalog'].append(tag)
         for sha in common:
+            _merge_origin(merged,data,sha)
+            group=data.get('groups_by_sha256',{}).get(sha,{})
+            if group:
+                previous=merged.setdefault('groups_by_sha256',{}).get(sha,{})
+                if any(k in previous and previous[k]!=v for k,v in group.items()):
+                    raise ValueError('Sprzeczne grupy tej samej fotografii (SHA).')
+                merged['groups_by_sha256'][sha]={**previous,**group}
             status = data['classification_by_sha256'].get(sha, UNCLASSIFIED)
             tags = data['tags_by_sha256'].get(sha, [])
             if merged['classification_by_sha256'].get(sha) == REVIEWED:
@@ -242,6 +262,74 @@ def inherit_z2(destination, source_root):
         read(target)
     else:_atomic_write_json(target,data)
     return dict(path=FILENAME,sha256=digest(target),tag_scope='photograph',population_scope='SOURCE_CATALOG_JOIN_BY_SHA')
+
+
+def carry_training(destination, source_roots):
+    """Preserve the existing scene catalog through crops/splits, without image IO.
+
+    This remains photograph metadata. Dataset samples resolve their source SHA
+    through the native provenance/augmentation manifests, never their filename.
+    """
+    from .photo_reference import digest
+    merged=empty([]);found=False;seen=set()
+    target=Path(destination)/FILENAME
+    for root in source_roots:
+        if not root:continue
+        root=Path(root)
+        for folder in (root,root.parent):
+            path=folder/FILENAME
+            if not path.is_file() or path.resolve() in seen:continue
+            seen.add(path.resolve());data=read(path);found=True
+            merged['population_sha256']=sorted(set(merged['population_sha256'])|set(data['population_sha256']))
+            for tag in data['tag_catalog']:
+                if tag not in merged['tag_catalog']:merged['tag_catalog'].append(tag)
+            for sha in data['population_sha256']:
+                _merge_origin(merged,data,sha)
+                old=merged['classification_by_sha256'].get(sha,UNCLASSIFIED)
+                new=data['classification_by_sha256'].get(sha,UNCLASSIFIED)
+                tags=data['tags_by_sha256'].get(sha,[])
+                if old==REVIEWED and new==REVIEWED and set(merged['tags_by_sha256'][sha])!=set(tags):
+                    raise ValueError('Sprzeczne cechy fotografii w łączonych materiałach.')
+                if old!=REVIEWED:
+                    merged['classification_by_sha256'][sha]=new
+                    merged['tags_by_sha256'][sha]=deepcopy(tags)
+                group=data.get('groups_by_sha256',{}).get(sha,{})
+                prior=merged.setdefault('groups_by_sha256',{}).get(sha,{})
+                if any(k in prior and prior[k]!=v for k,v in group.items()):
+                    raise ValueError('Sprzeczne grupy fotografii w łączonych materiałach.')
+                if group:merged['groups_by_sha256'][sha]={**prior,**group}
+            merged['sources'].append(dict(path=str(path.resolve()),sha256=digest(path)))
+    if not found:return None
+    merged['population_scope']='SOURCE_CATALOG_JOIN_BY_SHA'
+    validate(merged);_atomic_write_json(target,merged)
+    return dict(path=FILENAME,sha256=digest(target),tag_scope='photograph')
+
+
+def source_sha(item):
+    provenance=item.get('provenance') or item
+    value=provenance.get('source_file_sha256') or provenance.get('source_image_sha256') or provenance.get('source_image_id') or ''
+    value=str(value).removeprefix('img-sha256-')
+    return value if re.fullmatch('[0-9a-f]{64}',value) else None
+
+
+def _merge_origin(target,source,sha):
+    value=source.get('material_origin_by_sha256',{}).get(sha,'unknown')
+    prior=target.setdefault('material_origin_by_sha256',{}).get(sha,'unknown')
+    if value!='unknown' and prior!='unknown' and value!=prior:
+        raise ValueError('Sprzeczne pochodzenie tej samej fotografii.')
+    target['material_origin_by_sha256'][sha]=value if value!='unknown' else prior
+
+
+def bind_source_groups(items, classification):
+    """Attach relations to existing sample provenance; do not copy scene tags."""
+    if not classification:return items
+    data=read(classification) if isinstance(classification,(str,Path)) else validate(classification)
+    for item in items:
+        group=data.get('groups_by_sha256',{}).get(source_sha(item),{})
+        for key,value in group.items():
+            if item.get(key) and item[key]!=value:raise ValueError('Sprzeczna grupa próbki i fotografii źródłowej.')
+            item[key]=value
+    return items
 
 
 def attach(report, prepared, manifest):

@@ -211,11 +211,11 @@ class WorkspaceDrawers:
         else:
             complete, self._complete = self._complete, None
             if not getattr(self.owner, "_preview_fullscreen_active", False):
-                self.attach()
-            if complete is not None:
+                self.attach(complete=complete)
+            elif complete is not None:
                 complete()
 
-    def attach(self):
+    def attach(self, complete=None):
         self._cancel()
         if not self.detached:
             return
@@ -238,6 +238,9 @@ class WorkspaceDrawers:
             # Setting the right sash redistributes the earlier panes in ttk.
             # Set the left boundary last so that its saved width survives.
             self.host.sashpos(0, left)
+            # Child canvas allocation follows the final sash positions. Only
+            # then can the dock/compass use the standard view's actual width.
+            if complete is not None:self._restore_job=self.host.after_idle(complete)
         # ttk first requests child sizes and then allocates the panes in a
         # second idle pass. Restore only after both, without nested update().
         def after_allocation():

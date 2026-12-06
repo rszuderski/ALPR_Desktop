@@ -145,8 +145,12 @@ def test_native_tk_hotplug_identity_mismatch_and_failed_window_create_no_run(tmp
     from types import SimpleNamespace as NS
     from auto_annotation_tool.gui import final180_tv as tv
     from auto_annotation_tool.ranking import final180_reference as ref,photo_reference as photo
+    from auto_annotation_tool import config
+    from auto_annotation_tool.session import SessionManager
     from test_final180_desktop import frozen
-    b=dpi.final_monitors(api=DisplayAPI())[0];a=dict(b,name=r'\\.\DISPLAY1',x=0,primary=True,hmonitor=1)
+    monkeypatch.setattr(config,'SESSION',SessionManager(tmp_path/'preferences.json'))
+    b=dpi.final_monitors(api=DisplayAPI())[0];a=dict(b,name=r'\\.\DISPLAY1',x=0,primary=True,hmonitor=1,
+        display_path=dict(b['display_path'],device_path='TEST_MONITOR_1'))
     available=[a,b];monkeypatch.setattr(dpi,'final_monitors',lambda:deepcopy(available))
     root=tk.Tk();root.withdraw();app=tv.make_app(tv.legacy_module(tv.LEGACY_DEFAULT),NS(xml=None,positives=None,negatives=None,output=tmp_path/'plans',dwell=5,negatives_declared=True,unreadable_ids=[]),parent=root);app.window.withdraw()
     prepared=frozen(tmp_path/'fixture',dwell_seconds=5);before={p:photo.digest(p) for p in prepared.rglob('*') if p.is_file()}
@@ -156,16 +160,19 @@ def test_native_tk_hotplug_identity_mismatch_and_failed_window_create_no_run(tmp
     monkeypatch.setattr(app,'_make_viewer',hidden)
     monkeypatch.setattr(tv,'PresentationRun',lambda *a,**k:pytest.fail('No run when the monitor/window is invalid'))
     try:
-        app.loaded(prepared);assert app._selected_device==b['name']
+        app.loaded(prepared);app.screen_choice.set(app.monitor_names[1]);assert app._selected_device==b['name']
         available.reverse();app.refresh_monitors();assert app._select_monitor()['name']==b['name']
         app.show_calibration();assert app.mode=='CALIBRATION';app.close_calibration()
         available[:]=[a];app.refresh_monitors();app.show_calibration();app.begin_countdown()
-        assert app.viewer is None and 'odłączony' in app.status.get() and str(app.start_btn.cget('state'))=='disabled'
+        assert app.viewer is None and 'niedostępny' in app.status.get() and str(app.start_btn.cget('state'))=='disabled'
         assert app._selected_device==b['name']  # Never fall back silently to the primary.
         available[:]=[a,dict(b,w=2400,h=1350,signal_size=[2400,1350])];app.refresh_monitors()
+        app.show_calibration();assert 'Wybierz ekran ponownie' in app.status.get()
+        app.screen_choice.set(app.monitor_names[1])
         app.show_calibration();assert 'Plan: 1920×1080' in app.status.get() and '2400×1350' in app.status.get()
         app.begin_countdown();assert not(prepared/'runs').exists()
         available[:]=[a,b];app.refresh_monitors()
+        app.screen_choice.set(app.monitor_names[1])
         def failed(screen):raise ValueError('NO_GO: test post-position failure')
         monkeypatch.setattr(app,'_make_viewer',failed);app.begin_countdown()
         assert 'post-position' in app.status.get() and app.run is None and not(prepared/'runs').exists()

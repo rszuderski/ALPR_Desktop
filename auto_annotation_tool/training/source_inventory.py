@@ -198,13 +198,37 @@ def inventory_for_export(metadata, *, role):
     inventory["unresolved_dataset_count"] = len(other_datasets)
     if other_datasets and inventory["status"] == "complete":
         inventory["status"] = "partial"
+    # Keep large frozen catalogs in the existing inventory artifact, not several
+    # copies inside a size-limited mobile manifest. References use content SHA.
+    catalogs={}
+    def collect(value):
+        if isinstance(value,dict):
+            for key,child in value.items():
+                if key=='current_dataset_scene_classification':continue
+                if key=='scene_classification' and isinstance(child,dict) and child.get('schema')=='alpr.scene_classification.v1':
+                    from ..ranking.scene_classification import validate,fingerprint
+                    catalogs[fingerprint(child)]=copy.deepcopy(validate(child))
+                else:collect(child)
+        elif isinstance(value,(list,tuple)):
+            for child in value:collect(child)
+    collect(metadata)
+    if catalogs:inventory['scene_classifications']=catalogs
     return inventory
 
 
 def strip_embedded_inventory(value):
     """Full hash arrays live only in the sidecar, including in reproducibility."""
     if isinstance(value, dict):
-        return {k: strip_embedded_inventory(v) for k, v in value.items() if k != SNAPSHOT_KEY}
+        result={}
+        for key,child in value.items():
+            if key in (SNAPSHOT_KEY,'current_dataset_scene_classification'):continue
+            if key=='scene_classification' and isinstance(child,dict) and child.get('schema')=='alpr.scene_classification.v1':
+                from ..ranking.scene_classification import fingerprint
+                identity=fingerprint(child)
+                result['scene_classification_reference']=dict(file=FILENAME,field='scene_classifications',
+                    key=identity,sha256=identity,tag_scope='photograph')
+            else:result[key]=strip_embedded_inventory(child)
+        return result
     if isinstance(value, (tuple, list)):
         return [strip_embedded_inventory(v) for v in value]
     return value
@@ -229,6 +253,10 @@ def validate_inventory(payload, *, role):
             raise ValueError("Invalid artifact hash/split/kind")
     if payload["status"] == "complete" and (not seen or payload["unresolved_source_count"] or payload["unresolved_dataset_count"] or payload.get("enumeration_error_count", 0)):
         raise ValueError("Incomplete inventory cannot claim complete status")
+    from ..ranking.scene_classification import validate,fingerprint
+    for identity,catalog in payload.get('scene_classifications',{}).items():
+        validate(catalog)
+        if fingerprint(catalog)!=identity:raise ValueError('Frozen scene classification SHA mismatch')
 
 
 def write_inventory(package_root, inventory):
@@ -258,3 +286,14 @@ def validate_archive_inventory(archive, manifest):
     for key, rows in (("source_scene_hash_count", "source_scene_hashes"), ("artifact_hash_count", "artifact_hashes")):
         if ref.get(key) != len(payload[rows]):
             raise ValueError(f"Training source inventory {key} mismatch")
+    def check_references(value):
+        if isinstance(value,dict):
+            binding=value.get('scene_classification_reference')
+            if binding:
+                if (binding.get('file')!=FILENAME or binding.get('field')!='scene_classifications'
+                    or binding.get('key')!=binding.get('sha256') or binding.get('key') not in payload.get('scene_classifications',{})):
+                    raise ValueError('Missing or inconsistent frozen scene classification reference')
+            for child in value.values():check_references(child)
+        elif isinstance(value,list):
+            for child in value:check_references(child)
+    check_references(manifest)

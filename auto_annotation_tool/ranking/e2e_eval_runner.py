@@ -237,6 +237,8 @@ def prepare_campaign(selection_dir, cache_dir, *, pairs, device="0", progress=No
         "rng": {**mt.RNG_PROTOCOL, "per_scene_seed": "42 + scene_index*300 + prediction_index"},
         "rectification": deepcopy(RECTIFICATION), "reading_order": READING_ORDER_POLICY,
         "normalization": NORMALIZATION_POLICY, "scoring": deepcopy(SCORING_POLICY),
+        'character_postprocessing':{'policy_id':'alpr.eval396_native_output.v1','extra_character_nms':False,
+            'scope':'native_predictor_output_then_existing_reading_order'},
         "input_sha256": digest(inputs), "reference_sha256": digest(context["reference"]),
         "source_receipt_sha256": digest(context["source_files"]), "code_sha256": _code_receipt(),
         "git": _git_state(), "mt_inference": "reused_not_executed", "full_pipeline_latency": "NOT_MEASURED"}

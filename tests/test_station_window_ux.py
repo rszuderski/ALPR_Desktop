@@ -33,7 +33,7 @@ def test_native_window_separates_views_and_keeps_warning_and_one_cta(window):
     assert not s.window.transient() and s.window.resizable()==(1,1)
     assert [s.notebook.tab(t,'text') for t in s.notebook.tabs()]==['Pokaz fotografii','Geometria','Obraz i optyka']
     assert s.window is app.window and s.embedded
-    assert s.accept_button.cget('text')=='Zatwierdź kalibrację'
+    assert s.accept_button.cget('text')=='Zatwierdź geometrię'
     assert s.geometry_preview.winfo_height()>s.window.winfo_height()*.65
     s.doc['recording_readiness']={'status':'NO_GO'};s.describe();root.update()
     assert s.warning_label.winfo_ismapped() and 'Nie można rozpocząć eksperymentu' in s.warning.get() and 'NO_GO' not in s.warning.get()
@@ -92,7 +92,9 @@ def test_calibration_cta_does_not_inherit_android_recording_failure(window):
         s.open_photometry();root.update();p=s.photometry_panel
         # UI gate only; native acceptance still validates all saved evidence.
         p.active=True;p.preview_ready=True;p.preview_received=1
-        p.last=dict(profile_geometry_verified=True,chart_content={'status':'PASS'})
+        p.last=dict(profile_geometry_verified=True,chart_content={'status':'PASS'},source_timestamp_nanos=123,
+            photometry=dict(status='MATCHED_SENSOR_TIMESTAMP',requested={},comparison={'matches':True},
+                observed=dict(sensor_timestamp_ns=123,af_mode=1,af_state=4,ae_state=2,awb_mode=5,awb_state=0)))
         s.doc.update(status='VERIFIED',recording_readiness={'status':'NO_GO'})
         s.update_accept();assert not s.accept_button.instate(['disabled'])
         s.doc['status']='STALE';s.update_accept();assert s.accept_button.instate(['disabled'])
@@ -122,7 +124,9 @@ def test_one_cta_uses_three_new_measurements_and_existing_acceptance(tmp_path):
         assert acceptance['clicked_at'] and acceptance['action_id'] and acceptance['scope']=='VISUAL_ACCEPTANCE_ONLY_NO_NEW_PHYSICAL_MEASUREMENTS'
         assert accept.call_args.args[1]==[tmp_path/str(i)/'measurement.json' for i in range(3)]
         assert accept.call_args.kwargs['operator_source']=='OPERATOR_GUI_ACCEPT'
-        status.assert_called_once_with(p.owner.controller.channel,'status',confirm=True)
+        assert status.call_count==2
+        assert status.call_args_list[0].kwargs=={'confirm':True,'require_calibration_ready':True}
+        assert status.call_args_list[1].kwargs=={'confirm':True}
         save.assert_called_once();p.accepted_result.assert_called_once_with({'revision':6})
 
 
@@ -133,7 +137,7 @@ def test_no_current_frame_or_changed_settings_never_saves(tmp_path):
     p.preview_received=1
     def revoked(*_):p.invalidate_confirmation();return [(tmp_path/str(i),{}) for i in range(3)]
     p._measure_three.side_effect=revoked
-    with patch.object(phot,'accepted_revision') as accept,patch('auto_annotation_tool.gui.final_station.save_context') as save:
+    with patch.object(phot,'camera_command',return_value={}),patch.object(phot,'accepted_revision') as accept,patch('auto_annotation_tool.gui.final_station.save_context') as save:
         p.accept_calibration();jobs.pop()();accept.assert_not_called();save.assert_not_called()
         assert 'cofnięte' in p.state.get()
 
@@ -205,7 +209,7 @@ def test_material_choice_releases_only_calibration_and_keeps_recording_gate(wind
             with patch.object(photo_material_ui.filedialog,'askdirectory',return_value='') as choose:
                 app.choose_photographs();app.choose_photographs()
                 assert len(release)==1;choose.assert_not_called()
-                p.active=False;app.mode='IDLE';release.pop()();choose.assert_called_once()
+                p.active=False;app.mode='IDLE';release.pop()();root.update();choose.assert_called_once()
             p.active=True;app.mode='USB_PREVIEW';s.geometry_measuring=True
             assert app.release_station_preview(Mock()) and not release
             s.geometry_measuring=False;p.active=False;app.mode='IDLE'
@@ -239,7 +243,7 @@ def test_failed_preview_start_stops_automatic_requests(tmp_path):
     with patch('auto_annotation_tool.gui.station_photometry_panel.geometry.binding',return_value={}),patch('auto_annotation_tool.ranking.usb_experiment.ExperimentControl') as control,patch.object(phot,'camera_command',side_effect=ValueError('CAMERA_UNAVAILABLE')):
         control.return_value.command.return_value={'native':{'running':False,'pending_start':False,'finalizing':False}}
         p.start();jobs.pop()()
-        assert not p.auto_refresh.get() and not p.preview_ready and not p.frame.jobs
+        assert p.auto_refresh.get() and not p.preview_ready and not p.frame.jobs  # keep the user's preference; readiness stops retries
         p.station.app.show_usb_preview.assert_not_called()
 
 

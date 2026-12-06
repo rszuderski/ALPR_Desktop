@@ -7,6 +7,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from ..campaign_manager import CAMPAIGN
+from ..workflow_context import resolve_work_context
 from ..gt_pack import ALPRGTPack
 from . import z2_gt_pack_runtime
 
@@ -23,9 +24,9 @@ def _validate_pack(path: Path) -> tuple[bool, str]:
     return True, ""
 
 
-def _project_default_working_path() -> Path | None:
+def _project_default_working_path(host) -> Path | None:
     try:
-        project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        project_name = resolve_work_context(host).project
         root = CAMPAIGN.get_active_project_root_dir() if project_name else None
     except Exception:
         root = None
@@ -171,7 +172,7 @@ def open_gt_pack_manager(host) -> None:
             working_var.set(str(candidate))
 
     def use_default():
-        default = _project_default_working_path()
+        default = _project_default_working_path(host)
         if default is None:
             working_var.set("")
             messagebox.showinfo(

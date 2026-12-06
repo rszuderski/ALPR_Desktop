@@ -3008,7 +3008,7 @@ def build_detection_tab(
 
     self.btn_to_dataset = ttk.Button(
         self.btn_to_dataset_pulse_frame,
-        text="Dalej → Integracje i dataset",
+        text="Dalej → Tworzenie zbioru znaków",
         command=self.go_to_substep_3,
         state=tk.DISABLED,
         style="WorkflowCardPrimary.TButton"

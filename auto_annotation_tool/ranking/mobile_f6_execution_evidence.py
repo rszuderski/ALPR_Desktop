@@ -196,6 +196,10 @@ def validate_bindings(archive,manifest,session,evidence,tv,scene):
         input_record=dict(attempt_id=aid,entry=entry,kind=kind,roi_camera_xy=photo_roi,
             input_width=a.get('input_width'),input_height=a.get('input_height'),input_scale=a.get('input_scale'),
             input_pad_x=a.get('input_pad_x'),input_pad_y=a.get('input_pad_y'),status='MISSING')
+        if a.get('input_geometry') is not None:
+            from .station_geometry import validate_mt_preprocessing
+            input_record['input_geometry']=a['input_geometry']
+            validate_mt_preprocessing(input_record)
         if entry and entry in names and kind=='mt_input_roi':
             info=archive.getinfo(safe_path(entry));require(info.file_size<=20*1024*1024,'MT input image exceeds limit')
             checked=checked_hash(archive,entry,manifest)

@@ -1,0 +1,119 @@
+{
+  "repository": "https://github.com/lucide-icons/lucide",
+  "commit": "f12b0de177fbc2a6795e99be065887e72b237123",
+  "renderer": "resvg-py 0.5.0",
+  "stroke_width": 2,
+  "view_box": "0 0 24 24",
+  "background": "transparent",
+  "license_sha256": "1e7290b35280a048667bbf0ebabac1c7fd52a75300e8b2946ac165715997f2bc",
+  "icons": [
+    {
+      "name": "unplug",
+      "color": "#C62828",
+      "source_url": "https://raw.githubusercontent.com/lucide-icons/lucide/f12b0de177fbc2a6795e99be065887e72b237123/icons/unplug.svg",
+      "svg_sha256": "469819bc5dbdb54f9c1ccc06415f45c73b995b567016f07fb560af1eeeb0cf2e",
+      "png_sha256": {
+        "24": "dafec8eae794b4a9feb38e49cffe7a110066ed09929ad9e22a81c33ff2d0bcee",
+        "30": "7a378da2a63b9c7bba11089299d9d6f059111f6c6e27a77e4165358a56eca3ac",
+        "36": "74a24f0e2fbbe1d937ff5a9c7e901407a56509af0e2066a32df176577f968106",
+        "48": "17f8140b2fdda4f7b1d93ac8fac10041e2b05e196c6596f1574c4e6bcb57b5ba"
+      }
+    },
+    {
+      "name": "usb",
+      "color": "#C47F17",
+      "source_url": "https://raw.githubusercontent.com/lucide-icons/lucide/f12b0de177fbc2a6795e99be065887e72b237123/icons/usb.svg",
+      "svg_sha256": "6d3feae2abc694973d7dc8000a7016688306b82530426288c163257ac90d3e21",
+      "png_sha256": {
+        "24": "ec100f6101df4703101f5ef3792e59f0f9d34cc39eaf904f349c1de17b932aef",
+        "30": "e660b1520da856b40dcd5a24329f90421a7af890d63d8604fd10ef04e00e9d66",
+        "36": "e24cc0180fb089f8156d25d0f905eda547ded30f1606601a217633288a065a1d",
+        "48": "7819e29d54ddda69b35531c7f829afae50672ee980a8a7ee2f8b70941dad4a1b"
+      }
+    },
+    {
+      "name": "shield-alert",
+      "color": "#C47F17",
+      "source_url": "https://raw.githubusercontent.com/lucide-icons/lucide/f12b0de177fbc2a6795e99be065887e72b237123/icons/shield-alert.svg",
+      "svg_sha256": "803008bc82bc53984204730f0bfc1ef5b20c8a7c588b9779948c691e03158c5c",
+      "png_sha256": {
+        "24": "81c578751fe8aeb40868c9035444cb5d44a12e1cc669fdbf95aa2d3311a5155c",
+        "30": "e61bf392ec30c13843e5c41e8b9386f65aaab2ad15a0e26a13f9174a4085f107",
+        "36": "9ad03cb8e369e528b0c554ab12fdeb1280b667bf6f623ece3db3f80c49ccd002",
+        "48": "61233f209208dc17b0fad0807cc9aa408955955baf70b7497a9de911470047fb"
+      }
+    },
+    {
+      "name": "loader-circle",
+      "color": "#2878B5",
+      "source_url": "https://raw.githubusercontent.com/lucide-icons/lucide/f12b0de177fbc2a6795e99be065887e72b237123/icons/loader-circle.svg",
+      "svg_sha256": "043021bb903919668804bdb6fee0342072e4ffea5f03fbd857774c440179ad3b",
+      "png_sha256": {
+        "24": "2d6990f9893fc74107228560e91a73183c8ac95afcf917f3617f32bf320f42c6",
+        "30": "49849a17d7ad881153e78edc4aba2ebb2610b96411481a4692d8be04b3f25cb9",
+        "36": "5cfb5ab1b1ccd945b0533cfa0b6944cbe10f68b38cf0befc973b286151e34d7c",
+        "48": "66dc0bf2e2243744d31f3d02a25174afbab194cd0282eda4c7f5bb2af9840b01"
+      }
+    },
+    {
+      "name": "smartphone",
+      "color": "#25835B",
+      "source_url": "https://raw.githubusercontent.com/lucide-icons/lucide/f12b0de177fbc2a6795e99be065887e72b237123/icons/smartphone.svg",
+      "svg_sha256": "f9fdb700b50feb5fc6436f53eb9813e9eb56a9071ac4cdcba69c7f7c1c13877d",
+      "png_sha256": {
+        "24": "557bffe97a22726da475be5568d1cfbc43bfd973d839cb6bbefec79263ff9540",
+        "30": "b3eaa94fa1c7782ce651352d8a72e3c11bd12d203507feb01020efeb686a78f8",
+        "36": "3da67bbf0837564b36dcad97e31932e62f72eee11794bfc536eb5abc8a3795f8",
+        "48": "656bc21c81ed575e13c38b17a822ee6ae0f37f310da7ecf41731f855d3553203"
+      }
+    },
+    {
+      "name": "camera",
+      "color": "#25835B",
+      "source_url": "https://raw.githubusercontent.com/lucide-icons/lucide/f12b0de177fbc2a6795e99be065887e72b237123/icons/camera.svg",
+      "svg_sha256": "f48b4e6cb69c736630202728ed0fd41d8dbe3f2b743a644eaf58a69099dcb6d2",
+      "png_sha256": {
+        "24": "da295c96935dc6b9ca4cfbed09b223fd7ef47a17fb2b588b688dcd73ed352732",
+        "30": "19006e9c88e7f9f1e32fef0afaf9a5d0dcd98770408867dc46577372df9d8afb",
+        "36": "9c0b2833ef0a72fd8787397b229185e24d8e447f4fa607438160a208ec7877e3",
+        "48": "5ff988ec4204bad661740c40a11d94d036de25c1cda1c92ead2c4bf8796e3187"
+      }
+    },
+    {
+      "name": "triangle-alert",
+      "color": "#C47F17",
+      "source_url": "https://raw.githubusercontent.com/lucide-icons/lucide/f12b0de177fbc2a6795e99be065887e72b237123/icons/triangle-alert.svg",
+      "svg_sha256": "4866f38b8560d410f21e3226413e0b77997b6dfbb6931fadfe0a0d5aef9ffeb4",
+      "png_sha256": {
+        "24": "2df6b95f14f9af1b148b3f278c1bd8ed65e2b4188ae198a16e6d735ff780b929",
+        "30": "e7bae7fef7da614f4b3b0904130832abb657026048221fd41b157425d22dd2fc",
+        "36": "8168d3eaa59fb896aba67160b87045a9fcf525dbd3c76b23125154849cd85a3f",
+        "48": "94a51360a786842f955ce7570ba1d1a593b911a9423f8328f9777455f3b36e73"
+      }
+    },
+    {
+      "name": "scan-line",
+      "color": "#25835B",
+      "source_url": "https://raw.githubusercontent.com/lucide-icons/lucide/f12b0de177fbc2a6795e99be065887e72b237123/icons/scan-line.svg",
+      "svg_sha256": "d17ec0ebae568a92e18e18968bb85658fec088bc3d97b92b729df6f7f9c4848e",
+      "png_sha256": {
+        "24": "4e57161911b51ee5f7c01ed72cd0c96a734a2d7dcd2d210ed6086b2803db5794",
+        "30": "b8f2c9a13e248c6776d97d6de8240ad61b12104fcd6983bd185a172b15f672e4",
+        "36": "442400c10d30cf381f0d24b61b3b7fab5b2338a6c27dfb9ea9662c6d7abd1b96",
+        "48": "4b12d9d8cc87c0d587a82339d8f3eb4d1bc5a2473cbe31e0b4bb6b0df378a0a5"
+      }
+    },
+    {
+      "name": "save",
+      "color": "#2878B5",
+      "source_url": "https://raw.githubusercontent.com/lucide-icons/lucide/f12b0de177fbc2a6795e99be065887e72b237123/icons/save.svg",
+      "svg_sha256": "ee9d56a7fec4b20dd6689546d41f68219ea8cbd67f99bd17a1bdaff5be6edb53",
+      "png_sha256": {
+        "24": "4347787d4d5f22760e0d4d3972a59f9fa4704bf2cba88c711270593e83f0f51c",
+        "30": "99afde79a79aaba995d14c7a1da605dc48c4d2b4f16aa6a72014596518f517e4",
+        "36": "8384ef46fc39a089336481f1785c1adc322ddff10b7e52a3bbda55ca05cf9edd",
+        "48": "9d9fcd47cf6d46ce9b878ac260fb25a406098b9dc74e74d5a5311a822ca90cf2"
+      }
+    }
+  ]
+}

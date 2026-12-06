@@ -8,20 +8,16 @@ from pathlib import Path
 from ..campaign_manager import CAMPAIGN
 from ..config import CONFIG, logger
 from ..project_cache import PROJECT_CACHE
+from ..workflow_context import in_campaign_context
 from .z3_metadata_cache import read_preview_metadata
 
 
 def _has_campaign_preview_context(host) -> bool:
-    if bool(getattr(getattr(host, "app", None), "campaign_free_mode", False)):
-        return False
-    try:
-        return bool(CAMPAIGN.get_active_project_name())
-    except Exception:
-        return False
+    return in_campaign_context(host)
 
 
 def _in_campaign_step3_context(host) -> bool:
-    return bool(getattr(host, "_step3_linear_mode", False) and _has_campaign_preview_context(host))
+    return in_campaign_context(host)
 
 
 def get_step3_chars_root_dir(host, ensure_exists: bool = False) -> Path:
@@ -91,7 +87,7 @@ def get_step3_summary_dir(host) -> Path:
     if preview_dir and preview_dir.exists():
         return preview_dir
 
-    campaign_chars_dir = getattr(host, "_campaign_chars_dir", None)
+    campaign_chars_dir = getattr(host, "_campaign_chars_dir", None) if _in_campaign_step3_context(host) else None
     if campaign_chars_dir:
         path = Path(campaign_chars_dir)
         path.mkdir(parents=True, exist_ok=True)

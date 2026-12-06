@@ -77,6 +77,7 @@ class AZPackageCrop:
     width: int
     height: int
     az: AZPackageAZ | None
+    sample_provenance: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -167,6 +168,12 @@ def load_az_package(package_root: str | Path) -> AZPackage:
     created_at = _required_text("created_at", payload.get("created_at"))
     source = payload.get("source")
     source = dict(source) if isinstance(source, Mapping) else {}
+    binding=source.get('scene_classification')
+    if binding:
+        from ..ranking.scene_classification import read,FILENAME
+        if binding.get('path')!=FILENAME or _file_sha256(root/FILENAME)!=binding.get('sha256'):
+            raise AZPackageError('Zmieniono cechy fotografii w pakiecie.')
+        read(root/FILENAME)
 
     raw_crops = payload.get("crops")
     if not isinstance(raw_crops, list):
@@ -360,6 +367,11 @@ def _parse_crop_entry(
         )
 
     az = _parse_az(raw.get("az"), declared_identity_sha)
+    sample=raw.get('sample_provenance')
+    allowed={'image_preparation','material_origin','source_plate_metrics','dataset_group','session_group'}
+    if sample is not None:
+        if not isinstance(sample,dict) or set(sample)-allowed or compute_crop_identity_sha256(sample)!=raw.get('sample_provenance_sha256'):
+            raise AZPackageError('Niezgodny zapis przygotowania próbki.')
 
     return AZPackageCrop(
         index=index,
@@ -375,6 +387,7 @@ def _parse_crop_entry(
         width=width,
         height=height,
         az=az,
+        sample_provenance=sample,
     )
 
 
@@ -761,6 +774,9 @@ def append_az_package(
     ]
 
     destination = Path(target_artifact_dir)
+    if package.source.get('scene_classification'):
+        from ..ranking.scene_classification import carry_training
+        carry_training(destination,[destination,package.root])
     materialized: dict[str, Path] = {}
     created_paths: list[Path] = []
 

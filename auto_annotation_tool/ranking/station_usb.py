@@ -19,6 +19,98 @@ from .usb_phone import PhoneError,PACKAGE
 TECHNICAL_SECONDS=12  # Same bounded duration as the existing technical MT trial.
 
 
+def automatic_geometry_request(result,scene,last_metadata,before_roi):
+    import math
+    import numpy as np
+    layout=scene['manifest']['layout'];representative=result['representative'];size=[last_metadata['width'],last_metadata['height']]
+    box=result['applied_roi_camera_xy']
+    if result['roi_selection']=='REUSED_EXISTING_VERIFIED_BOUNDS':corners=deepcopy(before_roi['corners_norm'])
+    else:
+        # Stay inside the requested integer bounds by one representable step;
+        # native floor/ceil remains authoritative and is checked in its reply.
+        l,t,r,b=box
+        x1=math.nextafter(l/size[0],math.inf);y1=math.nextafter(t/size[1],math.inf)
+        x2=math.nextafter(r/size[0],-math.inf);y2=math.nextafter(b/size[1],-math.inf)
+        corners=[dict(x=x1,y=y1),dict(x=x2,y=y1),dict(x=x2,y=y2),dict(x=x1,y=y2)]
+    board=np.vstack([markers.rect_points(a['rect'],pixel_corners=True) for a in sorted(layout['aruco'],key=lambda a:a['id'])])
+    symbols=[[r['rect'][0]-r['quiet'],r['rect'][1]-r['quiet'],r['rect'][2]+r['quiet'],r['rect'][3]+r['quiet']] for r in layout['aruco']]+layout['qr_rects']
+    keepout=[geometry.project(markers.rect_points(rect),m['geometry']['matrix_tv_to_camera']).tolist() for m in result['frames'] for rect in symbols]
+    measurement=dict(schema='alpr.station_auto_geometry_request.v1',frame_count=len(result['frames']),stability_px=result['stability_px'],board_size=[layout['width'],layout['height']],
+        H_TV_to_camera=representative['geometry']['matrix_tv_to_camera'],marker_board_xy=board.tolist(),
+        marker_camera_xy=representative['geometry']['marker_corners_camera'],tv_corners_camera=representative['tv_quad_camera'],
+        all_photo_quads_camera=[m['photo_quad_camera'] for m in result['frames']],roi_camera_xy=box,roi_corners_norm=corners,
+        keepout_camera=keepout,policy=deepcopy(markers.GEOMETRY_POLICY))
+    return dict(command_id=__import__('uuid').uuid4().hex,measurement=measurement,
+        source_frame={k:last_metadata[k] for k in ('frame_id','request_scene_id','png_sha256','rgb_sha256')})
+
+
+def automatic_geometry(preview,scene,profile,directory,*,progress=lambda _:None,cancel=None):
+    """Three native full frames -> existing 16-corner solver -> native approval.
+
+    This does not start MT. Its result tells the caller whether recorded MT
+    evidence can be reused or a genuinely necessary technical trial remains.
+    """
+    import numpy as np
+    directory=Path(directory);directory.mkdir(parents=True,exist_ok=False)
+    channel=preview.channel;epoch=preview.connection_epoch
+    before=phot.camera_command(channel,'status');write(directory/'camera_before.json',before)
+    if before.get('automatic_geometry_protocol')!='alpr.native_auto_geometry.v1':
+        raise PhoneError('Telefon wymaga aktualizacji obsługującej automatyczne ustawienie geometrii.')
+    existing=json.loads(before.get('photo_roi_record') or '{}');b=existing.get('photo_roi_camera_xy')
+    existing_box=[b[k] for k in ('left','top','right','bottom')] if b else None
+    frames=[];measurements=[]
+    for i in range(geometry.POLICY['min_consistent_frames']):
+        if cancel is not None and cancel.is_set():raise PhoneError('Pomiar anulowano przed zmianą ustawień telefonu.')
+        preview.require_connection(epoch);progress(f'Pobieram klatkę pomiarową {i+1}/3…')
+        metadata,png,image=phot.request_frame(channel,scene,metrology=True)
+        measured=phot.measure(image,metadata,scene)
+        phot.save_measurement(directory/f'frame_{i+1}',image,png,metadata,measured)
+        if measured.get('status')!='MEASURED' or not measured.get('qr',{}).get('pair_verified'):
+            raise PhoneError('Nie rozpoznano bieżącej planszy i jej kodów. Odsłoń ekran TV i ponów pomiar.')
+        if measured.get('chart_content',{}).get('status')!='PASS':raise PhoneError('Menu lub inny obraz zasłania planszę. Zamknij menu TV przed kalibracją.')
+        frames.append((metadata,image));measurements.append(measured)
+    result=geometry.automatic_geometry(frames,scene['manifest']['layout'],profile,existing_roi=existing_box)
+    request=automatic_geometry_request(result,scene,frames[-1][0],existing)
+    write(directory/'calculation.json',result);write(directory/'native_request.json',request)
+    if cancel is not None and cancel.is_set():raise PhoneError('Pomiar anulowano przed zmianą ustawień telefonu.')
+    preview.require_connection(epoch);progress('Ustawiam narożniki i obszar analizy przez aplikację telefonu…')
+    channel.pause_images()
+    try:
+        deadline=time.monotonic()+6
+        while True:
+            try:receipt=channel.request_json('/v1/camera/geometry',request,timeout=3);break
+            except PhoneError as exc:
+                if 'NO_FRESH_CAMERA_FRAME' not in str(exc) or time.monotonic()>=deadline:raise
+                time.sleep(.15)
+        write(directory/'native_receipt.json',receipt)
+        if receipt.get('applied') is not True or receipt.get('command_id')!=request['command_id']:raise PhoneError('Telefon nie potwierdził zastosowania obszaru analizy.')
+        after=phot.camera_command(channel,'status',confirm=True,require_calibration_ready=True);write(directory/'camera_after.json',after)
+        applied=json.loads(after.get('photo_roi_record') or '{}');tv=json.loads(after.get('tv_calibration_record') or '{}')
+        if (applied.get('digest_sha256')!=receipt.get('photo_roi',{}).get('digest_sha256')
+                or tv.get('digest_sha256')!=receipt.get('tv_calibration',{}).get('digest_sha256')):
+            raise PhoneError('Odczyt ustawień telefonu nie odpowiada potwierdzeniu zapisu.')
+        actual=[applied['photo_roi_camera_xy'][k] for k in ('left','top','right','bottom')]
+        if actual!=result['applied_roi_camera_xy']:raise PhoneError('Telefon zastosował inny prostokąt analizy niż obliczony.')
+        if not phot.baseline_camera_matches(before,after):raise PhoneError('Podczas ustawiania geometrii zmienił się aparat lub ostrość. Zachowano dowody; kalibracja wymaga ponownego sprawdzenia.')
+    finally:channel.resume_images()
+    selected=next((c for c in profile['captures'] if c['capture_id']==profile.get('selected_capture')),None)
+    reusable=bool(selected and selected.get('status')=='PASS' and selected.get('representative',{}).get('input_region')==result['applied_roi_camera_xy']
+        and geometry.camera_identity(selected['camera'])==geometry.camera_identity(result['representative']['camera']))
+    board=np.vstack([markers.rect_points(a['rect'],pixel_corners=True) for a in sorted(scene['manifest']['layout']['aruco'],key=lambda a:a['id'])])
+    if reusable:
+        h=selected['representative']['H_TV_to_camera'];predicted=geometry.project(board,h)
+        reusable=all(float(np.linalg.norm(predicted-np.asarray(m['geometry']['marker_corners_camera']),axis=1).max())<=markers.GEOMETRY_POLICY['max_reprojection_px'] for m in result['frames'])
+    if reusable:
+        archive=Path(selected['archive_path'])
+        with archive.open('rb') as stream:actual_archive=hashlib.file_digest(stream,'sha256').hexdigest()
+        if actual_archive!=selected['archive_sha256']:raise PhoneError('Zmieniono archiwum wcześniejszej próby MT. Nie użyto go ponownie.')
+    result.update(directory=str(directory),native_receipt=receipt,native_roi=applied,requires_new_mt=not reusable,
+        reused_mt_session_id=selected['session_id'] if reusable else None,
+        scope='AUTOMATIC_2D_AND_OPTIONAL_METRIC_POSE; OPERATOR_IMAGE_ACCEPTANCE_SEPARATE')
+    write(directory/'result.json',result)
+    return result
+
+
 def write(path,value):
     from ..gt_pack import _atomic_write_json
     _atomic_write_json(Path(path),value)

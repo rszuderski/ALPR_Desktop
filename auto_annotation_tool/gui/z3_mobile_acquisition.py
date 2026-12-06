@@ -30,7 +30,7 @@ class CropAcquisitionWindow(tk.Toplevel):
     def __init__(self, host):
         super().__init__(host.frame)
         self.host = host
-        self.title("Akwizycja Androida")
+        self.title("Import zapisanych wycinków z telefonu")
         self.geometry("1040x720")
         self.minsize(760, 540)
         self.session = None
@@ -51,7 +51,7 @@ class CropAcquisitionWindow(tk.Toplevel):
         toolbar = ttk.Frame(self, padding=10)
         toolbar.grid(row=0, column=0, sticky="ew")
         toolbar.grid_columnconfigure(1, weight=1)
-        self.open_button = ttk.Button(toolbar, text="Otwórz paczkę", command=self.open_file)
+        self.open_button = ttk.Button(toolbar, text="Otwórz paczkę wycinków…", command=self.open_file)
         self.open_button.grid(row=0, column=0, padx=(0, 10))
         ttk.Entry(toolbar, textvariable=self.path_var, state="readonly").grid(row=0, column=1, sticky="ew")
 
@@ -147,10 +147,10 @@ class CropAcquisitionWindow(tk.Toplevel):
                 try:
                     done(result)
                 except Exception as exc:
-                    messagebox.showerror("Akwizycja Androida", str(exc), parent=self)
+                    messagebox.showerror("Import wycinków z telefonu", str(exc), parent=self)
             else:
                 self.status_var.set("Operacja nie powiodła się")
-                messagebox.showerror("Akwizycja Androida", str(result), parent=self)
+                messagebox.showerror("Import wycinków z telefonu", str(result), parent=self)
 
         threading.Thread(target=worker, daemon=True).start()
         self.after(60, poll)

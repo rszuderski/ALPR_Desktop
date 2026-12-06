@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 import math
 import threading
@@ -1290,7 +1292,7 @@ def _sync_preview_canvas_status_pulse(
 
 def get_preview_step3_gate_overlay_state(host: "CharacterAnnotationTab") -> dict:
     try:
-        in_campaign = bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        in_campaign = bool(getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project)
     except Exception:
         in_campaign = False
     if not in_campaign:
@@ -3207,7 +3209,7 @@ def _rescue_empty_preview_characters_from_history(host, preview_dir, metadata=No
     if _preview_metadata_has_character_records(metadata):
         return None
     try:
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(host).project:
             return None
     except Exception:
         return None
@@ -3261,7 +3263,7 @@ def ensure_detection_preview_loaded(host, force_reload: bool = False) -> bool:
     try:
         in_campaign_context = bool(
             getattr(host, "_step3_linear_mode", False)
-            or CAMPAIGN.get_active_project_name()
+            or resolve_work_context(host).project
         )
         if in_campaign_context:
             saved_preview_dir = str(host._get_saved_step3_preview_dir(require_plates=True) or "").strip()
@@ -3654,7 +3656,7 @@ def _apply_registry_az_reuse_best_effort(host, metadata: dict) -> dict:
         registry = AZRegistry.for_workspace(CONFIG.WORKSPACE_DIR)
 
         project_id = None
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(host).project or "").strip()
         in_campaign = bool(
             getattr(host, "_step3_linear_mode", False)
             and active_project

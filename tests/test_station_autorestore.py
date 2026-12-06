@@ -57,23 +57,27 @@ def test_station_error_is_not_a_transmission_failure(monkeypatch):
         deadline=time.monotonic()+3
         while controller.snapshot()['phase']!='STATION_NOT_READY' and time.monotonic()<deadline:time.sleep(.01)
         state=controller.snapshot()
-        assert state['connected'] and state['icon_state']=='STATION_NOT_READY' and not state['frame_ready']
+        assert state['connected'] and state['icon_state']=='CONNECTED' and not state['frame_ready']
         channel.frame.assert_not_called()
         channel.pause_images=Mock()
-        with pytest.raises(station.StationNotReady,match='START wstrzymany.*TV missing'):controller.stop_for_experiment()
+        with pytest.raises(station.StationNotReady,match='START badania wstrzymany.*TV missing'):controller.stop_for_experiment()
         channel.pause_images.assert_not_called()
     finally:controller.close()
 
 
-def test_seven_distinct_shared_pictograms_and_actual_frame_qualification():
+def test_nine_requested_lucide_pictograms_and_actual_frame_qualification():
     import base64
-    values=[dict(phase='OFFLINE',connected=False),dict(phase='CONNECTING',connected=False),
-        dict(phase='IDLE',connected=True),dict(phase='STATION_NOT_READY',connected=True),
-        dict(phase='WAITING',connected=True),dict(phase='READY',connected=True,frame_ready=True),dict(phase='ERROR',connected=True)]
+    values=[dict(connected=False,health={'usb_state':'absent'}),dict(connected=False,health={'usb_state':'device'}),
+        dict(connected=False,health={'usb_state':'unauthorized'}),dict(phase='CONNECTING',connected=False),
+        dict(phase='IDLE',connected=True),dict(phase='READY',connected=True,frame_ready=True),
+        dict(connected=True,health={'camera_ready':False}),dict(connected=True,native={'running':True}),
+        dict(connected=True,native={'finalizing':True})]
     icons=[usb_indicator.fields(v) for v in values]
-    assert len({i['icon_state'] for i in icons})==len({i['icon_png'] for i in icons})==7
+    assert len({i['icon_state'] for i in icons})==len({i['icon_png'] for i in icons})==9
     for icon in icons:
-        with Image.open(io.BytesIO(base64.b64decode(icon['icon_png']))) as image:assert image.size==(64,64) and image.mode=='RGBA'
+        for size in (24,30,36,48):
+            with Image.open(io.BytesIO(base64.b64decode(icon['icon_pngs'][str(size)]))) as image:
+                assert image.size==(size,size) and image.mode=='RGBA' and image.getextrema()[3][0]==0
     assert usb_indicator.fields(dict(phase='READY',connected=True,frame_ready=False))['icon_state']=='CONNECTED'
 
 
@@ -87,7 +91,7 @@ def test_current_photo_can_be_viewed_but_shifted_station_is_never_qualified(monk
     proof=usb_preview.qualify_frame(image,dict(source_geometry=profile['actual_measurement']['camera']),scene,'TEST_USB')
     assert proof['ok'] and proof['qualification']['pair_verified']
     assert proof['station_verified'] is False and proof['profile_residual_max_px']>50
-    assert usb_indicator.fields(dict(phase='STATION_NOT_READY',connected=True,frame_ready=True))['icon_state']=='STATION_NOT_READY'
+    assert usb_indicator.fields(dict(phase='STATION_NOT_READY',connected=True,frame_ready=True))['icon_state']=='CONNECTED'
 
 
 def test_tv_restores_bound_profile_instead_of_saved_primary(tmp_path,monkeypatch):
@@ -110,7 +114,7 @@ def test_tv_restores_bound_profile_instead_of_saved_primary(tmp_path,monkeypatch
         assert app._current_monitor()['display_path']['device_path']=='LG_DEVICE_ID'
         items.reverse();app.refresh_monitors();assert app._current_monitor()['display_path']['device_path']=='LG_DEVICE_ID'
         items[:]=[m for m in items if m['primary']];app.refresh_monitors()
-        with pytest.raises(station.StationNotReady):app._current_monitor()
+        with pytest.raises(ValueError):app._current_monitor()
         assert app._selected_display['device']=='LG_DEVICE_ID'
     finally:
         if app:app._close()

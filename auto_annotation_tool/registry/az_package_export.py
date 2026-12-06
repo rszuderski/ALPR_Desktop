@@ -199,6 +199,11 @@ def export_pz2_az_package(
                 },
                 "az": az_meta,
             })
+            sample={k:metadata[item['plate_id']][k] for k in ('image_preparation','material_origin',
+                'source_plate_metrics','dataset_group','session_group') if k in metadata[item['plate_id']]}
+            if sample:
+                from .crop_identity import compute_crop_identity_sha256
+                manifest_crops[-1].update(sample_provenance=sample,sample_provenance_sha256=compute_crop_identity_sha256(sample))
 
             if item["source_az_revision_id"]:
                 bound_count += 1
@@ -238,6 +243,9 @@ def export_pz2_az_package(
             "crops": manifest_crops,
         }
         manifest_path = temp_dir / "manifest.json"
+        from ..ranking.scene_classification import carry_training
+        classification=carry_training(temp_dir,[preview])
+        if classification:manifest['source']['scene_classification']=classification
         manifest_path.write_text(
             json.dumps(
                 manifest,

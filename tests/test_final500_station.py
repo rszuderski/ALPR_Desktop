@@ -11,7 +11,7 @@ from auto_annotation_tool.ranking import sorter_bridge,photo_material,photo_refe
 from auto_annotation_tool.gui.final_station import save_context
 
 ROOT=Path(__file__).resolve().parents[1]
-STAGE=ROOT.parent/'menadzer_obrazow'
+STAGE=sorter_bridge.default_checkout()
 
 
 @pytest.fixture
@@ -68,8 +68,6 @@ def synthetic_capture(tmp_path,monkeypatch,*,count=3,scene_only=0,session_state=
 
 
 def synthetic_project(tmp_path):
-    pytest.importorskip('alpr_eval_sorter.session', reason='Sibling Sortownia sources required for integration fixture')
-    if not (STAGE/'tests/conftest.py').is_file():pytest.skip('Sibling Sortownia test fixtures required')
     from alpr_eval_sorter.session import SortingSession
     from alpr_eval_sorter.project import Project,session_metadata
     spec=importlib.util.spec_from_file_location('station_sorter_fixtures',STAGE/'tests/conftest.py')
@@ -139,7 +137,6 @@ def test_G2_contract_native_pixels_redundancy_and_staleness(isolated,monkeypatch
         StationActions().station_start_gate(dict(configuration=dict(station_geometry=g.binding(path))),monitor())
 
 
-@pytest.mark.skipif(not (STAGE/'tests/conftest.py').is_file(), reason='Sibling Sortownia sources required for integration test')
 def test_G3_project_resume_return_material_and_no_navigation_IO(isolated,monkeypatch):
     from alpr_eval_sorter import desktop_bridge,project as p,exclusions
     from alpr_eval_sorter.session import SortingSession
@@ -213,7 +210,6 @@ def test_G4_exact_EXIF_projection_ROI_MT_and_NA():
     assert all(mk.plate_pixel_sizes(state,metadata,board)[0][k]['status']=='N/A' for k in ('original','tv','camera','mt_tensor'))
 
 
-@pytest.mark.skipif(not (STAGE/'tests/conftest.py').is_file(), reason='Sibling Sortownia sources required for integration test')
 def test_G5_native_Tk_station_entry_and_missing_device_not_accepted(isolated,monkeypatch):
     from test_final180_final_blockers import app_fixture,close_app
     from auto_annotation_tool.gui.final_station import StationWindow,read_context

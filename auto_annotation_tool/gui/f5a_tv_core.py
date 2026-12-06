@@ -301,9 +301,12 @@ class TvApp:
         # Optional FINAL adapter: verify native placement while still hidden.
         if hasattr(self, "_position_viewer"):
             self._position_viewer(screen)
-        self.viewer.deiconify()
-        self.viewer.lift()
-        self.viewer.focus_set()
+        if hasattr(self, "_show_passive_viewer"):
+            self._show_passive_viewer()
+        else:
+            self.viewer.deiconify()
+            self.viewer.lift()
+            self.viewer.focus_set()
         self.viewer.update_idletasks()
 
     def _show_photo(self, index):

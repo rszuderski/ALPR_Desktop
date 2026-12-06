@@ -50,6 +50,7 @@ def test_close_requests_only_owned_process_once_and_waits_for_exit(monkeypatch):
 def test_desktop_waits_and_repeated_close_does_not_duplicate_cleanup(monkeypatch):
     pending = []
     presenter = NS(closed=False, _close=Mock(return_value=True))
+    presenter._close.side_effect=lambda:setattr(presenter,'closed',True) or True
     root = NS(_alpr_final_presentation=presenter, after=lambda delay, cb: pending.append(cb))
     app = host(root)
     finished = Mock()
@@ -73,7 +74,7 @@ def test_incomplete_close_keeps_desktop_open(monkeypatch, failure):
     monkeypatch.setattr(shutdown, "_finish_closing", finished)
     monkeypatch.setattr(shutdown.messagebox, "showerror", error)
     if failure == "viewer_save":
-        root._alpr_final_presentation = NS(closed=False, _close=lambda: False)
+        root._alpr_final_presentation = NS(closed=False, _close=lambda: False, _close_error='Nie zapisano dziennika pokazu.')
         shutdown._on_closing(app)
         error.assert_called_once()
     elif failure == "sorter_timeout":

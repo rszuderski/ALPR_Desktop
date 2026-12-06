@@ -9,11 +9,14 @@ from auto_annotation_tool.training.experiment_protocol import protocol_differenc
 
 
 def recipe():
-    return dict(seed=42,optimizer="SGD",lr0=.01,epochs=100,patience=50,imgsz=320,batch=4,
+    result=dict(seed=42,optimizer="SGD",lr0=.01,epochs=100,patience=50,imgsz=320,batch=4,
         amp=False,device=0,cache=False,workers=0,mosaic=0.0,close_mosaic=0,deterministic=True,plots=True,
         hsv_h=0.0,hsv_s=0.0,hsv_v=0.0,fliplr=0.0,flipud=0.0,translate=0.0,scale=0.0,
         degrees=0.0,shear=0.0,perspective=0.0,bgr=0.0,mixup=0.0,cutmix=0.0,copy_paste=0.0,
         erasing=0.0,augmentation_policy="source_only")
+    from auto_annotation_tool.training.online_augmentation import make_recipe
+    result.update(make_recipe(target='char'))
+    return result
 
 
 def run():
@@ -82,8 +85,8 @@ def test_normal_application_keeps_its_existing_training_defaults():
     assert args["batch"]==16 and args["imgsz"]==640 and args["amp"] and args["mosaic"]==1
 
 
-def test_strict_source_only_removes_hidden_albumentations_before_loader_creation():
-    runtime=SimpleNamespace(args=SimpleNamespace())
+def test_strict_explicit_source_only_preserves_the_applied_augmentation_list():
+    runtime=SimpleNamespace(args=SimpleNamespace(augmentations=[]))
     YOLOPoseTrainer._apply_experiment_data_policy(run(),runtime)
     assert runtime.args.augmentations==[]
     legacy=SimpleNamespace(args=SimpleNamespace())

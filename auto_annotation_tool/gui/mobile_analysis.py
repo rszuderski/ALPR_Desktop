@@ -15,12 +15,12 @@ PROTOCOL_DATE = '2026-11-01'
 QUESTIONS = {'F4':'F4 · FP32 / INT8', 'F5A':'F5A · MP / ROI',
              'F5B':'F5B · AutoZoom', 'DIAGNOSTIC':'Diagnostyka źródeł'}
 REGISTRY = Path(__file__).parents[1]/'ranking/protocols/alpr_analysis_1_0/f4_registry.csv'
+PROTOCOL_DOCUMENT = Path(__file__).parents[2]/'docs/experiments/ALPR_ANALYSIS_1_0_20261031.md'
+OBJECT_DOCUMENT = Path(__file__).parents[2]/'docs/experiments/F4_EVAL_2_0_OPERATOR_ASSISTED_OBJECT_20261101.md'
+
 def protocol_evidence():
-    from ..ranking import mobile_mt_object_evaluation as object_policy
-    sources = (REGISTRY, Path(__file__), Path(object_policy.__file__))
-    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources} | {
-        object_policy.POLICY_ID: object_policy.POLICY_SHA256,
-    }
+    from ..ranking.mobile_mt_object_evaluation import POLICY_ID, POLICY_SHA256
+    return {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (REGISTRY,PROTOCOL_DOCUMENT,OBJECT_DOCUMENT)} | {POLICY_ID: POLICY_SHA256}
 METRICS = {
     'mt_p50_ms':('Czasy · MT — mediana (p50)','ms','mt_inference_call'),
     'mt_p95_ms':('Czasy · MT — p95','ms','mt_inference_call'),

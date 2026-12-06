@@ -42,6 +42,9 @@ class PlateGenerator:
         
         self.metadata = {}
         self.plate_counter = 0
+        self._classification_roots = set()
+        self._classification_data = {}
+        self.failures = []
         self.gt_pack_sources = open_gt_pack_sources(
             list(gt_pack_paths or [])
         )
@@ -95,11 +98,12 @@ class PlateGenerator:
                                  source_image_path: Path,
                                  annotation: ImageAnnotation,
                                  rectify: bool = True,
-                                 do_deskew: bool = True,
-                                 enhance_contrast: bool = True,
-                                 interpolation: str = "lanczos4",
+                                 do_deskew: bool = False,
+                                 enhance_contrast: bool = False,
+                                 interpolation: str = "linear",
                                  sharpen: float = 0.0,
-                                 progress_callback: Optional[callable] = None
+                                 progress_callback: Optional[callable] = None,
+                                 model_input_contract: dict | None = None,
                                  ) -> List[Tuple[Path, Detection]]:
         """
         Generuje wycięte tablice z anotacji pojazdu (Inteligentna normalizacja).
@@ -113,6 +117,10 @@ class PlateGenerator:
             if source_image is None:
                 logger.error(f"Nie można załadować: {source_image_path}")
                 return []
+            if (annotation.width,annotation.height)!=(source_image.shape[1],source_image.shape[0]):
+                raise ValueError('Wymiary anotacji nie odpowiadają obrazowi po dekodowaniu. Sprawdź orientację fotografii i GT.')
+            if not rectify or do_deskew or enhance_contrast or sharpen or interpolation != 'linear':
+                raise ValueError('Nowe wycinki MZ korzystają z jednej rektyfikacji liniowej, bez dodatkowych korekt obrazu.')
 
             source_identity = {}
             try:
@@ -122,23 +130,18 @@ class PlateGenerator:
                     f"Nie udało się wyliczyć identity obrazu źródłowego "
                     f"{source_image_path}: {exc}"
                 )
+            from ..ranking.scene_classification import carry_training, read, FILENAME
+            source_root=Path(source_image_path).parent
+            if source_root not in self._classification_roots:
+                carry_training(self.output_dir,[self.output_dir,source_root])
+                self._classification_roots.add(source_root)
+                self._classification_data=read(self.output_dir/FILENAME) if (self.output_dir/FILENAME).is_file() else {}
+            classification=self._classification_data
+            source_sha=source_identity.get('source_file_sha256')
             
             results = []
             plates = annotation.plates
             
-            interp_map = {
-                "nearest": cv2.INTER_NEAREST,
-                "linear": cv2.INTER_LINEAR,
-                "cubic": cv2.INTER_CUBIC,
-                "lanczos4": cv2.INTER_LANCZOS4
-            }
-            cv2_interp = interp_map.get(interpolation.lower(), cv2.INTER_LANCZOS4)
-
-            # Sztywne wymiary docelowe dla datasetu (Normalizacja!)
-            STANDARD_WIDTH = 256
-            STANDARD_HEIGHT_LONG = 64     # Tablice podłużne (jednorzędowe)
-            STANDARD_HEIGHT_SQUARE = 128  # Tablice kwadratowe (dwurzędowe)
-
             for plate_idx, plate_detection in enumerate(plates):
                 if progress_callback:
                     progress_callback(plate_idx + 1, len(plates), source_image_path.name)
@@ -151,92 +154,39 @@ class PlateGenerator:
                 layout_gt_explicit = bool(plate_layout_gt)
 
                 x1, y1, x2, y2 = plate_detection.bbox
-                x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
-                
-                x1 = max(0, x1)
-                y1 = max(0, y1)
-                x2 = min(source_image.shape[1], x2)
-                y2 = min(source_image.shape[0], y2)
-                
-                if y2 <= y1 or x2 <= x1:
+                try:
+                    stored_geometry = attributes.get('alpr_quad_geometry') or {}
+                    if isinstance(stored_geometry, str):
+                        stored_geometry = json.loads(stored_geometry)
+                    if stored_geometry.get('bbox_fallback') and not stored_geometry.get('manual_edit'):
+                        raise ValueError('Obrys bbox nie jest potwierdzoną anotacją narożników tablicy.')
+                    trace = PlateRectifier.mz_geometry(plate_detection.polygon,
+                        (source_image.shape[1], source_image.shape[0]),
+                        layout_gt=attributes.get(PLATE_LAYOUT_GT_ATTR) or '')
+                    target_w, target_h = trace['output_size']
+                    plate_image = cv2.warpPerspective(source_image, np.asarray(trace['source_to_crop']),
+                        (target_w, target_h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+                        borderValue=(0, 0, 0))
+                    trace.update(schema='alpr.mz_image_preparation.v2',
+                        requested_rectify=True,rectification_applied=True,rectification_status='APPLIED',
+                        bbox_fallback=False,crop_mode='homography',
+                        source_image=str(source_image_path.resolve()),source_file_sha256=source_sha,
+                        source_size=[source_image.shape[1],source_image.shape[0]],source_bbox=[x1,y1,x2,y2],
+                        source_plate_quads=[[[float(x),float(y)] for x,y in p.polygon] if p.polygon else None for p in plates],
+                        interpolation='linear',rectified_size=[target_w,target_h],
+                        output_aspect_ratio=target_w/target_h,final_resize_from=None,final_resize_interpolation=None,
+                        deskew_applied=False,contrast_applied=False,sharpen_applied=False,letterbox_applied=False,
+                        storage='JPEG',raster_equivalence='GEOMETRY_CONTRACT; JPEG storage and Canvas/OpenCV sampling are not bit-identical')
+                    trace.update(PlateRectifier.mz_model_input_evidence(model_input_contract,(target_w,target_h)))
+                    is_square = target_h == 128
+                except (ValueError,TypeError,cv2.error) as error:
+                    self.failures.append(dict(source_image=str(source_image_path),plate_index=plate_idx,
+                        plate_annotation_id=attributes.get('plate_annotation_id'),
+                        profile=PlateRectifier.MZ_PREPARATION_PROFILE,
+                        source_quad=plate_detection.polygon,source_bbox=list(plate_detection.bbox),
+                        plate_layout_gt=attributes.get(PLATE_LAYOUT_GT_ATTR),
+                        rectification_status='REJECTED',bbox_fallback=False,error=str(error)))
                     continue
-                    
-                plate_image = source_image[y1:y2, x1:x2].copy()
-                if plate_image.size == 0:
-                    continue
-                
-                is_square = bool(
-                    layout_gt_explicit
-                    and plate_layout_gt == PLATE_LAYOUT_TWO_ROW
-                )
-
-                if rectify and plate_detection.polygon:
-                    try:
-                        local_polygon = [
-                            (p[0] - x1, p[1] - y1) 
-                            for p in plate_detection.polygon[:4]
-                        ]
-                        
-                        w_est, h_est = PlateRectifier.polygon_wh_px(local_polygon)
-                        # Ważne: o typie tablicy decydujemy na podstawie NATURALNYCH
-                        # proporcji polygonu, a nie na podstawie wysokości podbitej
-                        # do minimalnego rozmiaru roboczego. Wcześniej clamp `h>=40`
-                        # sztucznie obniżał aspect ratio małych, ale długich tablic
-                        # i błędnie klasyfikował je jako "square".
-                        native_h = max(1.0, float(h_est))
-                        aspect_ratio = float(w_est) / native_h
-                        h = max(40, int(round(native_h)))
-                        
-                        # --- 1. PROSTOWANIE Z ZACHOWANIEM NATURALNYCH PROPORCJI ---
-                        if layout_gt_explicit:
-                            is_square = plate_layout_gt == PLATE_LAYOUT_TWO_ROW
-                        else:
-                            is_square = aspect_ratio < 2.5
-
-                        if is_square:
-                            w = int(h * 1.5)  # Dwurzędowa
-                        else:
-                            w = int(h * 4.56) # Jednorzędowa
-                        
-                        plate_image = PlateRectifier.rectify(
-                            plate_image,
-                            local_polygon,
-                            out_w_px=w,
-                            out_h_px=h,
-                            interpolation=interpolation, 
-                            enhance_contrast=enhance_contrast,
-                            do_deskew=do_deskew,
-                            manual_angle=0.0,
-                            sharpen=sharpen
-                        )
-                        
-                        # --- 2. ZACHOWAJ DOKLADNY ZAKRES ANOTACJI ---
-                        # Historycznie po prostowaniu ucinalismy lewy/prawy margines,
-                        # zeby usunac niebieski wyroznik kraju i skrajne artefakty.
-                        # Przy obecnym schemacie anotacji polygon obejmuje juz tylko
-                        # wlasciwa tablice, wiec dodatkowe docinanie obcinaloby znaki.
-                        # Zachowujemy wiec caly wycinek zwrocony przez rectifier.
-                            
-                    except Exception as e:
-                        logger.debug(f"Błąd prostowania tablicy: {e}")
-                        # Fallback jeśli prostowanie zawiedzie (traktujemy jak zwykły wycinek)
-                        aspect_ratio = plate_image.shape[1] / plate_image.shape[0]
-                        if not layout_gt_explicit:
-                            is_square = aspect_ratio < 2.5
-
-                else:
-                    # Traktujemy niewyprostowany wycinek jako źródło
-                    aspect_ratio = plate_image.shape[1] / plate_image.shape[0]
-                    if not layout_gt_explicit:
-                        is_square = aspect_ratio < 2.5
-
-                # --- 3. TWARDA NORMALIZACJA ROZMIARU (RESIZE DO STANDARDU) ---
-                # Nieważne czy tablica była z 10 czy ze 100 metrów, teraz każda
-                # w katalogu wyjściowym będzie miała identyczny, wyraźny rozmiar!
-                target_w = STANDARD_WIDTH
-                target_h = STANDARD_HEIGHT_SQUARE if is_square else STANDARD_HEIGHT_LONG
-                
-                plate_image = cv2.resize(plate_image, (target_w, target_h), interpolation=cv2_interp)
 
                 # =========================================================
                 # 4. ZAPIS I METADANE
@@ -331,6 +281,12 @@ class PlateGenerator:
                         source_gt_revision_ids = [source_gt_revision_id]
                 
                 self.metadata[plate_id] = {
+                    'material_origin':classification.get('material_origin_by_sha256',{}).get(source_sha,'unknown'),
+                    'image_preparation': trace,
+                    'source_plate_metrics': dict(bbox_width_px=x2-x1,bbox_height_px=y2-y1,
+                        bbox_area_fraction=(x2-x1)*(y2-y1)/(source_image.shape[0]*source_image.shape[1]),
+                        scope='source_photograph_pixels',physical_distance=None),
+                    **classification.get('groups_by_sha256',{}).get(source_sha,{}),
                     'source_image': str(source_image_path),
                     'source_image_name': source_image_path.name,
                     'source_image_id': str(
@@ -409,10 +365,13 @@ class PlateGenerator:
             return results
         except Exception as e:
             logger.error(f"Błąd generowania tablic: {e}")
+            self.failures.append(dict(source_image=str(source_image_path),error=str(e),profile=PlateRectifier.MZ_PREPARATION_PROFILE))
             return []
     
     def save_metadata(self) -> bool:
         try:
+            if self.failures:
+                (self.output_dir/'generation_failures.json').write_text(json.dumps(self.failures,ensure_ascii=False,indent=2),encoding='utf-8')
             with open(self.metadata_file, 'w', encoding='utf-8') as f:
                 json.dump(self.metadata, f, indent=2, ensure_ascii=False)
             return True

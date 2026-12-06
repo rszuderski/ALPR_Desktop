@@ -908,36 +908,6 @@ class ZoomableCanvas(tk.Canvas):
         return
         
         # Skaluj obraz
-        new_width = int(self.original_image.width * self.zoom_level)
-        new_height = int(self.original_image.height * self.zoom_level)
-        
-        if new_width <= 0 or new_height <= 0:
-            return
-        
-        # BILINEAR zapewnia płynniejszy zoom niż LANCZOS w interaktywnym podglądzie.
-        scaled = self.original_image.resize(
-            (new_width, new_height),
-            Image.Resampling.BILINEAR
-        )
-        
-        # Konwertuj do PhotoImage
-        self.photo_image = ImageTk.PhotoImage(scaled)
-        
-        # Wyczyść canvas
-        self.delete("all")
-        
-        # Umieść obraz na canvas (z offsetem z pan'u)
-        self.image_id = self.create_image(
-            self.pan_data['x'],
-            self.pan_data['y'],
-            image=self.photo_image,
-            anchor="nw"  # Northwest = górny lewy róg
-        )
-        
-        # Aktualizuj scroll region
-        self.configure(scrollregion=self.bbox("all"))
-
-        self._draw_overlay()
 
     def _update_display_visible_region(self, interaction_fast: bool = False):
         """Renderuj tylko widoczny fragment obrazu zamiast skalowac calosc."""

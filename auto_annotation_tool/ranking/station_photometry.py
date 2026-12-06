@@ -99,8 +99,50 @@ def baseline_camera_matches(baseline,current):
 
 class CameraCommandError(station.StationNotReady):
     def __init__(self,action,observations):
-        super().__init__(f'N/A: kamera nie potwierdziła polecenia {action} na trzech świeżych obserwacjach w 12 s. USB pozostaje połączone; ponów podgląd.')
+        last=observations[-1] if observations else {}
+        if last.get('calibration_issues'):
+            message=camera_issue_message(last['calibration_issues'][0])
+        elif action=='meter':
+            message='Aparat nie potwierdził utrzymania ostrości w wymaganym czasie. '+str(last.get('focus_reason') or '')+' Użyj „Ustaw ostrość na planszy” i sprawdź nowy obraz.'
+        elif not last.get('camera_ready'):
+            message=('Brakuje świeżego potwierdzenia nastaw aparatu. Poczekaj na obraz i ponów ustawienie.'
+                if str(last.get('camera_reason','')).startswith('NO_FRESH_CAMERA_FRAME') else
+                'Telefon nie potwierdził gotowości kamery po zmianie ustawień. Odśwież obraz i ponów ustawienie.')
+        elif last.get('request_pending'):
+            message='Aparat nadal stosuje żądane ustawienie. Poczekaj na aktualny obraz i ponów operację.'
+        else:message='Aparat nie potwierdził stabilnych, zgodnych nastaw. Sprawdź wartości w sekcji „Aparat” i ponów operację.'
+        super().__init__(message)
         self.action=action;self.observations=observations
+
+
+def sensor_state_issues(actual,requested):
+    """The existing final-frame conditions, exposed separately for preparation."""
+    issues=[]
+    if actual.get('af_mode')!=1:issues.append('FOCUS_NOT_HELD')
+    elif actual.get('af_state')!=4:issues.append('FOCUS_NOT_CONFIRMED')
+    if actual.get('ae_state') not in ((0,) if requested.get('manual_exposure') else (2,3)):issues.append('EXPOSURE_NOT_STABLE')
+    if actual.get('awb_state') not in ((0,2,3) if actual.get('awb_mode')!=1 else (2,3)):issues.append('WHITE_BALANCE_NOT_STABLE')
+    return issues
+
+
+def frame_camera_issues(photometry,source_timestamp):
+    actual=photometry.get('observed') or {}
+    if photometry.get('status')!='MATCHED_SENSOR_TIMESTAMP':return ['FRAME_CAMERA_SETTINGS_MISSING']
+    if actual.get('sensor_timestamp_ns')!=source_timestamp:return ['FRAME_CAMERA_TIMESTAMP_MISMATCH']
+    if not photometry.get('comparison',{}).get('matches'):return ['FRAME_CAMERA_SETTINGS_MISMATCH']
+    return sensor_state_issues(actual,photometry.get('requested') or {})
+
+
+def camera_issue_message(reason):
+    return {
+        'FRAME_CAMERA_SETTINGS_MISSING':'Telefon nie zapisał nastaw aparatu odpowiadających tej klatce. Odśwież obraz i ponów zatwierdzenie.',
+        'FRAME_CAMERA_TIMESTAMP_MISMATCH':'Nastawy aparatu dotyczą innej klatki niż odebrany obraz. Nie zatwierdzono kalibracji; odśwież podgląd i ponów pomiar.',
+        'FRAME_CAMERA_SETTINGS_MISMATCH':'Nastawy zastosowane przy klatce różnią się od żądanych. Zastosuj ustawienia w sekcji „Aparat” i sprawdź nowy obraz.',
+        'FOCUS_NOT_HELD':'Aparat nie utrzymuje ustawionej ostrości. Użyj „Ustaw ostrość na planszy”, sprawdź nowy obraz i ponów zatwierdzenie.',
+        'FOCUS_NOT_CONFIRMED':'Aparat nie potwierdził prawidłowej ostrości. Użyj „Ustaw ostrość na planszy” i ponów zatwierdzenie po uzyskaniu wyraźnego obrazu.',
+        'EXPOSURE_NOT_STABLE':'Aparat nadal reguluje ekspozycję. Poczekaj na stabilną jasność obrazu i ponów zatwierdzenie.',
+        'WHITE_BALANCE_NOT_STABLE':'Aparat nadal reguluje balans bieli. Poczekaj na stabilne barwy i ponów zatwierdzenie.',
+    }[reason]
 
 
 def chart():
@@ -288,7 +330,7 @@ def measure(image,metadata,value):
     return result
 
 
-def request_frame(channel,value):
+def request_frame(channel,value,*,metrology=False):
     # Refresh the native readiness snapshot on its camera owner thread. Its
     # 500 ms freshness rule is unchanged; never reuse an old applied snapshot.
     deadline=time.monotonic()+6;errors=[]
@@ -296,7 +338,7 @@ def request_frame(channel,value):
         state=camera_command(channel,'status')
         if state.get('camera_ready') is not True:time.sleep(.15);continue
         request=dict(request_id=uuid.uuid4().hex,scene_id=value['run_id'],source_sha256=value['source_sha256'],
-            station_id=value['profile']['station_id'],station_sha256=value['profile']['sha256'],photometry=True)
+            station_id=value['profile']['station_id'],station_sha256=value['profile']['sha256'],photometry=True,metrology=metrology)
         try:
             metadata,png,image=channel.frame(request)
             metadata['host_received_monotonic_ns']=time.monotonic_ns()
@@ -322,6 +364,8 @@ def camera_command(channel,action,**fields):
             if state.get('request_failure'):raise PhoneError('Aparat odrzucił ustawienie: '+state['request_failure'])
             matched=not state.get('request_pending',False) and bool(actual) and result.get('camera_ready') is True
             if action in ('apply','status'):matched=matched and state.get('status')=='OBSERVED_MATCH'
+            issues=sensor_state_issues(actual,state.get('requested') or {}) if fields.get('require_calibration_ready') and actual else []
+            if issues:matched=False
             if action=='meter':matched=matched and actual.get('af_mode')==1 and actual.get('af_state')==4 and (result.get('camera_observation') or {}).get('focus',{}).get('status')=='HELD'
             if action=='resolution':
                 stream=(result.get('camera_observation') or {}).get('analysis') or {}
@@ -330,6 +374,8 @@ def camera_command(channel,action,**fields):
             observations.append(dict(camera_ready=result.get('camera_ready'),camera_reason=result.get('camera_reason'),
                 status=state.get('status'),request_pending=state.get('request_pending'),sensor_timestamp_ns=actual.get('sensor_timestamp_ns'),
                 focus=(result.get('camera_observation') or {}).get('focus',{}).get('status'),
+                focus_reason=(result.get('camera_observation') or {}).get('focus',{}).get('reason'),
+                af_mode=actual.get('af_mode'),af_state=actual.get('af_state'),ae_state=actual.get('ae_state'),awb_state=actual.get('awb_state'),calibration_issues=issues,
                 analysis=(result.get('camera_observation') or {}).get('analysis'),matches=bool(matched)))
             if matched:seen.add(actual.get('sensor_timestamp_ns'))
             else:seen.clear()
@@ -423,11 +469,8 @@ def accepted_revision(profile,measurement_paths,camera_status,*,tv_note,meter_re
             checked=chart_content_check(rgb,r)
             if checked!=r['chart_content'] or checked['status']!='PASS':raise ValueError('Niezgodna kontrola widoczności planszy.')
         phot=r.get('photometry') or {};actual=phot.get('observed') or {}
-        if (phot.get('status')!='MATCHED_SENSOR_TIMESTAMP' or actual.get('sensor_timestamp_ns')!=r['source_timestamp_nanos']
-                or not phot.get('comparison',{}).get('matches') or actual.get('af_mode')!=1 or actual.get('af_state')!=4
-                or actual.get('ae_state') not in ((0,) if phot.get('requested',{}).get('manual_exposure') else (2,3))
-                or actual.get('awb_state') not in ((0,2,3) if actual.get('awb_mode')!=1 else (2,3))):
-            raise ValueError('N/A: brak zgodnego CaptureResult, ustabilizowanej automatyki lub utrzymania AF.')
+        issues=frame_camera_issues(phot,r['source_timestamp_nanos'])
+        if issues:raise ValueError(camera_issue_message(issues[0]))
         rows.append(r);pins.append(dict(path=str(path.absolute()),sha256=hashlib.sha256(raw).hexdigest(),png_sha256=r['png_sha256'],
             frame_path=str((path.parent/'frame.json').absolute()),frame_sha256=hashlib.sha256((path.parent/'frame.json').read_bytes()).hexdigest(),
             png_path=str(image.absolute()),rgb_sha256=r['rgb_sha256']))
@@ -451,6 +494,10 @@ def accepted_revision(profile,measurement_paths,camera_status,*,tv_note,meter_re
         scope='TECHNICAL_CHART_ONLY; NOT_FINAL500_ACCURACY; NO_RADIOMETRIC_CALIBRATION',
         inference_runtime='NOT_MEASURED; ONLY_CONVERSION_ENCODING_USB_AND_PROCESS_MEMORY')
     value['verification_scope']=profile['verification_scope']+'; TECHNICAL_PHOTOMETRY_AND_SPATIAL_REVALIDATION'
+    previous=profile.get('photometry') or {}
+    if tv_note==previous.get('tv_operator_note'):
+        for key in ('tv_settings','tv_values_provenance'):
+            if key in previous:value['photometry'][key]=deepcopy(previous[key])
     if operator_acceptance is not None:
         value['photometry']['operator_acceptance']=deepcopy(operator_acceptance)
         value['photometry']['tv_menu_exclusion']=dict(status='FINAL_FRAMES_ONLY',
@@ -460,14 +507,57 @@ def accepted_revision(profile,measurement_paths,camera_status,*,tv_note,meter_re
     return station.seal(value)
 
 
-def restore_camera(channel,profile):
+def metering_request(value,measurement,capabilities):
+    if measurement.get('status')!='MEASURED':raise PhoneError('Nie rozpoznano bieżącej planszy do ustawienia ostrości. Odsłoń znaczniki i odśwież obraz.')
+    rect=value['manifest']['layout']['photo_rect']
+    point=station.project([[(rect[0]+rect[2])/2,(rect[1]+rect[3])/2]],measurement['geometry']['matrix_tv_to_camera'])[0]
+    flags=1|(2 if capabilities.get('max_regions_ae',0)>0 else 0)|(4 if capabilities.get('max_regions_awb',0)>0 else 0)
+    return dict(x=float(point[0]),y=float(point[1]),flags=flags,size=.30)
+
+
+def restore_camera(channel,profile,*,scene=None,evidence_directory=None):
+    if hasattr(channel,'acquire_camera'):channel.acquire_camera(profile)
     config=profile.get('photometry')
     if not config:return None
     settings=config['camera_settings']
     if settings.get('ae_lock') or settings.get('awb_lock'):
         raise PhoneError('Zapisane blokady automatyki wymagają nowego pomiaru na planszy: po restarcie blokada może utrwalić inne ISO lub WB. Otwórz „Ustaw stanowisko → Obraz i optyka”.')
-    w,h=config['analysis_resolution'];camera_command(channel,'resolution',width=w,height=h)
-    camera_command(channel,'apply',settings=settings)
-    result=camera_command(channel,'meter',**config['metering_request'])
+    current=camera_command(channel,'status');stream=(current.get('camera_observation') or {}).get('analysis') or {}
+    w,h=config['analysis_resolution']
+    # Native analysis-buffer dimensions, not the rotated preview bitmap size.
+    if [stream.get('buffer_width_px'),stream.get('buffer_height_px')]!=[w,h]:
+        current=camera_command(channel,'resolution',width=w,height=h)
+    if (current.get('photometry') or {}).get('requested')!=settings:
+        current=camera_command(channel,'apply',settings=settings)
+    focus=(current.get('camera_observation') or {}).get('focus') or {}
+    observed=(current.get('photometry') or {}).get('observed') or {};meter=deepcopy(config['metering_request'])
+    needs_focus=focus.get('status')!='HELD' or focus.get('point_source_xy')!=[meter['x'],meter['y']] or observed.get('af_mode')!=1 or observed.get('af_state')!=4
+    if scene is not None and needs_focus:
+        # A restarted, defocused camera may not resolve any marker. Bootstrap
+        # only focus at the preserved source-coordinate point, after restoring
+        # the matching buffer/settings. This is not geometry/QR acceptance.
+        camera_command(channel,'meter',**meter);needs_focus=False
+    if scene is not None:
+        # A painted Windows canvas is not proof that the phone already sees it.
+        # Observe the identified board before deriving a NEW autofocus point.
+        # The caller owns the calibration lease; preview was paused while the
+        # preceding image request drained, even if no settings needed changing.
+        channel.resume_images()
+        # A newly bound camera can still return the preceding TV exposure.
+        # Retry only acquisition/qualification, never autofocus on an old QR.
+        for attempt in range(3):
+            meta,png,image=request_frame(channel,scene);measurement=measure(image,meta,scene)
+            if evidence_directory is not None:
+                measurement['capture_purpose']='CAMERA_PREPARATION_ONLY'
+                save_measurement(Path(evidence_directory)/f'attempt_{attempt+1}',image,png,meta,measurement)
+            if measurement.get('status')=='MEASURED':break
+        if measurement.get('status')!='MEASURED':raise PhoneError('Telefon nie rozpoznał bieżącej planszy w trzech klatkach przed ustawieniem ostrości. Odsłoń znaczniki i odśwież podgląd.')
+        if needs_focus or not measurement.get('profile_geometry_verified'):
+            meter=metering_request(scene,measurement,(current.get('photometry') or {}).get('capabilities') or {})
+            needs_focus=True
+    if needs_focus:
+        camera_command(channel,'meter',**meter)
+    result=camera_command(channel,'status',confirm=True,require_calibration_ready=True)
+    result['host_metering_request']=meter
     if result['photometry']['status']!='OBSERVED_MATCH':raise PhoneError('Telefon nie potwierdził ustawień fotometrycznych profilu.')
     return result

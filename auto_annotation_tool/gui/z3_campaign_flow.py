@@ -6,10 +6,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..workflow_context import resolve_work_context
 from ..campaign_manager import CAMPAIGN
 from ..config import logger
 from ..project_cache import PROJECT_CACHE
 from .z3_metadata_cache import file_signature, path_key
+from .z3_paths import _in_campaign_step3_context
 from .campaign_graph_presentation import close_graph_dialogs
 from .z3_view_models import (
     Step3CampaignNavigationViewModel,
@@ -29,7 +31,7 @@ CHAR_WORK_GATE_SESSION_IDS = {CHAR_WORK_GATE_DISPLAY_ID, "T06"}
 
 
 def _is_t06_z3_work_context(host: "CharacterAnnotationTab", context: dict | None = None) -> bool:
-    if not getattr(host, "_step3_linear_mode", False) or not CAMPAIGN.get_active_project_name():
+    if not getattr(host, "_step3_linear_mode", False) or not resolve_work_context(host).project:
         return False
     ctx = {}
     try:
@@ -143,7 +145,7 @@ def _invalidate_step3_campaign_ui_caches() -> None:
 
 def mark_step3_work_interrupted_on_app_close(host: "CharacterAnnotationTab") -> bool:
     """Mark campaign Z3/T05 work as interrupted when the app is closed from Z3."""
-    if not getattr(host, "_step3_linear_mode", False) or not CAMPAIGN.get_active_project_name():
+    if not getattr(host, "_step3_linear_mode", False) or not resolve_work_context(host).project:
         return False
 
     selected_tab_key = ""
@@ -246,14 +248,14 @@ def _mark_t06_contract(
     contract_key: str,
     payload: dict | None = None,
 ) -> None:
-    if not getattr(host, "_step3_linear_mode", False) or not CAMPAIGN.get_active_project_name():
+    if not getattr(host, "_step3_linear_mode", False) or not resolve_work_context(host).project:
         return
     key = str(contract_key or "").strip()
     if not key:
         return
     contract = dict(payload or {})
     contract.setdefault("fulfilled", True)
-    contract.setdefault("project", str(CAMPAIGN.get_active_project_name() or "").strip())
+    contract.setdefault("project", str(resolve_work_context(host).project or "").strip())
     contract.setdefault("iteration", int(CAMPAIGN.get_current_iteration_num() or 1))
     contract.setdefault("updated_at", datetime.now().isoformat(timespec="seconds"))
     try:
@@ -503,7 +505,7 @@ def set_step3_finish_hint(host: "CharacterAnnotationTab", text: str = "", tone: 
 
 def has_any_step3_export_outputs(host: "CharacterAnnotationTab") -> bool:
     try:
-        if getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name():
+        if getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project:
             summary = host._read_step3_export_summary()
             if not isinstance(summary, dict) or not summary:
                 return False
@@ -532,7 +534,7 @@ def return_to_wizard_for_step3_rework(host: "CharacterAnnotationTab") -> None:
     status_tone = "info"
     t06_session_recorded = False
     try:
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(host).project:
             current_step = int(CAMPAIGN.get_current_step() or 3)
             current_status = str(CAMPAIGN.get_step3_status() or "").strip().lower() or "pending"
             readiness = host._get_campaign_step3_training_readiness()
@@ -981,7 +983,7 @@ def finalize_step3_from_existing_outputs(host: "CharacterAnnotationTab") -> None
     summary_override = host._read_step3_export_summary()
     if (
         getattr(host, "_step3_linear_mode", False)
-        and CAMPAIGN.get_active_project_name()
+        and resolve_work_context(host).project
         and isinstance(summary_override, dict)
         and summary_override
         and (
@@ -994,7 +996,7 @@ def finalize_step3_from_existing_outputs(host: "CharacterAnnotationTab") -> None
 
     campaign_readiness = None
     try:
-        if getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name():
+        if getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project:
             campaign_readiness = host._get_campaign_step3_training_readiness()
     except Exception:
         campaign_readiness = None
@@ -1252,7 +1254,7 @@ def open_campaign_step3_entry(
         if delta_ms >= threshold_ms:
             entry_phase_marks.append(f"{label}={delta_ms:.0f}ms/{total_ms:.0f}ms")
 
-    if not CAMPAIGN.get_active_project_name() or int(CAMPAIGN.get_current_step() or 0) < 3:
+    if not resolve_work_context(host).project or int(CAMPAIGN.get_current_step() or 0) < 3:
         return {"ok": False, "reason": "campaign_inactive"}
 
     # Defensive context invariant: to jest wejście kampanijne.
@@ -2068,7 +2070,7 @@ def auto_progress_campaign_step3_entry(
 
         def _auto_start_extraction():
             try:
-                if not (getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name()):
+                if not (getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project):
                     return
                 if getattr(host, "is_processing", False):
                     return
@@ -2122,7 +2124,7 @@ def auto_progress_campaign_step3_entry(
 
         def _auto_open_detect():
             try:
-                if not (getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name()):
+                if not (getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project):
                     return
                 host.go_to_substep_2(force=True)
             except Exception as exc:
@@ -2148,7 +2150,7 @@ def get_campaign_step3_entry_flow_view_model(
     preferred_source_context: dict | None = None,
 ) -> Step3EntryFlowViewModel:
     try:
-        if not (getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name()):
+        if not (getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project):
             return Step3EntryFlowViewModel()
     except Exception:
         return Step3EntryFlowViewModel()
@@ -2234,7 +2236,7 @@ def get_campaign_step3_source_refresh_state(
     }
 
     try:
-        if not (getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name()):
+        if not (getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project):
             return result
     except Exception:
         return result
@@ -2891,7 +2893,7 @@ def go_to_substep_2_campaign(host: "CharacterAnnotationTab", *, force: bool = Fa
             try:
                 if not (
                     getattr(host, "_step3_linear_mode", False)
-                    and CAMPAIGN.get_active_project_name()
+                    and resolve_work_context(host).project
                     and _campaign_step3_hold_pz2_after_reextract(host)
                 ):
                     return
@@ -3027,7 +3029,7 @@ def persist_step3_progress(host: "CharacterAnnotationTab"):
         return
 
     try:
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(host).project:
             current_step = int(CAMPAIGN.get_current_step() or 0)
             step2_status = str(CAMPAIGN.get_step2_status() or "").strip().lower()
             iteration_target = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
@@ -3344,10 +3346,7 @@ def restore_campaign_step3_mode(host: "CharacterAnnotationTab"):
 def build_step3_campaign_navigation_view_model(
     host: "CharacterAnnotationTab",
 ) -> Step3CampaignNavigationViewModel:
-    try:
-        in_campaign = bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
-    except Exception:
-        in_campaign = False
+    in_campaign = _in_campaign_step3_context(host)
 
     splash_visible = bool(getattr(host, "_campaign_detect_splash_visible", False))
     return Step3CampaignNavigationViewModel(
@@ -3363,10 +3362,7 @@ def build_step3_campaign_navigation_view_model(
 def build_step3_finish_action_view_model(
     host: "CharacterAnnotationTab",
 ) -> Step3FinishActionViewModel:
-    try:
-        in_campaign = bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
-    except Exception:
-        in_campaign = False
+    in_campaign = _in_campaign_step3_context(host)
 
     if not in_campaign:
         return Step3FinishActionViewModel()
@@ -3470,6 +3466,8 @@ def _is_step3_pz3_session_interrupted(session: dict | None) -> bool:
 
 
 def _build_step3_pz3_dataset_iteration_context(host: "CharacterAnnotationTab", summary: dict | None) -> dict:
+    if not _in_campaign_step3_context(host):
+        return {"has_dataset":False,"current_iteration":None,"origin_iteration":None,"is_current_iteration":False}
     data = dict(summary or {})
     try:
         current_iteration = int(CAMPAIGN.get_current_iteration_num() or 1)
@@ -3541,7 +3539,7 @@ def _build_step3_pz3_dataset_iteration_context(host: "CharacterAnnotationTab", s
 
     if has_dataset and origin_iteration <= 0:
         try:
-            project_name = CAMPAIGN.get_active_project_name()
+            project_name = resolve_work_context(host).project
             registry = dict(CAMPAIGN.load_artifact_registry(project_name) or {})
             registry_states = registry.get("iteration_state")
             registry_states = dict(registry_states) if isinstance(registry_states, dict) else {}
@@ -3843,7 +3841,7 @@ def build_step3_pz3_path_selection_view_model(
     selected_path = str(getattr(host, "_pz3_selected_path", "") or "").strip().lower()
     selected_path = selected_path if selected_path in {"dataset", "cvat"} else ""
     try:
-        in_campaign = bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        in_campaign = bool(getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project)
     except Exception:
         in_campaign = False
     if not selected_path:
@@ -3864,9 +3862,61 @@ def build_step3_pz3_path_selection_view_model(
     )
 
 
+def _build_free_pz3_status(host):
+    """Current free-mode material; no campaign registry/history discovery."""
+    try:context=dict(host._get_active_preview_context() or {})
+    except Exception:context={}
+    ready_preview=bool(context.get('ready'))
+    preview=context.get('preview_dir')
+    summary={};readiness={}
+    if ready_preview:
+        try:summary=dict(host._read_step3_export_summary() or {})
+        except Exception:pass
+        # Also protect this boundary when a caller supplies a cached summary.
+        location=summary.get('source_preview_dir') or summary.get('_summary_dir')
+        if location and preview and _safe_path_token(location)!=_safe_path_token(preview):summary={}
+        try:readiness=dict(host._get_campaign_step3_annotation_readiness() or {})
+        except Exception:pass
+    ready=bool(readiness.get('ok'))
+    dataset=str(summary.get('gold_dataset_path') or '')
+    saved=bool(summary.get('gold_dataset_created') and summary.get('gold_dataset_valid',True) and dataset and Path(dataset).is_dir())
+    if not ready_preview:
+        run_text='Brak wyodrębnionych tablic. Przygotuj je w PZ1 albo otwórz gotowe wycinki.'
+        dataset_text='Brak zbioru powiązanego z bieżącym materiałem.'
+        export_text='Najpierw przygotuj tablice w PZ1, następnie anotacje znaków w PZ2.'
+        readiness_text='Brak materiału do utworzenia zbioru.'
+    else:
+        run_text=f'Materiał: {Path(str(preview)).name}.'
+        dataset_text=(f'Zapisany wcześniej zbiór: {Path(dataset).name}.' if saved else
+            'Dataset: można go utworzyć z gotowego runu PZ2.' if ready else 'Zbiór znaków nie został jeszcze utworzony z tego materiału.')
+        export_text=('Eksport: uruchom tworzenie źródłowego datasetu znaków.' if ready else
+            'Eksport: popraw i zatwierdź anotacje znaków w PZ2.')
+        readiness_text=('Materiał gotowy do utworzenia zbioru.' if saved and ready else
+            'Run jest gotowy; brakuje utworzenia i zapisania datasetu znaków.' if ready else
+            'Bieżący materiał wymaga sprawdzenia lub uzupełnienia anotacji znaków w PZ2.')
+    import_text='Poprawki z CVAT można wczytać do wybranego materiału.' if ready_preview else 'Import poprawek wymaga wybrania tablic.'
+    export_tone='warning';import_tone='muted'
+    if ready_preview:
+        try:
+            text,t=host._get_inline_status_widget_snapshot(getattr(host,'export_console',None),fallback_text='',fallback_tone='muted')
+            if t in ('danger','error') and text:export_text,export_tone=text,t
+            import_text,import_tone=host._get_inline_status_widget_snapshot(getattr(host,'import_console',None),fallback_text=import_text,fallback_tone=import_tone)
+        except Exception:pass
+    tone='success' if ready else 'warning'
+    return Step3Pz3StatusPanelViewModel(title='Status PZ3',show_section=True,
+        run_row=Step3Pz3StatusRowViewModel(label='Materiał',text=run_text,tone='muted' if ready_preview else 'warning'),
+        dataset_row=Step3Pz3StatusRowViewModel(label='Zbiór',text=dataset_text,tone='muted' if saved else tone),
+        export_row=Step3Pz3StatusRowViewModel(label='Eksport',text=export_text,tone=export_tone),
+        readiness_row=Step3Pz3StatusRowViewModel(label='Gotowość',text=readiness_text,tone=tone),
+        import_row=Step3Pz3StatusRowViewModel(label='Import',text=import_text,tone=import_tone),
+        finish_action=Step3FinishActionViewModel())
+
+
 def build_step3_pz3_status_panel_view_model(
     host: "CharacterAnnotationTab",
 ) -> Step3Pz3StatusPanelViewModel:
+    if not _in_campaign_step3_context(host):
+        return _build_free_pz3_status(host)
     path_vm = build_step3_pz3_path_selection_view_model(host)
     finish_action = build_step3_finish_action_view_model(host)
     try:
@@ -4010,225 +4060,237 @@ def refresh_campaign_step3_navigation_visibility(host: "CharacterAnnotationTab")
 
 
 def clear_step3_campaign_context(host, nav_button_width: int = 18):
-    self = host
-    NAV_BUTTON_WIDTH = nav_button_width
-    """
-    Czyści projektowy kontekst UI po wyjściu z projektu.
-    Oprócz pól wejściowych czyści też preview, metadata, log testów
-    i local_session powiązany z projektem.
-    """
-    self._project_reset_token += 1
-    self.is_processing = False
-    self._reloading_preview = False
-
-    if hasattr(self, "_campaign_chars_dir"):
-        self._campaign_chars_dir = None
-
-    if hasattr(self, "_campaign_datasets_dir"):
-        self._campaign_datasets_dir = None
-
+    bindings = {'char_annotation_run_dir':'annotation_run_dir_var', 'char_xml_path':'xml_path_var',
+                'char_images_dir':'images_dir_var', 'char_preview_dir':'preview_dir_var',
+                'char_yolo_model':'yolo_model_path_var'}
+    preserved = {key:value for key,value in getattr(host,'local_session',{}).items() if key in bindings}
+    host._suspend_local_context_writes = True
     try:
-        self._campaign_graph_entry_context = {}
-    except Exception:
-        pass
-    try:
-        self._campaign_force_pz2_entry = False
-        self._campaign_force_pz3_entry = False
-        self._campaign_force_detect_entry = False
-    except Exception:
-        pass
+        self = host
+        NAV_BUTTON_WIDTH = nav_button_width
+        """
+        Czyści projektowy kontekst UI po wyjściu z projektu.
+        Oprócz pól wejściowych czyści też preview, metadata, log testów
+        i local_session powiązany z projektem.
+        """
+        self._project_reset_token += 1
+        self.is_processing = False
+        self._reloading_preview = False
 
-    try:
-        self._clear_project_bound_session_values(clear_ui=False)
-    except Exception:
-        pass
+        if hasattr(self, "_campaign_chars_dir"):
+            self._campaign_chars_dir = None
 
-    try:
-        self.annotation_run_dir_var.set("")
-    except Exception:
-        pass
+        if hasattr(self, "_campaign_datasets_dir"):
+            self._campaign_datasets_dir = None
 
-    try:
-        self.extract_entry_mode_var.set("")
-    except Exception:
-        pass
+        try:
+            self._campaign_graph_entry_context = {}
+        except Exception:
+            pass
+        try:
+            self._campaign_force_pz2_entry = False
+            self._campaign_force_pz3_entry = False
+            self._campaign_force_detect_entry = False
+        except Exception:
+            pass
 
-    try:
-        self.xml_path_var.set("")
-    except Exception:
-        pass
+        try:
+            self._clear_project_bound_session_values(clear_ui=False)
+        except Exception:
+            pass
 
-    try:
-        self.images_dir_var.set("")
-    except Exception:
-        pass
+        try:
+            self.annotation_run_dir_var.set("")
+        except Exception:
+            pass
 
-    try:
-        self._set_preview_dir_runtime_value("", persist_registry=False)
-    except Exception:
-        pass
+        try:
+            self.extract_entry_mode_var.set("")
+        except Exception:
+            pass
 
-    try:
-        self.yolo_model_path_var.set("")
-    except Exception:
-        pass
-    try:
-        self.pz3_dataset_source_mode_var.set("perfect")
-    except Exception:
-        pass
-    try:
-        self.pz3_existing_dataset_var.set("")
-    except Exception:
-        pass
+        try:
+            self.xml_path_var.set("")
+        except Exception:
+            pass
 
-    self._pending_z2_source = {}
-    self._extract_workflow_step = "entry"
-    self._extract_last_source_binding_result = {"ok": False}
-    try:
-        self._set_source_binding_status("", "warning")
-    except Exception:
-        pass
+        try:
+            self.images_dir_var.set("")
+        except Exception:
+            pass
 
-    self._reset_preview_cache()
-    self.preview_metadata = {}
-    self.preview_plate_ids = []
-    self._preview_base_plate_ids = []
-    self._listbox_pid_by_index = []
+        try:
+            self._set_preview_dir_runtime_value("", persist_registry=False)
+        except Exception:
+            pass
 
-    try:
-        self.plates_listbox.delete(0, tk.END)
-    except Exception:
-        pass
+        try:
+            self.yolo_model_path_var.set("")
+        except Exception:
+            pass
+        try:
+            self.pz3_dataset_source_mode_var.set("perfect")
+        except Exception:
+            pass
+        try:
+            self.pz3_existing_dataset_var.set("")
+        except Exception:
+            pass
 
-    try:
-        self.preview_canvas.delete("all")
-    except Exception:
-        pass
+        self._pending_z2_source = {}
+        self._extract_workflow_step = "entry"
+        self._extract_last_source_binding_result = {"ok": False}
+        try:
+            self._set_source_binding_status("", "warning")
+        except Exception:
+            pass
 
-    try:
-        self._set_preview_info("Brak wczytanych danych", "muted")
-        self._set_preview_counts_info(0, 0, 0)
-    except Exception:
-        pass
+        self._reset_preview_cache()
+        self.preview_metadata = {}
+        self.preview_plate_ids = []
+        self._preview_base_plate_ids = []
+        self._listbox_pid_by_index = []
 
-    try:
-        self._set_preview_box_info("Źródło końcowych ramek: brak wczytanych danych", "muted")
-    except Exception:
-        pass
+        try:
+            self.plates_listbox.delete(0, tk.END)
+        except Exception:
+            pass
 
-    try:
-        self.test_log_text.configure(state=tk.NORMAL)
-        self.test_log_text.delete("1.0", tk.END)
-        self.test_log_text.configure(state=tk.DISABLED)
-    except Exception:
-        pass
+        try:
+            self.preview_canvas.delete("all")
+        except Exception:
+            pass
 
-    try:
-        self._set_detection_process_log_visibility(False)
-    except Exception:
-        pass
+        try:
+            self._set_preview_info("Brak wczytanych danych", "muted")
+            self._set_preview_counts_info(0, 0, 0)
+        except Exception:
+            pass
 
-    try:
-        self.fast_test_running = False
-        self.fast_test_stop.set()
-    except Exception:
-        pass
+        try:
+            self._set_preview_box_info("Źródło końcowych ramek: brak wczytanych danych", "muted")
+        except Exception:
+            pass
 
-    try:
-        self.test_progress.config(value=0)
-        self._set_test_progress_counter()
-    except Exception:
-        pass
+        try:
+            self.test_log_text.configure(state=tk.NORMAL)
+            self.test_log_text.delete("1.0", tk.END)
+            self.test_log_text.configure(state=tk.DISABLED)
+        except Exception:
+            pass
 
-    try:
-        self._set_test_status(self._compose_detection_method_status("gotowa do uruchomienia"), "neutral")
-    except Exception:
-        pass
+        try:
+            self._set_detection_process_log_visibility(False)
+        except Exception:
+            pass
 
-    try:
-        self.ext_log.configure(state=tk.NORMAL)
-        self.ext_log.delete("1.0", tk.END)
-        self.ext_log.configure(state=tk.NORMAL)
-    except Exception:
-        pass
+        try:
+            self.fast_test_running = False
+            self.fast_test_stop.set()
+        except Exception:
+            pass
 
-    try:
-        self.ext_progress.config(value=0)
-    except Exception:
-        pass
+        try:
+            self.test_progress.config(value=0)
+            self._set_test_progress_counter()
+        except Exception:
+            pass
 
-    try:
-        self._set_extraction_status("Gotowy", "neutral")
-    except Exception:
-        pass
+        try:
+            self._set_test_status(self._compose_detection_method_status("gotowa do uruchomienia"), "neutral")
+        except Exception:
+            pass
 
-    try:
-        self._refresh_extract_action_state()
-    except Exception:
-        pass
+        try:
+            self.ext_log.configure(state=tk.NORMAL)
+            self.ext_log.delete("1.0", tk.END)
+            self.ext_log.configure(state=tk.NORMAL)
+        except Exception:
+            pass
 
-    try:
-        self.btn_ext_stop.config(state=tk.DISABLED)
-    except Exception:
-        pass
+        try:
+            self.ext_progress.config(value=0)
+        except Exception:
+            pass
 
-    try:
-        self.import_cvat_xml_var.set("")
-    except Exception:
-        pass
+        try:
+            self._set_extraction_status("Gotowy", "neutral")
+        except Exception:
+            pass
 
-    try:
-        self._set_console_text(self.export_console, "Oczekuję na akcję...")
-    except Exception:
-        pass
+        try:
+            self._refresh_extract_action_state()
+        except Exception:
+            pass
 
-    try:
-        self._set_console_text(self.import_console, "Oczekuję na plik XML...")
-    except Exception:
-        pass
+        try:
+            self.btn_ext_stop.config(state=tk.DISABLED)
+        except Exception:
+            pass
 
-    try:
-        self._set_winner_name("BRAK DANYCH Z TURNIEJU", "neutral")
-    except Exception:
-        pass
+        try:
+            self.import_cvat_xml_var.set("")
+        except Exception:
+            pass
 
-    try:
-        self._set_winner_acc("Skuteczność detekcji OCR: 0.0%", "error")
-    except Exception:
-        pass
+        try:
+            self._set_console_text(self.export_console, "Oczekuję na akcję...")
+        except Exception:
+            pass
 
-    try:
-        if hasattr(self, "btn_finish_step3"):
-            self.btn_finish_step3.config(
-                text="Zakończ etap 3",
-                state=tk.DISABLED,
-                width=NAV_BUTTON_WIDTH,
-            )
-    except Exception:
-        pass
+        try:
+            self._set_console_text(self.import_console, "Oczekuję na plik XML...")
+        except Exception:
+            pass
 
-    try:
-        if hasattr(self, "btn_back_to_wizard_step3"):
-            self.btn_back_to_wizard_step3.config(state=tk.DISABLED)
-    except Exception:
-        pass
+        try:
+            self._set_winner_name("BRAK DANYCH Z TURNIEJU", "neutral")
+        except Exception:
+            pass
 
-    try:
-        self._set_button_emphasis("btn_finish_step3_frame", False)
-    except Exception:
-        pass
+        try:
+            self._set_winner_acc("Skuteczność detekcji OCR: 0.0%", "error")
+        except Exception:
+            pass
 
-    try:
-        self.reset_subtab_flow()
-    except Exception as e:
-        logger.debug(f"Nie udało się zresetować liniowego flow kroku 3: {e}")
+        try:
+            if hasattr(self, "btn_finish_step3"):
+                self.btn_finish_step3.config(
+                    text="Zakończ etap 3",
+                    state=tk.DISABLED,
+                    width=NAV_BUTTON_WIDTH,
+                )
+        except Exception:
+            pass
 
-    try:
-        self._refresh_extract_workflow_ui()
-    except Exception:
-        pass
+        try:
+            if hasattr(self, "btn_back_to_wizard_step3"):
+                self.btn_back_to_wizard_step3.config(state=tk.DISABLED)
+        except Exception:
+            pass
 
-    try:
-        self._refresh_step3_mode_specific_ui()
-    except Exception:
-        pass
+        try:
+            self._set_button_emphasis("btn_finish_step3_frame", False)
+        except Exception:
+            pass
+
+        try:
+            self.reset_subtab_flow()
+        except Exception as e:
+            logger.debug(f"Nie udało się zresetować liniowego flow kroku 3: {e}")
+
+        try:
+            self._refresh_extract_workflow_ui()
+        except Exception:
+            pass
+
+        try:
+            self._refresh_step3_mode_specific_ui()
+        except Exception:
+            pass
+    finally:
+        for key,value in preserved.items():
+            variable = getattr(host,bindings[key],None)
+            if variable is not None:
+                variable.set(value)
+        host._suspend_local_context_writes = False

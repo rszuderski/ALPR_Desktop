@@ -126,6 +126,9 @@ def materialize_az_append_to_preview(
             )
 
     metadata = _load_metadata(metadata_path)
+    if package.source.get('scene_classification'):
+        from ..ranking.scene_classification import carry_training
+        carry_training(preview,[preview,images_dir,package.root])
     before_count = len(metadata)
 
     candidates = _collect_package_iteration_candidates(
@@ -515,6 +518,7 @@ def _build_base_metadata_row(
 
     return {
         "characters": [],
+        **(package_crop.sample_provenance or {}),
         "status": "needs_fix",
         "plate_image_width": width,
         "plate_image_height": height,

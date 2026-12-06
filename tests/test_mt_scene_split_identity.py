@@ -58,7 +58,7 @@ def test_creator_keeps_duplicate_annotations_and_does_not_modify_source(tmp_path
     assert not creator.create_dataset(root, output)[0]
 
 
-def test_resplit_includes_augmentation_ancestry_and_inventory(tmp_path):
+def test_augmentation_ancestry_is_readable_but_derived_resplit_is_refused(tmp_path):
     source, output = tmp_path / "source", tmp_path / "output"
     (source / "images/train").mkdir(parents=True)
     (source / "labels/train").mkdir(parents=True)
@@ -70,15 +70,15 @@ def test_resplit_includes_augmentation_ancestry_and_inventory(tmp_path):
         if i % 2:
             generated.append({"image": "images/train/" + name, "source_image": f"images/train/p{i-1}.jpg"})
     (source / "augmentation_manifest.json").write_text(json.dumps({"generated_files": generated}))
-    ok, message, stats = DatasetSplitter().split_dataset(source, output, {"train": .8, "val": .1, "test": .1})
-    assert ok, message
-    manifest = json.loads((output / "scene_split_assignment.json").read_text())
-    assert_partition(manifest, 12)
-    assert manifest["groups_total"] == 6
-    inventory = build_source_inventory(output, role="plate")
+    before = {str(p.relative_to(source)): p.read_bytes() for p in source.rglob('*') if p.is_file()}
+    inventory = build_source_inventory(source, role="plate")
     assert inventory["status"] == "complete"
     assert len(inventory["source_scene_hashes"]) == 6
     assert all(len(row["splits"]) == 1 for row in inventory["source_scene_hashes"])
+    ok, message, stats = DatasetSplitter().split_dataset(source, output, {"train": .8, "val": .1, "test": .1})
+    assert not ok and "syntetyki" in message
+    assert not output.exists() and stats == {}
+    assert {str(p.relative_to(source)): p.read_bytes() for p in source.rglob('*') if p.is_file()} == before
 
 
 def test_ambiguous_destination_and_missing_ancestry_fail_before_writes(tmp_path):

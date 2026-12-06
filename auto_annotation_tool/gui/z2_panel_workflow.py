@@ -7,6 +7,8 @@ The owning class delegates to them, which physically reduces tab_annotation.py
 without changing the state model or the public method names used by callbacks.
 """
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import datetime
@@ -486,7 +488,7 @@ def get_campaign_step2_view_model(self) -> Step2ViewModel:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return result
 
         current_step = int(CAMPAIGN.get_current_step() or 0)
@@ -554,7 +556,7 @@ def get_campaign_step2_view_model(self) -> Step2ViewModel:
         except Exception:
             project_approved_images = 0
             project_approved_plates = 0
-        min_plate_approval_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
+        min_plate_approval_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
         project_has_ready_plate_set = bool(
             project_approved_plates >= int(min_plate_approval_plates)
         )
@@ -682,7 +684,7 @@ def get_campaign_step2_view_model(self) -> Step2ViewModel:
         elif bool(source_state.get("needs_more_tables")):
             source_images = int(source_state.get("images_with_plates", 0) or 0)
             source_plates = int(source_state.get("total_plates", 0) or 0)
-            min_char_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+            min_char_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
             missing_plates = max(0, min_char_plates - source_plates)
             source_run_name = str(source_state.get("run_name", "") or "").strip()
             state = "needs_attention"
@@ -2174,6 +2176,7 @@ def _render_compact_info_table(
 
 def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool = False) -> bool:
     if not self._should_show_free_mode_manual_right_panel():
+        if getattr(self,"training_actions_frame",None):self.training_actions_frame.pack_forget()
         try:
             self.approve_context_var.set("")
         except Exception:
@@ -2206,6 +2209,15 @@ def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool =
 
     state = self._build_z2_free_export_status_state()
     run_dir = state.get("run_dir")
+    actions=getattr(self,'training_actions_frame',None)
+    if actions is not None:
+        if run_dir:
+            actions.pack(side=tk.BOTTOM,fill=tk.X,before=self.right_scroll_shell)
+            for button in (self.training_actions_mt,self.training_actions_mz):
+                button.configure(state=tk.NORMAL if state.get('dataset_ready') and not self.is_processing else tk.DISABLED)
+            self.training_actions_xml.configure(state=tk.NORMAL if state.get('annotation_ready') and not self.is_processing else tk.DISABLED)
+        else:actions.pack_forget()
+
     approved_images = int(state.get("approved_images", 0) or 0)
     approved_plates = int(state.get("approved_plates", 0) or 0)
     total_plates = int(state.get("total_plates", 0) or 0)
@@ -2233,51 +2245,13 @@ def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool =
         route = ""
 
     show_context_box = True
-    if run_dir is None:
-        if route == "auto":
-            context_text = (
-                "Najpierw wskaż katalog obrazów i uruchom autoanotację. "
-                "Po utworzeniu runu Z2 pokaże tutaj liczniki, status pozycji [OK] "
-                "oraz możliwości eksportu lub wyodrębniania tablic."
-            )
-        else:
-            context_text = (
-                "Najpierw utwórz XML anotacji. Dopiero wtedy Z2 będzie miało run, "
-                "który można później wyodrębniać albo eksportować jako dataset tablic."
-            )
-    else:
-        run_label = "autoanotacji" if route == "auto" else "anotacji"
-
-    if run_dir is None:
-        pass
-    elif annotation_ready and not has_any_ok:
-        context_text = (
-            f"Run {run_label} ma zapisane anotacje tablic.\n"
-            "Eksport anotacji XML jest dostępny bez statusu [OK]. Dataset YOLO Pose i wyodrębnianie tablic "
-            f"wymagają minimum {dataset_min_approved_plates} tablic [OK]; brakuje jeszcze {dataset_missing_approved_plates}."
-        )
-    elif annotation_ready and not dataset_ready:
-        context_text = (
-            f"Run {run_label} ma zapisane anotacje tablic i co najmniej jedną pozycję [OK].\n"
-            f"Do eksportu datasetu YOLO Pose brakuje jeszcze {dataset_missing_approved_plates} "
-            f"tablic [OK] z wymaganego minimum {dataset_min_approved_plates}."
-        )
-    elif ready:
-        context_text = (
-            f"Run {run_label} jest gotowy.\n"
-            f"Zatwierdzone [OK]: {approved_images} obrazów / {approved_plates} tablic.\n"
-            "Możesz eksportować dataset YOLO Pose ze splitem albo pakiet anotacji XML bez splitu."
-        )
-    else:
-        context_text = (
-            f"Run {run_label} jest aktywny.\n"
-            f"Zapisane anotacje: {images_with_plates} obrazów / {int(total_plates or 0)} tablic. "
-            "Poniżej rozdzielono eksport anotacji XML i dataset YOLO Pose."
-        )
-
+    context_text = ("Otwórz fotografie i oznacz tablice." if run_dir is None else
+        f"Zapisane anotacje: {images_with_plates} fotografii, {total_plates} tablic.\n"
+        f"Zatwierdzone OK: {approved_images} fotografii, {approved_plates} tablic.\n"
+        "OK dotyczy anotacji treningowych; nie potwierdza kompletności tekstowego GT.")
     status_tone = "success" if run_dir is not None else "info"
     try:
-        self.approve_btn_row.configure(text=(" Status pracy Z2 " if run_dir is None else " Status runu anotacji "))
+        self.approve_btn_row.configure(text=(" Status pracy Z2 " if run_dir is None else " Status anotacji "))
     except Exception:
         pass
     try:
@@ -2293,12 +2267,10 @@ def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool =
         dataset_rows = [
             ("Pozycje [OK]", f"{approved_images} obrazów / {approved_plates} tablic", "success" if dataset_gate_ready else "warning"),
             (
-                "Status bramki",
-                "OTWARTA" if dataset_gate_ready else "ZAMKNIĘTA",
+                "Materiał Z4 / Z3",
+                "Dostępny" if dataset_gate_ready else "Zatwierdź anotacje",
                 "success" if dataset_ready else "warning",
             ),
-            ("Jakość zbioru", quality_label, quality_tone),
-            ("Progi jakości", quality_ranges, "info"),
         ]
         if not dataset_gate_ready:
             dataset_rows.insert(2, ("Brakuje do minimum", f"{dataset_missing_approved_plates} tablic [OK]", "warning"))
@@ -2311,7 +2283,7 @@ def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool =
             ("Split train/val/test", "nie dotyczy", "muted"),
         ]
     try:
-        self.approve_hint_title_var.set("Dataset YOLO Pose")
+        self.approve_hint_title_var.set("Materiał treningowy")
         self.approve_gate_hint_var.set("")
         self._render_compact_info_table(
             getattr(self, "approve_hint_table_frame", None),
@@ -2339,7 +2311,7 @@ def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool =
     except Exception:
         pass
     try:
-        self.approve_breakdown_title_var.set("Anotacje XML bez datasetu")
+        self.approve_breakdown_title_var.set("Przenoszenie anotacji")
         self.approve_breakdown_var.set("")
         for widget_name in ("approve_breakdown_lbl", "approve_breakdown_canvas"):
             widget = getattr(self, widget_name, None)

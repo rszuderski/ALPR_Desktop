@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Z2 miniflow and route runtime extracted from tab_annotation.py."""
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import json
@@ -1862,7 +1864,7 @@ def _return_to_campaign_wizard(self):
     except Exception:
         return
 
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return
 
     try:
@@ -2362,7 +2364,7 @@ def _return_to_campaign_t02_at_review(self, CAMPAIGN, graph_context: dict) -> bo
                 self._promote_run_to_campaign_plate_approved_set(
                     run_dir,
                     force_parse_xml=False,
-                    project_name=str(CAMPAIGN.get_active_project_name() or "").strip() or None,
+                    project_name=str(resolve_work_context(self).project or "").strip() or None,
                 )
                 or {}
             )

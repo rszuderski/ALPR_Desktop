@@ -106,7 +106,7 @@ def test_real_loopback_bridge_and_sorter_client_latest_photo(monkeypatch):
     sorter=Path(__file__).resolve().parents[2]/'menadzer_obrazow'
     if not sorter.exists():pytest.skip('Local integrated Sortownia required')
     monkeypatch.syspath_prepend(str(sorter))
-    LiveClient=pytest.importorskip('alpr_eval_sorter.live_preview', reason='Matching Sortownia USB module required for integration test').LiveClient
+    from alpr_eval_sorter.live_preview import LiveClient
     profile=fixture_profile();monkeypatch.setattr(preview.station,'load',lambda _:deepcopy(profile))
     binding=dict(path='HOST_TEST',station_id=profile['station_id'],sha256=profile['sha256'])
     board={};drawn=[];events=[]
@@ -115,12 +115,12 @@ def test_real_loopback_bridge_and_sorter_client_latest_photo(monkeypatch):
     def frame(request):
         image=presentation.camera_preview(board['scene']['board'],profile['actual_measurement']['H_TV_to_camera'],(1080,1440))
         raw=io.BytesIO();image.save(raw,format='PNG');png=raw.getvalue()
-        return dict(request_id=request['request_id'],width=image.width,height=image.height,source_sequence=len(drawn),
+        return dict(connection_id='HOST_CONNECTION',request_id=request['request_id'],width=image.width,height=image.height,source_sequence=len(drawn),
             source_geometry=deepcopy(profile['actual_measurement']['camera']),
             png_sha256=hashlib.sha256(png).hexdigest(),rgb_sha256=hashlib.sha256(image.tobytes()).hexdigest(),
             encode_nanos=1,host_roundtrip_ms=1,host_payload_read_ms=1),png,image
     controller=preview.PreviewController(draw,lambda:None)
-    controller.channel=NS(serial='TEST_USB',frame=frame,cancel=lambda:None,interrupt=lambda:None,disconnect=lambda **_:dict(drained=True))
+    controller.channel=NS(connection_id='HOST_CONNECTION',serial='TEST_USB',frame=frame,cancel=lambda:None,interrupt=lambda:None,disconnect=lambda **_:dict(drained=True))
     controller.state['connected']=True
     bridge=PreviewBridge(controller,lambda:None);client=None
     try:

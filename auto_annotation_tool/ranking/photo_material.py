@@ -25,7 +25,6 @@ def storage_root():
     return Path(explicit).expanduser().absolute() if explicit else user_data_root() / 'materials'
 
 
-
 class DirectoryMaterial(photo.Material):
     """The existing read-only image adapter over an explicit directory snapshot."""
     readonly = False
@@ -382,16 +381,17 @@ def reference_for_presentation(material, prepared):
     return target
 
 
-def prepare_presentation(material, *, screen, dwell_seconds, root=None, layout_version=None):
+def prepare_presentation(material, *, screen, dwell_seconds, root=None, layout_version=None,ordinary=False,skip_countdown=False):
+    if skip_countdown and not ordinary:raise ValueError('Odliczanie badania pozostaje zgodne z protokołem.')
     from . import scene_classification
     labels=scene_classification.Store(material)
     gt_before=photo.digest(material.default_output) if material.default_output.exists() else None
-    study=material.data.get('presentation',{}).get('study')
+    study=None if ordinary else material.data.get('presentation',{}).get('study')
     if study=='FINAL500':
         problems=final500_readiness(material)
         if problems:raise ValueError('FINAL500 nie jest gotowy do zamrożenia: '+ '; '.join(problems))
     expected=material.data.get('presentation',{}).get('profile')
-    if expected:
+    if expected and not ordinary:
         from . import final180_markers as markers, presentation_profile
         actual=presentation_profile.descriptor(markers.versioned_layout(*screen,version=layout_version or markers.F3_LAYOUT))
         if actual!=expected:
@@ -407,13 +407,17 @@ def prepare_presentation(material, *, screen, dwell_seconds, root=None, layout_v
     _atomic_write_json(prepared/scene_classification.FILENAME,labels.data)
     doc['scene_classification']=dict(path=scene_classification.FILENAME,sha256=photo.digest(prepared/scene_classification.FILENAME),tag_scope='photograph')
     station_binding=material.data['presentation'].get('station_geometry')
-    if station_binding:
+    if station_binding and not ordinary:
         from . import station_geometry
         snapshot=station_geometry.load(station_binding['path'])
         if snapshot['sha256']!=station_binding['sha256']:raise ValueError('Stanowisko zmieniło się podczas przygotowania. Nie uruchomiono pokazu.')
         _atomic_write_json(prepared/'station_geometry.json',snapshot)
         doc['station_snapshot']=dict(path='station_geometry.json',sha256=photo.digest(prepared/'station_geometry.json'),
             profile_sha256=snapshot['sha256'],purpose='FORECAST_ONLY_NEVER_SUBSTITUTES_SAME_FRAME_CALIBRATION')
+    if ordinary:
+        doc['presentation_scope']='ORDINARY_DISPLAY_NOT_RESEARCH_QUALIFIED'
+        doc['station_observation']=dict(binding=deepcopy(station_binding),qualification='NOT_CLAIMED')
+        if skip_countdown:doc['countdown_seconds']=0
     # FINAL500 binds GT before any experimental exposure. Historical plans keep
     # their native explicit-reference path and are never rewritten.
     if study=='FINAL500':

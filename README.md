@@ -3,33 +3,51 @@
 Aplikacja Python/Tkinter do anotacji obrazów, przygotowywania datasetów, treningu modeli
 oraz analizy i importu raportów mobilnych ALPR.
 
-## Uruchomienie w Windows / VS Code
+## Instalacja Windows / NVIDIA (Desktop razem z Sortownią)
 
-Użyj Pythona 3.12 x64 z komponentem Tcl/Tk. Otwórz cały katalog projektu w VS Code.
-W terminalu, w katalogu zawierającym `main.py`:
+Użyj Pythona 3.12 x64 z Tcl/Tk oraz Git. Poniższe polecenia PowerShell tworzą
+dwa sąsiednie klony. Sortownia jest osobnym repozytorium i korzysta z interpretera
+Desktopu; jej kod nie jest pobierany ze starej instalacji. Wybierz pusty katalog
+`ALPR` w swoim katalogu użytkownika albo dostosuj `$AlprRoot`.
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
+git --version
+py -3.12 -c "import sys, struct, tkinter; print(sys.executable, sys.version, struct.calcsize('P')*8, tkinter.TkVersion)"
+$AlprRoot = Join-Path $env:USERPROFILE 'ALPR'
+New-Item -ItemType Directory -Force $AlprRoot | Out-Null
+Set-Location $AlprRoot
+git clone --config core.longpaths=true --branch main https://github.com/rszuderski/ALPR_Desktop.git start4
+git clone --config core.longpaths=true --branch main https://github.com/rszuderski/sortownia.git menadzer_obrazow
+Set-Location (Join-Path $AlprRoot 'start4')
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install pip==26.0.1
+.\.venv\Scripts\python.exe -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-W VS Code wybierz **Python: Select Interpreter** → `.venv\Scripts\python.exe`,
-a następnie otwórz nowy terminal. Po aktywacji środowiska uruchom:
-
-```powershell
-python main.py
-```
-
-Możesz również użyć F5 (konfiguracja jest dołączona) albo uruchomić interpreter bez aktywowania środowiska:
-
-```powershell
+.\.venv\Scripts\python.exe -m pip install -r ..\menadzer_obrazow\requirements.txt -c requirements-constraints.txt
+.\.venv\Scripts\python.exe -m pip check
+nvidia-smi
+.\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.version.cuda); assert torch.cuda.is_available(), 'CUDA niedostepna - nie rozpoczynaj treningu'; print(torch.cuda.get_device_name(0), torch.cuda.get_device_properties(0).total_memory/2**30, 'GiB VRAM'); x=torch.ones(8,device='cuda:0'); assert x.sum().item()==8; print('CUDA tensor OK')"
+.\.venv\Scripts\python.exe -c "import psutil, tkinter, ultralytics, albumentations; m=psutil.virtual_memory(); print('RAM GiB total/free:',m.total/2**30,m.available/2**30); print('Ultralytics',ultralytics.__version__,'Albumentations',albumentations.__version__,'Tk',tkinter.TkVersion)"
 .\.venv\Scripts\python.exe main.py
 ```
 
+Przerwij po nieudanym poleceniu; nie kontynuuj z niespełnionymi zależnościami.
+Nie potrzeba aktywacji venv ani zmiany globalnej ExecutionPolicy. W VS Code wybierz
+**Python: Select Interpreter** → `.venv\Scripts\python.exe`; można używać F5.
+
 Samo pobranie repozytorium nie instaluje bibliotek — instalacja z `requirements.txt` jest
 jednorazowym krokiem przygotowania środowiska. Bootstrap przy starcie wykrywa brakujące zależności.
-Zależności nie narzucają wersji CUDA z poprzedniego komputera; konfiguracja GPU jest opcjonalna.
+Zestaw Torch 2.5.1 / torchvision 0.20.1 / CUDA 12.1 odpowiada używanemu kodowi
+i [oficjalnym wheelom PyTorch](https://pytorch.org/get-started/previous-versions/#v251).
+Wymagany jest zgodny sterownik NVIDIA; do gotowych wheelów nie instaluj osobnego
+CUDA Toolkit. Requirements zachowują zainstalowany build `2.5.1+cu121`.
+Nie zastępuj nieudanej kontroli GPU cichym przejściem treningu na CPU.
+Ograniczenia wersji bibliotek służą kompatybilności, nie zamrożeniu aplikacji.
+
+Sprawdź otwarcie Z1–Z5 oraz **Narzędzia → Sortownia fotografii**. Przy pustej
+instalacji brak modeli i materiału jest prawidłowy. Repozytorium nie pobiera ich
+automatycznie do testu uruchomienia. Działanie na konkretnej RTX 4060 i trening
+wymagają osobnego sprawdzenia na tym komputerze.
 
 ## Dane i modele
 
@@ -38,19 +56,39 @@ modeli, zdjęć, datasetów, wyników, Workspace.
 Domyślny Workspace i ustawienia powstają w `%LOCALAPPDATA%\ALPR_Desktop`.
 Starsze ustawienia w `~/.auto_annotation_tool` nie są automatycznie przenoszone.
 
+Inny Workspace można wskazać przed uruchomieniem przez `ALPR_WORKSPACE_DIR`,
+a osobne ustawienia przez `ALPR_DATA_DIR`. Katalogi źródłowe i gotowe datasety
+wskazuje się w istniejących polach Z2/Z3/Z4; nie zakładaj litery SSD ani starej
+nazwy użytkownika. Nie kopiuj środowiska `.venv` i nie modyfikuj historycznych
+splitów/etykiet podczas instalacji. Manifesty Sortowni, indeksy wykluczeń,
+projekty oraz profile stanowiska pozostają prywatnymi danymi operatora.
+
+Nowe źródła Wasilewskiego i UC3M obsługuje istniejący import w Z2 oraz
+`scripts/import_external_annotations.py --help`. Wasilewski zawiera ramki,
+a nie referencyjne narożniki Pose; częściowy tekst UC3M MZ nie jest pełnym GT
+do CER. Przy gotowym podziale Z4 użyj istniejącego splitu z 0 syntetyków.
+
+## Aktualizacja obu klonów
+
+W każdym katalogu wykonaj `git status --short --branch`. Jeśli są lokalne zmiany
+lub inna gałąź niż `main`, zatrzymaj aktualizację i najpierw je rozlicz.
+Na czystej `main`: `git pull --ff-only`. Następnie ponów instalację wymagań
+Desktopu i Sortowni oraz `pip check` tym samym interpreterem venv. Nie używaj
+reset/clean/force. Aktualizacje aplikacji są zwykłymi commitami, bez specjalnych tagów.
+
 ## Opcjonalny eksport mobilny i testy
 
 Pakiety do konwersji modeli instaluje się osobno, gdy potrzebny jest eksport mobilny:
 
 ```powershell
-python -m pip install -r requirements-mobile-export.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-mobile-export.txt
 ```
 
 Zależności testowe:
 
 ```powershell
-python -m pip install -r requirements-dev.txt
-python -m pytest tests/test_mobile_mt_final_hardening.py tests/test_mobile_mt_blind_review.py tests/test_mobile_human_review.py tests/test_mobile_report_full_rows.py -q
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest tests/test_release_portability.py tests/test_external_annotations.py -q
 ```
 
 Testy związane z konwersją modeli mogą wymagać opcjonalnych pakietów eksportu.
@@ -72,9 +110,9 @@ zaakceptuj debugowanie USB i jednorazowo udziel odwoływalnej zgody
 dotykania telefonu; ręczne **Podgląd USB** pozostaje dostępne. Android Studio
 nie jest potrzebne do obsługi; potrzebne są Platform-Tools/ADB.
 
-Piktogram rozróżnia stan połączenia, gotowość stanowiska i poprawną klatkę
-bieżącej fotografii. Klatka wymaga potwierdzenia obu QR, SHA PNG/RGB oraz
-geometrii i tożsamości źródła.
+Piktogram rozróżnia dostępność telefonu, odpowiedź aplikacji, kamerę i poprawną
+klatkę bieżącej fotografii. Kontrole QR, SHA PNG/RGB i tożsamości źródła pozostają
+aktywne. Gotowość technicznego podglądu nie wymaga zatwierdzonej kalibracji.
 Projekt Sortowni korzysta ze swojego zweryfikowanego profilu stanowiska.
 
 Opcja TV **Synchronizuj start i zakończenie analizy na telefonie** jest zapamiętywana
@@ -97,8 +135,8 @@ Wyświetlarka ma jedno skalowalne okno: **Pokaz fotografii**, **Geometria** oraz
 i podgląd są współdzielone. Ekran TV jest przywracany według tożsamości profilu.
 Brak zapisanego TV lub niezgodność DPI nie powoduje wyboru monitora głównego.
 
-**Wykonaj pomiar geometrii** prowadzi krótką próbę techniczną natywnymi
-mechanizmami Androida i importuje jej archiwum. Program kwalifikuje klatki
+**Kalibruj automatycznie** używa istniejących markerów i konektora. Dostępny
+pozostaje pomiar z importem archiwum próby technicznej. Program kwalifikuje klatki
 automatycznie. Archiwum jest osobnym trybem przeglądania w szczegółach pomiaru;
 wybranie starej klatki nie zmienia bieżącego wyniku. **Zatwierdź kalibrację**
 zapisuje świadomą akceptację obrazu i wykonuje trzy kontrole. Nie oznacza
@@ -115,9 +153,8 @@ Opisują całą scenę. Weryfikator rozróżnia brak klasyfikacji od oceny bez c
 zachowuje wspólne grupy etykiet i właściwe mianowniki. Tryb uzupełniania samych
 cech zachowuje istniejące GT. Zamrożenie obejmuje populację, GT, etykiety i profil.
 Funkcje wymagające aktualnej Sortowni korzystają z jej osobnego repozytorium;
-ta publikacja obejmuje Desktop i Androida.
+instalacja obejmuje osobny klon Desktopu i Sortowni; nie aktualizuje Androida.
 
-Próba techniczna po poprawce kolejki Androida potwierdziła zapis obrazów bez
-strat, ale STOP nadal przerwał końcowe przetwarzanie jednej próby MT. Geometria
-nie dowodzi kompletności sesji. Eksperyment FINAL500 pozostaje zablokowany do
-osobnego odbioru zapisu. Publikacja nie zamraża ani nie zatwierdza danych operatora.
+Geometria nie dowodzi kompletności zapisu sesji. Stan gotowości eksperymentu
+wynika z jego rzeczywistych dowodów i osobnego odbioru. Publikacja kodu nie
+zatwierdza profilu, materiału ani gotowości FINAL500.

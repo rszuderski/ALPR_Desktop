@@ -7,6 +7,7 @@ Trener modeli YOLO Pose.
 import gc
 import csv
 import json
+import hashlib
 import math
 import os
 import re
@@ -674,6 +675,8 @@ class YOLOPoseTrainer:
         if close_mosaic is not None:
             train_args["close_mosaic"] = int(close_mosaic)
         requested = dict(getattr(run, "training_protocol_requested", None) or {})
+        if str(getattr(run,'training_target','')).lower() in ('char','character'):
+            train_args.update(fliplr=0.0,flipud=0.0)
         train_args["seed"] = int(requested.get("seed", 0))
         train_args["optimizer"] = str(requested.get("optimizer", "auto"))
         if bool(getattr(run, "strict_experiment", False)):
@@ -685,6 +688,14 @@ class YOLOPoseTrainer:
             if changed:
                 raise RuntimeError("Strict experiment parameter drift: " + str(changed))
             train_args.update({key:value for key,value in requested.items() if key in CONTROLLED_TRAIN_FIELDS})
+        if requested.get('online_augmentation'):
+            from .online_augmentation import ARG_FIELDS, validate_recipe
+            validate_recipe(requested, target=getattr(run, 'training_target', 'plate'))
+            train_args.update({key:requested[key] for key in ARG_FIELDS})
+            if not getattr(run, 'strict_experiment', False):
+                # Preserve the actual adaptive attempt; record its differences.
+                if mosaic is not None:train_args['mosaic'] = float(mosaic)
+                if close_mosaic is not None:train_args['close_mosaic'] = int(close_mosaic)
         return train_args
 
     def _capture_training_protocol(self, run, arguments, *, source):
@@ -696,10 +707,38 @@ class YOLOPoseTrainer:
             if key in arguments:
                 actual[key] = arguments.get(key)
         snapshot["actual"] = actual
+        previous = dict(getattr(run, 'training_protocol_snapshot', None) or {})
+        for key in ('memory_policy','ram_safe_applied','attempt_label'):
+            if key not in actual and key in previous.get('actual',{}):actual[key]=previous['actual'][key]
+        for key in ('augmentation_runtime', 'augmentation_events', 'resume_recipe', 'deviation_reason', 'resolved_arguments', 'resolved_arguments_full', 'trainer_arguments_full', 'execution_environment'):
+            if key in previous:snapshot[key] = previous[key]
+        if source=='model_train_arguments':snapshot['resolved_arguments']=dict(actual)
+        # Report the full persisted configuration, not just comparison fields.
+        full_key = 'resolved_arguments_full' if source == 'model_train_arguments' else 'trainer_arguments_full'
+        snapshot[full_key] = json.loads(json.dumps(arguments, ensure_ascii=False, default=str))
+        if source == 'ultralytics_pretrain_runtime':
+            import platform
+            torch = get_torch_module()
+            environment = dict(python=platform.python_version(), system=platform.platform(),
+                cpu=platform.processor(), torch=str(getattr(torch, '__version__', 'N/D')),
+                cuda=getattr(getattr(torch, 'version', None), 'cuda', None),
+                device=arguments.get('runtime_device'), ram=sample_system_memory())
+            if str(environment['device']).startswith('cuda') and torch is not None:
+                device = environment['device']
+                props = torch.cuda.get_device_properties(device)
+                environment['gpu'] = dict(name=props.name, vram_total_bytes=props.total_memory,
+                    vram_free_bytes=torch.cuda.mem_get_info(device)[0])
+            snapshot['execution_environment'] = environment
+        snapshot['online_augmentation'] = dict(requested.get('online_augmentation') or {})
+        if actual.get('ram_safe_applied'):
+            snapshot['deviation_reason'] = 'RAM-safe: ochrona pamięci zmniejszyła obciążenie; różnice względem receptury są zapisane jawnie.'
         self.history.update_run(run.id, training_protocol_snapshot=snapshot)
         run.training_protocol_snapshot = snapshot
         if strict and snapshot["differences"]:
             raise RuntimeError("Strict experiment runtime parameter drift: " + str(snapshot["differences"]))
+        if requested.get('mz_recipe')=='alpr.mz_safe.v1':
+            drift={key:value for key,value in snapshot['differences'].items() if key in ('fliplr','flipud','imgsz')}
+            if drift:raise RuntimeError('Rzeczywiste parametry MZ nie odpowiadają bezpiecznej recepturze: '+str(drift))
 
     def _reject_experiment_memory_fallback(self, run, reason):
         snapshot = dict(getattr(run, "training_protocol_snapshot", None) or {})
@@ -711,6 +750,9 @@ class YOLOPoseTrainer:
 
     @staticmethod
     def _apply_experiment_data_policy(run, runtime_trainer):
+        if (getattr(run, 'training_protocol_requested', None) or {}).get('online_augmentation'):
+            # Already passed explicitly to model.train/get_cfg ([] versus None).
+            return
         if not bool(getattr(run, "strict_experiment", False)):
             return
         requested = dict(getattr(run, "training_protocol_requested", None) or {})
@@ -731,6 +773,13 @@ class YOLOPoseTrainer:
 
         train_dir = run_dir / "train"
         try:
+            previous_report = run_dir / 'training_report.html'
+            if previous_report.is_file():
+                # Finalization/resume retains the previous report as evidence.
+                raw = previous_report.read_bytes()
+                prior = run_dir / ('training_report_' + hashlib.sha256(raw).hexdigest()[:16] + '.html')
+                if not prior.exists():
+                    prior.write_bytes(raw)
             plots_dir = TrainingReportGenerator.export_plots(train_dir, run_dir)
             refreshed_run = self.history.get_run(run.id) or run
             report_path = TrainingReportGenerator.generate_html(
@@ -898,6 +947,10 @@ class YOLOPoseTrainer:
             return
 
         if event_type == "progress":
+            observed = event.get('training_protocol_snapshot')
+            if isinstance(observed, dict) and self.current_run is not None:
+                # Worker owns the history file. Update only the UI's in-memory run.
+                self.current_run.training_protocol_snapshot = observed
             if self.on_progress:
                 try:
                     self.on_progress(
@@ -1322,7 +1375,7 @@ class YOLOPoseTrainer:
         if kwargs.pop("validate_custom_model", False):
             phase_started = time.perf_counter()
             report_preflight("Sprawdzam model startowy", 25.0, str(base_model))
-            ok, model_message, info = validate_model_file(Path(base_model))
+            ok, model_message, info = validate_model_file(Path(base_model),write_sidecar=False)
             if not ok:
                 raise ValueError(f"Model startowy: {model_message}")
             cfg = safe_load_yaml(Path(dataset_path) / "data.yaml")
@@ -1355,6 +1408,7 @@ class YOLOPoseTrainer:
                 return None
         run_metadata.update(strict_experiment=strict_experiment,
             experiment_id=str(kwargs.get("experiment_id") or ""), training_protocol_requested=requested_protocol)
+        run_metadata['training_budget']=dict(kwargs.get('training_budget') or {})
         for key in (
             "lineage_mode",
             "parent_run_id",
@@ -1384,6 +1438,26 @@ class YOLOPoseTrainer:
         if training_target:
             run_metadata["training_target"] = training_target
 
+        if not resume_from and training_target in ('plate','char','character'):
+            from .online_augmentation import resolve_new_protocol
+            requested_protocol = resolve_new_protocol(requested_protocol, target=training_target, strict=strict_experiment)
+            run_metadata['training_protocol_requested'] = requested_protocol
+
+        if training_target in ('char','character') and not resume_from:
+            if any(requested_protocol.get(k,0)!=0 for k in ('fliplr','flipud')):
+                raise ValueError('Nowe treningi MZ wymagają fliplr=0 i flipud=0.')
+            requested_protocol.update(fliplr=0.0,flipud=0.0,imgsz=int(img_size),mz_recipe='alpr.mz_safe.v1')
+            manifest_path=Path(dataset_path)/'metadata_manifest.json'
+            if manifest_path.is_file():
+                manifest=json.loads(manifest_path.read_text(encoding='utf-8-sig'))
+                sizes={int(p['model_input_size']) for item in manifest.get('items',[])
+                    if (p:=(item.get('provenance') or {}).get('image_preparation') or item.get('image_preparation') or {}).get('model_input_size')}
+                if sizes and sizes!={int(img_size)} and not kwargs.get('resolution_experiment'):
+                    raise ValueError('Rozdzielczość treningu nie odpowiada profilowi wycinków MZ: '+str(sorted(sizes))+'. Ustaw ją w PZ2.')
+                if kwargs.get('resolution_experiment'):
+                    requested_protocol['resolution_experiment']=str(kwargs['resolution_experiment'])
+            run_metadata['training_protocol_requested']=requested_protocol
+
         if resume_from:
             run_id = self._resolve_run_id_from_resume_checkpoint(resume_from)
             logger.info(f"Rozpoznany run do wznowienia z checkpointu: {run_id or '[BRAK]'} | checkpoint={resume_from}")
@@ -1391,6 +1465,14 @@ class YOLOPoseTrainer:
             if not self.current_run:
                 logger.error(f"Nie znaleziono runu: {run_id}")
                 return None
+            from .online_augmentation import inspect_resume_recipe
+            resume_recipe = inspect_resume_recipe(self.current_run, resume_from)
+            if resume_recipe.get('warning'):
+                logger.warning(resume_recipe['warning'])
+                if self.on_progress:self.on_progress(0., resume_recipe['warning'])
+            snap = dict(self.current_run.training_protocol_snapshot or {})
+            snap['resume_recipe'] = resume_recipe
+            self.current_run.training_protocol_snapshot = snap
             phase_started = time.perf_counter()
             report_preflight("Sprawdzam warunki wznowienia", 72.0, str(run_id or ""))
             require_resume_snapshot = bool(
@@ -1445,6 +1527,7 @@ class YOLOPoseTrainer:
                     dataset_path,
                     target=training_target,
                 )
+                run_metadata["training_dataset_snapshot"]['report_metadata'] = TrainingReportGenerator.capture_dataset_report_metadata(Path(dataset_path))
                 run_metadata["training_dataset_input_snapshot"] = dict(run_metadata["training_dataset_snapshot"])
                 finish_phase("dataset_snapshot", phase_started)
             except Exception as snapshot_error:
@@ -1519,7 +1602,7 @@ class YOLOPoseTrainer:
                 stdout=stdout_handle,
                 stderr=subprocess.STDOUT,
                 env=env,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except Exception as exc:
             self.is_training = False
@@ -1563,6 +1646,8 @@ class YOLOPoseTrainer:
             raise RuntimeError("Nie udało się potwierdzić plików przygotowanego datasetu.")
         stored = dict(run.training_dataset_snapshot or {})
         initial = dict(run.training_dataset_input_snapshot or stored)
+        if 'report_metadata' in initial:
+            prepared['report_metadata'] = initial['report_metadata']
         if is_resuming and stored:
             matches, reason = training_dataset_snapshots_match(stored, prepared)
             if not matches:
@@ -1598,6 +1683,10 @@ class YOLOPoseTrainer:
             # Z4FTGUI001-FIX02 trainer protocol
             requested_protocol = dict(getattr(run, "training_protocol_requested", None) or {})
             explicit_ft_protocol = bool(requested_protocol.get("ui_fine_tune_protocol"))
+            explicit_augmentation = bool(requested_protocol.get('online_augmentation'))
+            if not is_resuming and (getattr(run,'training_target','') in ('plate','char','character') or getattr(run,'strict_experiment',False)):
+                from .online_augmentation import validate_recipe
+                validate_recipe(requested_protocol,target=getattr(run,'training_target','') or 'char')
             ram_safe_enabled = bool(requested_protocol.get("ram_safe_enabled", True)) if explicit_ft_protocol else True
             allow_automatic_safety = (not explicit_ft_protocol) or ram_safe_enabled
             requested_amp = bool(requested_protocol.get("amp", True))
@@ -1660,7 +1749,7 @@ class YOLOPoseTrainer:
 
             if explicit_ft_protocol and not ram_safe_enabled and self._is_ram_pressure_high(ram_state, dataset_profile):
                 fixed_msg = (
-                    "Fine-tuning ma politykę `Stałe parametry`. Wykryto presję RAM, "
+                    "Trening ma politykę `Stałe parametry`. Wykryto presję RAM, "
                     "ale aplikacja nie zmieni batch/imgsz/LR ani opcji runtime. "
                     f"{self._format_ram_state(ram_state)}"
                 )
@@ -1688,15 +1777,20 @@ class YOLOPoseTrainer:
             dataset_verified = False
 
             def on_pretrain_routine_start(_trainer):
-                self._apply_experiment_data_policy(run, _trainer)
+                if not is_resuming:self._apply_experiment_data_policy(run, _trainer)
 
             def on_pretrain_routine_end(_trainer):
                 nonlocal dataset_verified
+                if explicit_augmentation or getattr(run,'training_protocol_requested',{}).get('mz_recipe')=='alpr.mz_safe.v1':
+                    from .experiment_protocol import install_training_budget
+                    install_training_budget(_trainer,run.training_budget,run.training_budget_snapshot,resume=is_resuming)
                 runtime_args = getattr(_trainer, "args", None)
                 runtime_args = runtime_args if isinstance(runtime_args, dict) else getattr(runtime_args, "__dict__", None)
                 if isinstance(runtime_args, dict):
                     actual = dict(runtime_args)
-                    if strict_experiment:
+                    if getattr(_trainer, 'device', None) is not None:
+                        actual['runtime_device'] = str(_trainer.device)
+                    if strict_experiment and requested_protocol.get('augmentation_policy')=='source_only':
                         if actual.get("augmentations") != []:
                             raise RuntimeError("Strict source_only policy was not applied before loader creation")
                     if hasattr(_trainer, "amp"):
@@ -1707,15 +1801,30 @@ class YOLOPoseTrainer:
                     self._capture_training_protocol(run, actual, source="ultralytics_pretrain_runtime")
                     if strict_experiment:
                         policy_snapshot = dict(run.training_protocol_snapshot)
-                        policy_snapshot["augmentation_policy"] = "source_only"
-                        policy_snapshot["albumentations_transforms"] = []
+                        policy_snapshot["augmentation_policy"] = requested_protocol.get('augmentation_policy')
+                        policy_snapshot["albumentations_transforms"] = actual.get('augmentations')
                         self.history.update_run(run.id, training_protocol_snapshot=policy_snapshot)
                         run.training_protocol_snapshot = policy_snapshot
+                if explicit_augmentation:
+                    capture_augmentation(_trainer, 'initialized')
                 if self.on_progress:
                     self.on_progress((completed_epoch / max(1, epochs)) * 100,
                                      "Potwierdzam dataset po przygotowaniu obrazów...")
                 self._capture_prepared_dataset_snapshot(run, dataset_path, is_resuming=is_resuming)
                 dataset_verified = True
+
+            def capture_augmentation(runtime, stage):
+                from .online_augmentation import capture_runtime
+                evidence = capture_runtime(run, runtime, stage=stage)
+                snap = dict(run.training_protocol_snapshot or {})
+                previous = snap.get('augmentation_runtime') or {}
+                if previous.get('pipelines') != evidence['pipelines'] or stage == 'initialized':
+                    events = list(snap.get('augmentation_events') or [])
+                    events.append(evidence)
+                    snap.update(augmentation_runtime=evidence, augmentation_events=events)
+                    run.training_protocol_snapshot = snap
+                    self.history.update_run(run.id, training_protocol_snapshot=snap)
+                    if self.on_progress:self.on_progress(0., 'Augmentacja potwierdzona: '+evidence['profile'])
 
             def on_train_epoch_start(trainer):
                 if self.should_stop:
@@ -1731,6 +1840,14 @@ class YOLOPoseTrainer:
                 batch_state["total_batches"] = total_batches
                 if self.on_batch_progress:
                     self.on_batch_progress(batch_state["epoch"] + 1, 0, total_batches, 0.0)
+
+            augmentation_epoch = [-1]
+            def on_train_batch_start(trainer):
+                # Ultralytics closes Mosaic after on_train_epoch_start, before
+                # the first batch. Observe the actual rebuilt transform graph.
+                if explicit_augmentation and augmentation_epoch[0] != int(trainer.epoch):
+                    capture_augmentation(trainer, 'first_batch')
+                    augmentation_epoch[0] = int(trainer.epoch)
 
             def on_train_batch_end(trainer):
                 current_epoch = int(getattr(trainer, "epoch", -1))
@@ -1884,8 +2001,8 @@ class YOLOPoseTrainer:
                         "img_size": int(img_size),
                         "lr0": float(lr0),
                         "amp": (requested_amp if explicit_ft_protocol else (False if start_with_safe_pose_profile else True)),
-                        "mosaic": (requested_mosaic if explicit_ft_protocol else (0.0 if (disable_mosaic_from_start or start_with_safe_pose_profile) else None)),
-                        "close_mosaic": (requested_close_mosaic if explicit_ft_protocol else (0 if (disable_mosaic_from_start or start_with_safe_pose_profile) else None)),
+                        "mosaic": (requested_mosaic if explicit_ft_protocol else (0.0 if (disable_mosaic_from_start or start_with_safe_pose_profile) else requested_mosaic if explicit_augmentation else None)),
+                        "close_mosaic": (requested_close_mosaic if explicit_ft_protocol or explicit_augmentation else (0 if (disable_mosaic_from_start or start_with_safe_pose_profile) else None)),
                         "plots": (requested_plots if explicit_ft_protocol else True),
                         "cache": (requested_cache if explicit_ft_protocol else False),
                         "workers": (requested_workers if explicit_ft_protocol else 0),
@@ -1932,6 +2049,7 @@ class YOLOPoseTrainer:
                 self.model.add_callback("on_pretrain_routine_start", on_pretrain_routine_start)
                 self.model.add_callback("on_pretrain_routine_end", on_pretrain_routine_end)
                 self.model.add_callback("on_train_epoch_start", on_train_epoch_start)
+                self.model.add_callback("on_train_batch_start", on_train_batch_start)
                 self.model.add_callback("on_train_batch_end", on_train_batch_end)
                 self.model.add_callback("on_fit_epoch_end", on_fit_epoch_end)
 
@@ -1999,7 +2117,7 @@ class YOLOPoseTrainer:
                         self._reject_experiment_memory_fallback(run, str(train_error))
                     if explicit_ft_protocol and not ram_safe_enabled and self._is_training_memory_error(train_error):
                         raise RuntimeError(
-                            "Fine-tuning z polityką `Stałe parametry` napotkał błąd pamięci. "
+                            "Trening z polityką `Stałe parametry` napotkał błąd pamięci. "
                             "Aplikacja nie zmieni automatycznie batch/imgsz/LR ani opcji runtime. "
                             "Zmień ustawienia jawnie w Z4/PZ2 i uruchom nowy run. "
                             f"Ustawienia: batch={int(attempt['batch_size'])}, "
@@ -2040,6 +2158,12 @@ class YOLOPoseTrainer:
 
             if last_training_error is not None:
                 raise last_training_error
+
+            if run.training_budget_snapshot:
+                from .experiment_protocol import finish_training_budget
+                if not self.should_stop and not self.should_pause:
+                    finish_training_budget(run.training_budget_snapshot)
+                self.history.update_run(run.id,training_budget_snapshot=run.training_budget_snapshot)
 
             runtime_epoch = self._resolve_runtime_epoch()
             if self.should_stop or self.should_pause:
@@ -2104,7 +2228,6 @@ class YOLOPoseTrainer:
                 self.history.update_run(run.id, output_checkpoint_snapshot=output_checkpoint_snapshot)
             except Exception as snapshot_err:
                 logger.warning(f"Trening ukończony, ale nie udało się zapisać metadanych checkpointu: {snapshot_err}")
-            self._export_training_report_artifacts(self.history.get_run(run.id) or run)
             # Błędy eksportu modelu nie powinny przerywać zakończonego treningu.
             try:
                 if best_weights.exists():
@@ -2319,6 +2442,8 @@ class YOLOPoseTrainer:
             self._clear_worker_control_flags()
             self._training_batch_state = None
             self._reset_runtime_state()
+            if not getattr(self, '_defer_report_finalization', False):
+                self._export_training_report_artifacts(self.history.get_run(run.id) or run)
 
     def _save_checkpoint(self, trainer):
         try:
@@ -2439,13 +2564,15 @@ class YOLOPoseTrainer:
                 fallback_last = Path(str(run.output_dir or "")) / "train" / "weights" / "last.pt"
                 if fallback_last.exists():
                     last_weights = str(fallback_last)
-                    self.history.update_run(run.id, last_weights=last_weights)
-                    run.last_weights = last_weights
             except Exception:
                 pass
         if not last_weights or not Path(last_weights).exists():
             logger.error("Brak checkpointu")
             return None
+
+        # Qualify before repairing any historical progress/path metadata.
+        from .online_augmentation import inspect_resume_recipe
+        inspect_resume_recipe(run, last_weights)
 
         checkpoint_completed_epoch = self._resolve_completed_epoch_from_checkpoint(last_weights)
         if checkpoint_completed_epoch is not None:

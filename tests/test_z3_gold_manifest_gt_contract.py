@@ -20,7 +20,7 @@ def test_gold_export_manifest_contains_az_reuse_summary():
     ).read_text(encoding="utf-8-sig")
 
     start = source.index("def run_yolo_gold_export(")
-    end = source.index("\ndef run_pz3_existing_dataset_split(", start)
+    end = source.index("\ndef normalize_classification_char_crop_bbox(", start)
     body = source[start:end]
 
     assert "summarize_dataset_az_reuse(" in body

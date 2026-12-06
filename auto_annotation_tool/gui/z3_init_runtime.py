@@ -80,23 +80,8 @@ def __init__(self, parent, app):
     # core state
     self.is_processing = False
 
-    # Invariant kontekstu Z3:
-    # aktywny projekt zawsze ma pierwszeństwo nad lokalnym/starym stanem
-    # trybu swobodnego. To chroni restore/restart przed przeciekiem (F)->(C).
-    try:
-        _active_campaign_project = bool(
-            str(CAMPAIGN.get_active_project_name() or "").strip()
-        )
-    except Exception:
-        _active_campaign_project = False
-
-    self._step3_linear_mode = bool(_active_campaign_project)
-
-    if _active_campaign_project:
-        try:
-            self.app.campaign_free_mode = False
-        except Exception:
-            pass
+    from ..workflow_context import in_campaign_context
+    self._step3_linear_mode = in_campaign_context(self)
 
     # preview/cache state
     self.preview_metadata = {}
@@ -429,9 +414,6 @@ def __init__(self, parent, app):
     if (self.xml_path_var.get() or "").strip() or (self.images_dir_var.get() or "").strip():
         self._schedule_source_binding_refresh(delay_ms=0)
 
-    if not CAMPAIGN.get_active_project_name():
-        self._clear_project_bound_session_values(clear_ui=True)
-        self.reset_subtab_flow()
 
     if self._detect_tab_built:
         self._update_yolo_visibility()

@@ -356,6 +356,13 @@ def classify_plate_dataset_provenance(
 
     return {
         "schema": PROVENANCE_SCHEMA,
+        'source_file_sha256': source_data.get('source_file_sha256'),
+        'material_origin': source_data.get('material_origin','unknown'),
+        'dataset_group': source_data.get('dataset_group'),
+        'session_group': source_data.get('session_group'),
+        'image_preparation': source_data.get('image_preparation'),
+        'source_plate_metrics': source_data.get('source_plate_metrics'),
+        'postprocessing_policy': raw.get('postprocessing_policy') if isinstance(raw,dict) else None,
         "category": category,
         "evidence": evidence,
         "raw_contract": (
@@ -416,41 +423,6 @@ def classify_plate_dataset_provenance(
     }
 
 
-def collect_dataset_revision_ids(items) -> dict[str, list[str]]:
-    """Aggregate GT/geometry revision provenance from exported samples."""
-    gt_ids: set[str] = set()
-    geometry_ids: set[str] = set()
-
-    for item in list(items or []):
-        if not isinstance(item, dict):
-            continue
-        provenance = (
-            item.get("provenance")
-            if isinstance(item.get("provenance"), dict)
-            else item
-        )
-        if not isinstance(provenance, dict):
-            continue
-
-        gt_ids.update(
-            revision_ids_from_data(
-                provenance,
-                "source_gt_revision_ids",
-                "source_gt_revision_id",
-            )
-        )
-        geometry_ids.update(
-            revision_ids_from_data(
-                provenance,
-                "source_geometry_revision_ids",
-                "source_geometry_revision_id",
-            )
-        )
-
-    return {
-        "gt_revision_ids": sorted(gt_ids),
-        "geometry_revision_ids": sorted(geometry_ids),
-    }
 
 
 def collect_dataset_revision_ids(items) -> dict[str, list[str]]:

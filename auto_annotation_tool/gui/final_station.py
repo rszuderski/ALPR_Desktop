@@ -59,12 +59,15 @@ class StationActions:
         self._releasing_station_preview=True
         def released():
             self._releasing_station_preview=False
-            if not self.closed:callback()
+            if not self.closed:self.window.after_idle(callback)
         panel.close(callback=released)
         return True
 
     def open_station(self,view='geometry'):
         if self.closed or self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION') or self._post_roll_hold:return
+        if not getattr(self,'calibration_active',False):
+            self._presentation_before_calibration=self._display_scene if getattr(self,'display_state','NONE')=='PHOTO_PREVIEW' else None
+            self.calibration_active=True
         tabs=getattr(self,'workspace_tabs',None)
         if tabs is not None:
             page=self.optics_page if view=='photo' else self.geometry_page
@@ -90,7 +93,8 @@ class StationActions:
         if not self.material_actions_available():return
         panel=getattr(self,'station_window',None)
         if panel is None or not panel.window.winfo_exists():
-            self.open_station();self.status.set('W panelu stanowiska wybierz „Otwórz Sortownię”. Projekt jest już wskazany.');return
+            try:return sorter_bridge.launch(getattr(self,'sorter_project_path',None) or sorter_bridge.latest_project(),(self._station_binding or {}).get('path'))
+            except (OSError,ValueError) as exc:self.status.set('Nie otwarto Sortowni. '+wording.problem(exc));return
         panel.launch_sorter()
 
     def station_display_observed(self,manifest,identity,monitor,window_geometry):
@@ -133,6 +137,7 @@ class StationWindow:
         if not self.embedded:self.window.title('Ustaw stanowisko — ALPR Desktop')
         # No transient/grab: Windows keeps native minimize, maximize and taskbar behavior.
         self.window._aat_skip_window_recovery=True
+        self._operation_controls={};self._operation_tab=None
         if not self.embedded:self.window.minsize(1000,680)
         if not self.embedded:self.window.protocol('WM_DELETE_WINDOW',self.close)
         styles(self.window)
@@ -143,10 +148,17 @@ class StationWindow:
         # itself never moves or changes parent when a page is selected.
         self.header=ttk.Frame(app.workspace_tabs if self.embedded else self.shell,style='PhotoShow.TFrame')
         self.header.grid(in_=app.geometry_page if self.embedded else self.shell,row=0,column=0,sticky='ew',pady=(0,8));self.header.columnconfigure(1,weight=1)
-        ttk.Label(self.header,text='Ustaw stanowisko',style='Station.Title.TLabel').grid(row=0,column=0,padx=(0,18))
+        ttk.Label(self.header,text='Kalibracja stanowiska',style='Station.Title.TLabel').grid(row=0,column=0,padx=(0,18))
         self.project_caption=tk.StringVar(value=Path(meta['project_path']).stem.replace('.sortownia',''))
         ellipsis_label(self.header,self.project_caption).grid(row=0,column=1,sticky='ew')
-        self.actions_button=ttk.Menubutton(self.header,text='Działania',style='PhotoShow.TMenubutton');self.actions_button.grid(row=0,column=2,padx=(8,0))
+        from .phone_connection import owner_for
+        phone=owner_for(self.window)
+        if self.path.exists():phone.station_binding=geometry.binding(self.path)
+        phone.station_serial=(self.doc.get('device_identity') or {}).get('adb_serial') or phone.station_serial
+        self.phone_button=phone.toolbar_icon(self.header);self.phone_button.grid(row=0,column=2,padx=(8,0))
+        self.actions_button=ttk.Menubutton(self.header,text='Działania',style='PhotoShow.TMenubutton');self.actions_button.grid(row=0,column=3,padx=(8,0))
+        if self.embedded:
+            ttk.Button(self.header,text='Wróć do fotografii',style='PhotoShow.TButton',command=app.leave_calibration).grid(row=0,column=4,padx=(8,0))
         menu=tk.Menu(self.actions_button,tearoff=False);self.actions_button.configure(menu=menu)
         for label,command in [('Inny projekt…',self.choose_project),('Otwórz Sortownię',self.launch_sorter),('Odbierz zapisany zbiór',self.receive_material),('Zmieniono położenie stanowiska',self.invalidate),('Otwórz katalog dowodów',self.open_evidence)]:menu.add_command(label=label,command=command)
         if self.embedded:
@@ -157,8 +169,8 @@ class StationWindow:
             self.notebook.add(self.geometry_view,text='Geometria');self.notebook.add(self.photo_view,text='Obraz i optyka')
         self.geometry_view.columnconfigure(0,weight=1);self.geometry_view.rowconfigure(2 if self.embedded else 1,weight=1)
         bar=ttk.Frame(self.geometry_view,padding=(6,5),style='PhotoShow.Content.TFrame');bar.grid(row=1 if self.embedded else 0,column=0,sticky='ew')
-        ttk.Checkbutton(bar,text='Auto',variable=self.preview_auto,command=self.geometry_auto_changed,style='PhotoShow.TCheckbutton').pack(side='left',padx=(0,8))
-        tool(bar,'↻',self.refresh_camera,'Odśwież pełną klatkę z kamery telefonu')
+        self.auto_button=ttk.Checkbutton(bar,text='Auto',variable=self.preview_auto,command=self.geometry_auto_changed,style='PhotoShow.TCheckbutton');self.auto_button.pack(side='left',padx=(0,8))
+        self.refresh_button=tool(bar,'↻',self.refresh_camera,'Odśwież pełną klatkę z kamery telefonu')
         tool(bar,'Dopasuj',lambda:self.geometry_canvas_view.fit(),'Dopasuj pełną zapisaną klatkę')
         tool(bar,'1:1',lambda:zoom(self.geometry_preview,value=1),'Jeden piksel obrazu na jeden piksel ekranu')
         tool(bar,'−',lambda:zoom(self.geometry_preview,factor=.8),'Pomniejsz');tool(bar,'+',lambda:zoom(self.geometry_preview,factor=1.25),'Powiększ')
@@ -177,15 +189,18 @@ class StationWindow:
         from .photo_presentation_layout import wrapping
         for row,var in enumerate((self.device_info,self.control_result,self.distance_note)):
             wrapping(ttk.Label(self.basic_panel,textvariable=var,width=1,style='PhotoShow.TLabel')).grid(row=row,column=0,sticky='ew',pady=(0,8))
-        self.final_distance=tk.StringVar(value='')
-        distance_row=ttk.Frame(self.basic_panel,style='PhotoShow.Content.TFrame');distance_row.grid(row=3,column=0,sticky='ew');distance_row.columnconfigure(1,weight=1)
-        ttk.Label(distance_row,text='Nowy pomiar [cm]',style='PhotoShow.TLabel').grid(row=0,column=0,sticky='w')
-        ttk.Entry(distance_row,textvariable=self.final_distance,width=8,style='PhotoShow.TEntry').grid(row=0,column=1,sticky='ew',padx=(8,0))
-        wrapping(ttk.Label(self.basic_panel,text='Wpisz tylko po zmierzeniu odległości. Puste pole nie oznacza nowego pomiaru.',width=1,style='PhotoShow.Muted.TLabel')).grid(row=4,column=0,sticky='ew',pady=6)
-        self.board_button=ttk.Button(self.basic_panel,text='Wykonaj pomiar geometrii',style='Primary.PhotoShow.TButton',command=self.measure_geometry);self.board_button.grid(row=5,column=0,sticky='ew',pady=(4,8))
-        self.live_button=ttk.Button(self.basic_panel,text='Bieżący podgląd kamery',style='PhotoShow.TButton',command=self.refresh_camera);self.live_button.grid(row=6,column=0,sticky='ew')
+        self._distance_initial_mm=self.saved_distance_mm()
+        self.final_distance=tk.StringVar(value='' if self._distance_initial_mm is None else f'{self._distance_initial_mm/10:g}')
+        dimensions=Fold(parent,'Ustawienia ręczne');settings=dimensions.body;settings.columnconfigure(1,weight=1)
+        distance_row=ttk.Frame(settings,style='PhotoShow.Content.TFrame');distance_row.grid(row=8,column=0,columnspan=2,sticky='ew');distance_row.columnconfigure(0,weight=1)
+        wrapping(ttk.Label(distance_row,text='Odległość obiektywu od ekranu TV',width=1,style='PhotoShow.TLabel')).grid(row=0,column=0,columnspan=2,sticky='ew')
+        ttk.Entry(distance_row,textvariable=self.final_distance,width=8,style='PhotoShow.TEntry').grid(row=1,column=0,sticky='ew',pady=5)
+        ttk.Label(distance_row,text='cm',style='PhotoShow.TLabel').grid(row=1,column=1,padx=(8,0))
+        from .station_window_layout import distance_diagram
+        self.distance_scheme=distance_diagram(settings);self.distance_scheme.grid(row=9,column=0,columnspan=2,sticky='ew')
+        self.board_button=ttk.Button(self.basic_panel,text='Wykonaj pomiar geometrii',style='Primary.PhotoShow.TButton',command=self.measure_geometry)
         menu.add_command(label='Pokaż samą planszę',command=self.show_board)
-        dimensions=Fold(parent,'Wymiary i obliczenia');settings=dimensions.body;settings.columnconfigure(1,weight=1)
+        menu.add_command(label='Wykonaj tylko próbę techniczną MT…',command=self.measure_geometry)
         self.width=tk.StringVar(value=str(doc['tv']['active_size_mm'][0]));self.height=tk.StringVar(value=str(doc['tv']['active_size_mm'][1]))
         self.margin=tk.StringVar(value=str(doc['optimization']['margin_fraction'][0]*100));self.distance=tk.StringVar(value='' if doc['reference_distance']['value_mm'] is None else str(doc['reference_distance']['value_mm']/10))
         for row,label,var in ((0,'Szerokość TV [mm]',self.width),(1,'Wysokość TV [mm]',self.height),(2,'Margines [%]',self.margin),(3,'Odniesienie [cm]',self.distance)):
@@ -195,31 +210,37 @@ class StationWindow:
         ttk.Checkbutton(settings,text='Zmierzono pole czynne TV',variable=self.measured_tv,style='PhotoShow.TCheckbutton').grid(row=5,column=0,columnspan=2,sticky='w',pady=6)
         ttk.Label(settings,text='Od matrycy TV do przedniej powierzchni obiektywu.',wraplength=290,style='PhotoShow.Muted.TLabel').grid(row=6,column=0,columnspan=2,sticky='w')
         ttk.Button(settings,text='Oblicz odległość',style='PhotoShow.TButton',command=self.calculate).grid(row=7,column=0,columnspan=2,sticky='ew',pady=(8,0))
+        ttk.Button(settings,text='Kalibracja aparatu z zapisanych klatek…',style='PhotoShow.TButton',command=self.calibrate_intrinsics).grid(row=10,column=0,columnspan=2,sticky='ew',pady=(8,0))
         detail=Fold(parent,'Szczegóły pomiaru i archiwum');self.measurement_details=detail
+        self.current_details=tk.StringVar()
+        wrapping(ttk.Label(detail.body,textvariable=self.current_details,width=1,style='PhotoShow.TLabel')).pack(fill='x',pady=(0,8))
         self.capture_choice=tk.StringVar();self.capture_combo=ttk.Combobox(detail.body,textvariable=self.capture_choice,state='readonly',width=1,style='PhotoShow.TCombobox')
         self.capture_combo.pack(fill='x');self.capture_combo.bind('<<ComboboxSelected>>',self.select_capture)
         self.archive_description=tk.StringVar()
         self.archive_label=wrapping(ttk.Label(detail.body,textvariable=self.archive_description,width=1,style='PhotoShow.TLabel'))
         self.archive_label.pack(fill='x',pady=8)
         self.import_button=ttk.Button(detail.body,text='Wczytaj archiwalną sesję…',style='PhotoShow.TButton',command=self.import_capture);self.import_button.pack(fill='x',pady=(0,8))
+        self.live_button=ttk.Button(detail.body,text='Wróć do bieżącego obrazu',style='PhotoShow.TButton',command=self.refresh_camera);self.live_button.pack(fill='x',pady=(0,8))
         self.details=tk.Text(detail.body,height=12,width=1,wrap='word',relief='flat',font=('Segoe UI',9),background='white',foreground='#182b25')
         self.details.pack(fill='both',expand=True)
         self.geometry_side.install()
         self.photo_view.columnconfigure(0,weight=1);self.photo_view.rowconfigure(1 if self.embedded else 0,weight=1)
         self.footer=ttk.Frame(self.shell,padding=(0,8,0,0),style='PhotoShow.TFrame');self.footer.grid(row=2,column=0,sticky='ew');self.footer.columnconfigure(0,weight=1)
-        self.message=tk.StringVar();self.warning=tk.StringVar()
+        self.message=wording.OperatorText();self.warning=wording.OperatorText()
         self.message_label=ttk.Label(self.footer,textvariable=self.message,style='Station.Status.TLabel',wraplength=1100);self.message_label.grid(row=0,column=0,columnspan=2,sticky='ew')
+        self.message.trace_add('write',lambda *_:self.message_label.grid() if self.message.get().strip() else self.message_label.grid_remove())
         self.warning_label=ttk.Label(self.footer,textvariable=self.warning,style='Station.Warning.TLabel',wraplength=1100);self.warning_label.grid(row=1,column=0,columnspan=2,sticky='ew',pady=(4,0))
         self.approval_row=ttk.Frame(self.footer,style='PhotoShow.TFrame');self.approval_row.grid(row=2,column=0,columnspan=2,sticky='ew',pady=(7,0));self.approval_row.columnconfigure(0,weight=1)
         self.operator_area=ttk.Frame(self.approval_row,style='PhotoShow.TFrame');self.operator_area.grid(row=0,column=0,sticky='ew')
-        self.geometry_hint=ttk.Label(self.operator_area,text='„Zatwierdź kalibrację” akceptuje bieżący obraz i uruchamia kontrole automatyczne.',style='Station.Status.TLabel');self.geometry_hint.pack(anchor='w')
-        self.accept_button=ttk.Button(self.approval_row,text='Zatwierdź kalibrację',style='Primary.PhotoShow.TButton',command=self.approve_current);self.accept_button.grid(row=0,column=1,padx=(12,0))
+        self.geometry_hint=ttk.Label(self.operator_area,text='Kliknięcie akceptuje widoczny obraz i uruchamia kontrole. Nie oznacza wykonania nowego pomiaru odległości.',style='Station.Status.TLabel')
+        self.geometry_auto_pending=False;self.auto_geometry_completed=False
+        self.accept_button=ttk.Button(self.approval_row,text='Kalibruj automatycznie',style='Primary.PhotoShow.TButton',command=self.primary_calibration);self.accept_button.grid(row=0,column=1,padx=(12,0))
         self._escape_binding=self.window.bind('<Escape>',lambda e:self.toggle_full_view() if self.full_view else None,add='+')
         self._configure_binding=self.window.bind('<Configure>',self._wrap_status,add='+');self._tab_binding=self.notebook.bind('<<NotebookTabChanged>>',self._view_changed,add='+')
         for variable in (self.width,self.height,self.margin,self.distance,self.measured_tv):variable.trace_add('write',self.changed)
         self.placement=app.workspace_placement if self.embedded else WindowPlacement(self.window)
         self.refresh_captures();self.loading=False;self.describe()
-        self.geometry_canvas_view.empty('Podgląd kamery telefonu.\n\nKliknij „Odśwież” lub „Wykonaj pomiar geometrii”.\nZapisane pomiary otworzysz w sekcji „Szczegóły pomiaru i archiwum”.')
+        self.geometry_canvas_view.empty('Podgląd kamery telefonu.\n\nKliknij „Kalibruj automatycznie”.\nUstawienia ręczne i zapisane pomiary pozostają dostępne poniżej.')
         from .photo_presentation_layout import local_control_surfaces
         local_control_surfaces(self.window)
         if self.embedded:self._view_changed()
@@ -249,6 +270,9 @@ class StationWindow:
 
     def _view_changed(self,_event=None):
         if self.loading or self._closing:return
+        if self.operation_in_progress():
+            if self._operation_tab and self.notebook.select()!=self._operation_tab:self.notebook.select(self._operation_tab)
+            return
         if self.embedded and not self.full_view:
             self.header.grid(in_=self.notebook.select(),row=0,column=0,sticky='ew',pady=(0,8))
         if self.embedded and self.notebook.select()==str(self.app.presentation_page):
@@ -260,6 +284,7 @@ class StationWindow:
         if getattr(self.app,'mode','IDLE') in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION'):
             self.message.set('Trwa pokaz lub analiza telefonu. Podgląd kalibracji jest wstrzymany do zakończenia.');return
         photo=self.notebook.select()==str(self.photo_view)
+        if self.embedded:self.project_caption.set(('Obraz i ostrość' if photo else 'Sprawdzenie ustawienia')+' · '+Path(self.meta['project_path']).stem.replace('.sortownia',''))
         panel=getattr(self,'photometry_panel',None)
         if photo:
             if panel is None:
@@ -268,8 +293,9 @@ class StationWindow:
             panel.frame.grid(row=1 if self.embedded else 0,column=0,sticky='nsew');self.geometry_hint.pack_forget()
             panel.enter()
         else:
-            if panel is None and self.preview_auto.get():panel=self.ensure_preview()
-            self.geometry_hint.pack(anchor='w');self.describe()
+            if panel is None and (self.preview_auto.get() or (self.doc.get('device_identity') or {}).get('adb_serial')):
+                panel=self.ensure_preview()
+            self.describe()
             if panel is not None and not panel.closed:
                 if self.geometry_live and panel.preview_received is not None and panel.preview.original_image is not None:self.show_camera_frame(panel.preview.original_image)
                 panel._schedule_preview()
@@ -316,8 +342,15 @@ class StationWindow:
         self.live_frame_metadata=deepcopy(panel.preview_metadata) if panel is not None else None
         self.live_frame_received=panel.preview_received if panel is not None else None
         self.control_summary();self.update_accept()
+        latest=getattr(panel,'last',None) or {}
+        if (self.embedded and getattr(self.app,'calibration_active',False) and self.doc.get('status')=='VERIFIED'
+                and self.notebook.select()==str(self.geometry_view) and latest.get('profile_geometry_verified') is True
+                and latest.get('chart_content',{}).get('status')=='PASS' and latest.get('qr',{}).get('pair_verified')):
+            panel.next_view='photo'  # Existing accepted geometry needs no new MT trial or second approval.
 
     def preview_idle(self):
+        if self.geometry_auto_pending:
+            self.window.after_idle(self.calibrate_automatically);return True
         panel=getattr(self,'photometry_panel',None)
         if self.geometry_pending and panel and panel.preview_ready and not self._closing:
             self.window.after_idle(self.measure_geometry);return True
@@ -325,13 +358,15 @@ class StationWindow:
 
     def measure_geometry(self):
         if self._closing or self.geometry_measuring or self.geometry_accepting:return
+        panel=getattr(self,'photometry_panel',None)
+        if panel and getattr(panel,'connection_problem',''):self.message.set(panel.connection_problem);return
         self.prepare_live_view()
         self.geometry_pending=True;panel=self.ensure_preview()
         if panel is None:self.geometry_pending=False;return
         if panel.busy or panel.owner.busy:return
         if not panel.active or not panel.preview_ready:panel.start();return
         self.geometry_pending=False;self.geometry_measuring=True;self.geometry_cancel.clear();self.geometry_live=True
-        self.board_button.configure(state='disabled');panel._cancel_preview()
+        panel._cancel_preview()
         self.control_summary()
         from ..ranking import station_usb,station_photometry as phot
         folder=self.path.parent/'geometry_usb';folder.mkdir(parents=True,exist_ok=True)
@@ -354,7 +389,7 @@ class StationWindow:
             panel.scene=value;panel.display_observed=observed;panel.tv_problem=''
             station_usb.write(pending,dict(directory=str(directory),start_sent=False,purpose='EXPLICIT_GEOMETRY_BUTTON'))
             return station_usb.run_trial(panel.owner.controller,value,ticket,directory,profile,progress=progress,cancel=self.geometry_cancel,
-                control_ready=lambda control:setattr(self,'geometry_control',control),meter_request=panel.meter_request,
+                control_ready=self._geometry_control_changed,meter_request=panel.meter_request,
                 on_start_intent=lambda:station_usb.write(pending,dict(directory=str(directory),start_sent=True,purpose='EXPLICIT_GEOMETRY_BUTTON')))
         def done(result):
             self.geometry_measuring=False;self.board_button.configure(state='normal')
@@ -369,9 +404,10 @@ class StationWindow:
             self.doc=save_context(self.path,geometry.seal(self.doc))
             station_usb.write(pending,dict(directory=str(directory),start_sent=False,imported=True,session_id=capture['session_id']))
             self.refresh_captures();self.update_accept()
-            detail=f"Kalibracja geometryczna: {capture['qualified_frames']}/{capture['examined_frames']} klatek spełnia kryteria ekranu i obszaru analizy. "
-            detail+=wording.capture_problems(capture) if capture['status']!='PASS' else 'Wynik zapisano do przeglądu i zatwierdzenia. '
-            detail+=wording.recording(dict(captures=[capture],selected_capture=capture['capture_id']))
+            detail='Pomiar zapisany. Sprawdź bieżący obraz i zatwierdź geometrię.'
+            if capture['status']!='PASS':
+                reason=next((f.get('reason') for f in capture.get('frames',[]) if f.get('reason')),None)
+                detail=wording.problem(reason) if reason else 'Nie zatwierdzono pomiaru. Otwórz „Szczegóły pomiaru i archiwum”, aby sprawdzić wynik kontroli.'
             if result.get('preview_resume_error'):panel.preview_ready=False;detail+=' Podgląd: '+wording.problem(result['preview_resume_error'])
             self.describe(detail)
         def failed(message):
@@ -379,33 +415,198 @@ class StationWindow:
             panel.preview_ready=False
         panel.run(work,done,on_error=failed)
 
+    def primary_calibration(self):
+        if self.notebook.select()==str(self.photo_view) or self.auto_geometry_completed:return self.approve_current()
+        return self.calibrate_automatically()
+
+    def calibrate_intrinsics(self):
+        if self.operation_in_progress():return
+        folder=filedialog.askdirectory(parent=self.window,title='Zapisane klatki techniczne z różnych położeń, przy stałej ostrości',mustexist=True)
+        if not folder:return
+        before=self.doc['sha256'];profile=self.inputs();panel=self.ensure_preview()
+        if panel is None:return
+        def work():
+            from PIL import Image
+            files=sorted(Path(folder).rglob('frame.json'))
+            if not 8<=len(files)<=24:raise ValueError('Folder musi zawierać 8–24 klatki techniczne z różnymi pochyleniami planszy, zapisane przez obecny podgląd.')
+            frames=[]
+            for path in files:
+                meta=json.loads(path.read_bytes());raw=path.with_name('camera.png').read_bytes()
+                if hashlib.sha256(raw).hexdigest()!=meta.get('png_sha256'):raise ValueError('Niezgodny SHA zapisanej klatki aparatu.')
+                with Image.open(path.with_name('camera.png')) as image:frames.append((meta,image.convert('RGB')))
+            model=geometry.calibrate_camera_intrinsics(frames,markers.layout_f3(1920,1080),profile['tv'])
+            target=self.path.parent/'camera_intrinsics'/('calibration_'+str(time.time_ns())+'.json');target.parent.mkdir(exist_ok=True)
+            _atomic_write_json(target,model);return model,target
+        def done(value):
+            if self.doc['sha256']!=before:raise ValueError('Profil zmienił się podczas obliczeń; wynik aparatu zachowano osobno.')
+            model,target=value;candidate=deepcopy(self.doc);candidate['camera_intrinsics']=model
+            candidate['camera_intrinsics_source']=dict(path=str(target),sha256=hashlib.sha256(target.read_bytes()).hexdigest())
+            candidate['status']='AWAITING_VERIFICATION';self.doc=save_context(self.path,geometry.seal(candidate));self.auto_geometry_completed=False
+            self.describe('Parametry aparatu sprawdzono na odłożonych klatkach. Wykonaj automatyczną kalibrację aktualnego stanowiska.')
+        panel.run(work,done,on_error=self.error,operation='intrinsic_calibration')
+
+    def calibrate_automatically(self):
+        if self._closing or self.geometry_measuring or self.geometry_accepting:return
+        self.geometry_auto_pending=True;self.prepare_live_view();panel=self.ensure_preview()
+        if panel is None:self.geometry_auto_pending=False;return
+        if getattr(panel,'connection_problem',''):
+            self.geometry_auto_pending=False;self.error(panel.connection_problem);return
+        if panel.busy or panel.owner.busy:
+            if panel.operation=='preview':panel._cancel_preview()
+            return
+        if not panel.active or not panel.preview_ready:panel.start();return
+        from ..ranking import station_usb,station_photometry as phot
+        root=self.path.parent/'geometry_usb';root.mkdir(parents=True,exist_ok=True);pending=root/'pending.json'
+        try:
+            old=json.loads(pending.read_bytes()) if pending.exists() else None
+            if old and old.get('start_sent'):
+                self.geometry_auto_pending=False;self.measure_geometry();return
+            self.doc=save_context(self.path,self.inputs());profile=deepcopy(self.doc)
+        except (OSError,ValueError) as exc:self.geometry_auto_pending=False;self.error(exc);return
+        self.geometry_auto_pending=False;self.geometry_measuring=True;self.geometry_cancel.clear();panel._cancel_preview();self.update_accept()
+        directory=self.path.parent/'automatic_geometry'/('measurement_'+str(time.time_ns()))
+        progress=lambda message:panel.owner.post(lambda:self.message.set(wording.operator_text(message)))
+        def work():
+            scene=phot.scene(geometry.binding(self.path))
+            observed=panel.owner.post(lambda:self.app.show_usb_preview(scene)).result(timeout=15)
+            monitor=panel.owner.post(lambda:self.app._select_monitor()).result(timeout=15)
+            ticket=geometry.technical_record(scene['manifest'],dict(technical_id=scene['run_id'],manifest_sha256=scene['manifest_sha'],token=scene['tokens']),monitor,observed)
+            panel.scene=scene;panel.display_observed=observed;panel.tv_problem=''
+            result=station_usb.automatic_geometry(panel.owner.controller,scene,profile,directory,progress=progress,cancel=self.geometry_cancel)
+            if result['requires_new_mt']:
+                progress('Nowe ustawienie zmienia geometrię lub wejście modelu. Potrzebna jest jedna krótka próba MT; wcześniejsza sesja pozostaje zachowana.')
+                trial=directory/'technical_mt'
+                station_usb.write(pending,dict(directory=str(trial),start_sent=False,purpose='AUTOMATIC_GEOMETRY_CHANGED_INPUT'))
+                result['technical_trial']=station_usb.run_trial(panel.owner.controller,scene,ticket,trial,profile,progress=progress,cancel=self.geometry_cancel,
+                    control_ready=self._geometry_control_changed,meter_request=panel.meter_request,
+                    on_start_intent=lambda:station_usb.write(pending,dict(directory=str(trial),start_sent=True,purpose='AUTOMATIC_GEOMETRY_CHANGED_INPUT')))
+                result['capture']=result['technical_trial']['capture'];result['ticket']=ticket
+            else:
+                capture=deepcopy(next(c for c in profile['captures'] if c['capture_id']==profile['selected_capture']))
+                source=directory/'camera_after.json'
+                capture['native_roi_revalidation']=dict(source_path=str(source),source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                    basis='AUTOMATIC_F3_UNCHANGED_RECORDED_MT_INPUT',original_session_id=capture['session_id'])
+                result['capture']=capture
+            station_usb.write(directory/'complete_result.json',result)
+            return result
+        def failed(message):
+            self.geometry_measuring=False;self.auto_geometry_completed=False;self.update_accept();self.error(message)
+        def done(result):
+            if self._closing:self.geometry_measuring=False;return
+            if self.doc['sha256']!=profile['sha256']:failed('Profil zmienił się podczas pomiaru. Zachowano wyniki i potwierdzenie telefonu; nie zatwierdzono kalibracji.');return
+            candidate=deepcopy(profile);capture=result['capture']
+            candidate['captures']=[capture if c['capture_id']==capture['capture_id'] else c for c in candidate['captures']]
+            if not any(c['capture_id']==capture['capture_id'] for c in candidate['captures']):candidate['captures'].append(capture)
+            candidate['selected_capture']=capture['capture_id'];candidate['status']='AWAITING_VERIFICATION'
+            if result.get('ticket'):
+                candidate['technical_display_path']=str(directory/'technical_mt/technical_display.json');candidate['technical_display_sha256']=result['ticket']['sha256']
+                candidate['recording_readiness']=deepcopy(capture['recording_readiness'])
+                station_usb.write(pending,dict(directory=str(directory/'technical_mt'),start_sent=False,imported=True,session_id=capture['session_id']))
+            elif candidate.get('actual_measurement'):
+                candidate['actual_measurement']['native_roi_sha256']=result['native_roi']['digest_sha256']
+            source=directory/'complete_result.json'
+            candidate['automatic_geometry']=dict(source_path=str(source),source_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                status='NATIVE_APPLIED_AWAITING_OPERATOR_IMAGE_ACCEPTANCE',distance=deepcopy(result['distance']),
+                native_roi_sha256=result['native_roi']['digest_sha256'],reused_mt_session_id=result.get('reused_mt_session_id'))
+            self.doc=save_context(self.path,geometry.seal(candidate));self.geometry_measuring=False;self.auto_geometry_completed=True
+            self.refresh_captures();panel.reference_changed();panel.pending_manual_frame=True;self.update_accept()
+            text='Telefon zapisał narożniki i obszar analizy. Sprawdź bieżący obraz i zatwierdź kalibrację.'
+            if result.get('reused_mt_session_id'):text+=' Wykorzystano wcześniejszą poprawną próbę MT.'
+            self.describe(text)
+        if not panel.run(work,done,on_error=failed,operation='automatic_geometry'):failed('Trwa inna operacja telefonu. Poczekaj na jej zakończenie.')
+
+    def _geometry_control_changed(self,control):
+        self.geometry_control=control
+        if control is not None and self._closing:self._closing_geometry_control=control
+
     def update_accept(self):
         if not self.window.winfo_exists():return
+        self.sync_operation_controls()
         panel=getattr(self,'photometry_panel',None)
         photo=self.notebook.select()==str(self.photo_view)
         enabled=not self._closing
         if photo:
+            from ..ranking.station_photometry import frame_camera_issues
             latest=(panel.last or {}) if panel else {}
-            enabled=bool(panel and panel.active and panel.preview_ready and not panel.busy and panel.preview_received is not None
+            enabled=bool(panel and panel.active and panel.preview_ready and (not panel.busy or getattr(panel,'operation',None)=='preview') and panel.preview_received is not None
                 and not panel.tv_problem and self.doc.get('status')=='VERIFIED' and latest.get('profile_geometry_verified') is True
-                and latest.get('chart_content',{}).get('status')=='PASS')
+                and latest.get('chart_content',{}).get('status')=='PASS'
+                and not frame_camera_issues(latest.get('photometry') or {},latest.get('source_timestamp_nanos')))
         else:enabled=bool(enabled and self.can_accept_geometry())
-        self.accept_button.configure(state='normal' if enabled else 'disabled')
+        self.accept_button.configure(text='Zatwierdź kalibrację' if self.embedded else 'Zatwierdź obraz' if photo else 'Zatwierdź geometrię',state='normal' if enabled and not self.operation_in_progress() else 'disabled')
+        if not photo and not self.auto_geometry_completed:
+            from .phone_connection import owner_for
+            ready=owner_for(self.window).controller.snapshot()['connected']
+            self.accept_button.configure(text='Kalibruj automatycznie',state='normal' if ready and not self.operation_in_progress() and not self._closing else 'disabled')
+        if panel and getattr(panel,'connection_problem',''):
+            self.accept_button.configure(state='disabled');self.board_button.configure(state='disabled')
+        elif not self.operation_in_progress():self.board_button.configure(state='normal')
+
+    def operation_in_progress(self):
+        panel=getattr(self,'photometry_panel',None)
+        return bool(self.geometry_measuring or self.geometry_accepting or (panel and (getattr(panel,'pending_acceptance',None) or panel.busy and getattr(panel,'operation',None)!='preview')))
+
+    def sync_operation_controls(self):
+        """Disable only conflicting local controls; never grab/focus a window."""
+        locked=self.operation_in_progress();panel=getattr(self,'photometry_panel',None)
+        if locked and self._operation_tab is None:self._operation_tab=self.notebook.select()
+        if locked:
+            widgets=[self.actions_button,self.import_button,self.capture_combo,self.board_button,self.live_button,self.auto_button,self.refresh_button]
+            def walk(parent):
+                for child in parent.winfo_children():
+                    if child.winfo_class() in ('TEntry','TCombobox','TSpinbox','TCheckbutton','TButton','TMenubutton'):widgets.append(child)
+                    walk(child)
+            walk(self.geometry_side.content)
+            if panel:
+                walk(panel.sidebar.content);widgets.extend([panel.refresh_button,panel.auto_button])
+            widgets.extend(getattr(self.app,name,None) for name in ('monitor_combo','dwell_entry','sync_phone_btn','recursive_checkbox','choose_set_btn','choose_material_btn','start_btn'))
+            for widget in widgets:
+                if widget is None or not widget.winfo_exists():continue
+                if widget not in self._operation_controls:self._operation_controls[widget]=str(widget.cget('state'))
+                widget.configure(state='disabled')
+            for page in self.notebook.tabs():
+                if page!=self._operation_tab:self.notebook.tab(page,state='disabled')
+        elif self._operation_tab is not None:
+            for widget,state in self._operation_controls.items():
+                if widget.winfo_exists() and str(widget.cget('state'))=='disabled':widget.configure(state=state)
+            self._operation_controls.clear();self._operation_tab=None
+            for page in self.notebook.tabs():self.notebook.tab(page,state='normal')
+            self.app.refresh_plan()
 
     def can_accept_geometry(self):
         panel=getattr(self,'photometry_panel',None);frame=self.live_frame_metadata or {}
         latest=(panel.last or {}) if panel is not None else {}
         return bool(self.geometry_live and not self.geometry_measuring and not self.geometry_accepting
             and (self.capture() or {}).get('status')=='PASS' and panel and panel.active and panel.preview_ready
-            and not panel.busy and not panel.owner.busy and not panel.tv_problem and panel.preview_received is not None
+            and (not panel.busy and not panel.owner.busy or panel.busy and getattr(panel,'operation',None)=='preview') and not panel.tv_problem and panel.preview_received is not None
             and self.geometry_preview.original_image is not None and frame==panel.preview_metadata
             and latest.get('status')=='MEASURED' and latest.get('qr',{}).get('pair_verified') is True
+            and latest.get('profile_geometry_verified') is True
             and latest.get('chart_content',{}).get('status')=='PASS'
             and all(frame.get(k) for k in ('frame_id','png_sha256','rgb_sha256','source_timestamp_nanos')))
 
     def approve_current(self):
-        if self.notebook.select()==str(self.photo_view):self.photometry_panel.accept_calibration()
+        panel=getattr(self,'photometry_panel',None)
+        if panel is None or getattr(panel,'pending_acceptance',None):return
+        if getattr(panel,'connection_problem',''):self.message.set(panel.connection_problem);return
+        photo=self.notebook.select()==str(self.photo_view)
+        if panel.busy and getattr(panel,'operation',None)=='preview':
+            frame=panel.preview_metadata if photo else self.live_frame_metadata
+            panel.pending_acceptance=dict(view=self.notebook.select(),epoch=panel.menu_epoch,station_sha256=self.doc['sha256'],
+                action_id=uuid.uuid4().hex,clicked_at=geometry.utc(),displayed_frame=deepcopy(frame))
+            panel._cancel_preview();self.update_accept()
+            self.message.set('Kończę pobieranie klatki. Następnie wykonam trzy kontrole zatwierdzenia…');return
+        if photo:panel.accept_calibration()
         else:self.confirm()
+
+    def approve_pending(self):
+        panel=self.photometry_panel;context=panel.pending_acceptance;panel.pending_acceptance=None
+        if (self._closing or context['view']!=self.notebook.select() or context['epoch']!=panel.menu_epoch
+                or context['station_sha256']!=self.doc['sha256']):
+            self.update_accept();self.error('Widok lub ustawienia zmieniły się po kliknięciu. Sprawdź bieżący obraz i ponów zatwierdzenie.');return
+        self.update_accept()
+        if self.notebook.select()==str(self.photo_view):panel.accept_calibration(acceptance_context=context)
+        else:self.confirm(acceptance_context=context)
 
     def photometry_closed(self):
         if self._closing:return
@@ -424,7 +625,7 @@ class StationWindow:
         else:
             self.window.attributes('-fullscreen',False)
             if self._view_state_before_full=='zoomed':self.window.state('zoomed')
-            self.header.grid();self.approval_row.grid();self.notebook.configure(style='Station.TNotebook')
+            self.header.grid();self.approval_row.grid();self.notebook.configure(style='Focus.Station.TNotebook' if self.embedded else 'Station.TNotebook')
             panel=getattr(self,'photometry_panel',None)
             if self._sides_before_full[0] and not self.geometry_settings_open:self.toggle_geometry_settings()
             if panel and self._sides_before_full[1] and not panel.sidebar_open:panel.toggle_settings()
@@ -508,22 +709,38 @@ class StationWindow:
             f"Kwalifikacja automatyczna: {c.get('qualified_frames','brak danych')}/{c.get('examined_frames','brak danych')} klatek; {wording.capture_label(c['status'])}.\n"
             f"Sesja: {c.get('session_id','nie zapisano')}\nPomiar: {c['capture_id']}")
 
+    def saved_distance_mm(self):
+        saved=(self.doc.get('actual_measurement') or {}).get('measured_distance_mm')
+        return self.doc.get('reference_distance',{}).get('value_mm') if saved is None else saved
+
+    def entered_distance_mm(self):
+        raw=self.final_distance.get().strip()
+        value=geometry.positive(raw.replace(',','.'),'odległość obiektywu od ekranu [cm]')*10 if raw else None
+        return value if value!=self._distance_initial_mm else None
+
     def control_summary(self):
         c=self.capture();device=(c or {}).get('device') or self.doc.get('device_identity') or {}
         self.device_info.set(f"TV: {self.doc['tv'].get('name','nie zapisano')}\nTelefon z profilu: {device.get('model') or device.get('device_model') or 'model nie zapisany'}")
-        saved=(self.doc.get('actual_measurement') or {}).get('measured_distance_mm')
-        if saved is None:saved=self.doc.get('reference_distance',{}).get('value_mm')
-        self.distance_note.set('Odległość: nie podano.' if saved is None else f'Zapisana odległość: {saved/10:g} cm. To wcześniejsza wartość, nie nowy pomiar.')
-        prefix='Archiwum — zatwierdzanie wyłączone.\n' if not self.geometry_live else 'Ostatni pomiar stanowiska\n'
+        saved=self.saved_distance_mm()
+        self.distance_note.set('Brak zapisanej odległości.' if saved is None else 'Wartość z zapisu. Zmień tylko, jeśli odległość się zmieniła.')
+        automatic=(self.doc.get('automatic_geometry') or {}).get('distance') or {}
+        if automatic:
+            self.distance_note.set(f"Obliczona odległość od płaszczyzny TV: około {automatic['distance_mm']/10:.1f} cm. Pomiar ręczny pozostaje osobno."
+                if automatic.get('status')=='ESTIMATED' else 'Odległość automatyczna niedostępna. '+automatic.get('reason','Brak parametrów kamery.'))
+        panel=getattr(self,'photometry_panel',None);latest=getattr(panel,'last',None)
         if self.geometry_accepting:result='Trwa automatyczna kontrola nowych klatek.'
         elif self.geometry_measuring:result='Trwa pomiar geometrii. Poczekaj na zapis sesji i wynik kontroli.'
-        elif not c:result='Brak aktualnego pomiaru. Wykonaj pomiar geometrii.'
-        else:
-            result=f"Automatycznie zakwalifikowano {c.get('qualified_frames','brak danych')}/{c.get('examined_frames','brak danych')} klatek. "
-            result+=('Pomiar spełnia kryteria.' if c['status']=='PASS' else 'Pomiar nie spełnia kryteriów. '+wording.capture_problems(c))
-        self.control_result.set(prefix+result)
+        elif not self.geometry_live:result='Przeglądasz archiwum. Odśwież obraz, aby sprawdzić bieżące ustawienie.'
+        elif getattr(panel,'frame_stale',False):result='Kontrola kalibracji czeka na świeży obraz telefonu.'
+        else:result=wording.calibration_summary(self.doc,latest)
+        self.control_result.set(result)
+        if self.embedded:
+            measured=bool(latest and latest.get('status')=='MEASURED' and latest.get('qr',{}).get('pair_verified'))
+            needed=measured and (not c or c.get('status')!='PASS' or latest.get('profile_geometry_verified') is not True)
+            self.board_button.grid_remove()
 
     def select_capture(self,_event=None):
+        if self.operation_in_progress():return
         capture=self.archive_capture()
         if capture:
             self.geometry_live=False;self.live_frame_metadata=None;self.live_frame_received=None;self.archive_capture_id=capture['capture_id'];self.preview_auto.set(False)
@@ -542,6 +759,7 @@ class StationWindow:
         self.archive_label.event_generate('<FocusIn>')
 
     def describe(self,message=''):
+        if not message and self.operation_in_progress():message=self.message.get()
         lines=[message or 'Ustawienia zapisują się automatycznie. Badanie nie jest uruchomione.',
             wording.calibration(self.doc),
             'TV: pole czynne '+('zmierzone przez operatora' if self.measured_tv.get() else 'nominalne — nie jest pomiarem obudowy'),
@@ -568,28 +786,37 @@ class StationWindow:
         if best:lines.append('Największe pole wśród zarejestrowanych konfiguracji: '+str(best['frame_size'])+' · obrót ekranu '+str(best['camera'].get('display_rotation_degrees'))+'°.')
         lines += ['Prognoza nie zastępuje kalibracji konkretnej klatki w ocenie Z4.',str(self.path)]
         self.details.configure(state='normal');self.details.delete('1.0','end');self.details.insert('1.0','\n\n'.join(lines));self.details.configure(state='disabled')
-        self.message.set(message or '„Wykonaj pomiar geometrii” pokaże planszę, uruchomi krótką próbę wykrywania tablic i pobierze wynik.')
+        self.message.set(message)
         self.update_warnings()
         self.control_summary()
         self.update_accept()
 
     def update_warnings(self,measurement=None):
+        panel=getattr(self,'photometry_panel',None)
+        if measurement is None and panel is not None:measurement=panel.last
         calibration=wording.calibration(self.doc,measurement);current=self.capture() or {};old=self.doc.get('actual_measurement') or {}
         if (self.doc.get('status')=='AWAITING_VERIFICATION' and current.get('status')=='PASS'
                 and current.get('archive_sha256')!=old.get('archive_sha256') and measurement
                 and measurement.get('status')=='MEASURED' and measurement.get('qr',{}).get('pair_verified')
+                and measurement.get('profile_geometry_verified') is True
                 and measurement.get('chart_content',{}).get('status')=='PASS'):
             calibration='Kalibracja: nowy pomiar oczekuje zatwierdzenia. W widoku „Geometria” zaakceptuj bieżący obraz; program porówna z nowym pomiarem trzy kolejne klatki.'
-        self.warning.set(calibration+'\n'+wording.recording(self.doc))
+        self.current_details.set('Bieżąca kontrola\n'+calibration+'\n'+wording.recording(self.doc,details=True))
+        basic=wording.calibration_summary(self.doc,measurement)
+        photo=self.notebook.select()==str(self.photo_view)
+        self.warning.set('\n'.join(v for v in (basic if photo or not self.geometry_settings_open else '',wording.recording_summary(self.doc)) if v))
+        self.control_summary()
         if self.warning.get():self.warning_label.grid()
         else:self.warning_label.grid_remove()
 
     def show_board(self):
+        if self.operation_in_progress():return
         try:
             self.autosave();self.app.close_calibration();self.app.show_calibration(station=True)
         except (OSError,ValueError,TypeError) as exc:self.error(exc)
 
     def import_capture(self):
+        if self.operation_in_progress():return
         path=filedialog.askopenfilename(parent=self.window,title='Nowa techniczna sesja A12',filetypes=[('Sesja ALPR','*.alprsession *.zip')])
         if not path:return
         try:
@@ -619,22 +846,23 @@ class StationWindow:
             self.doc=save_context(self.path,geometry.seal(self.doc));self.describe()
         except (OSError,ValueError,TypeError) as exc:self.error(exc)
 
-    def confirm(self):
+    def confirm(self,*,acceptance_context=None):
         if not self.can_accept_geometry():
             self.describe('Zatwierdzenie wymaga poprawnego bieżącego pomiaru i obrazu kamery. Wróć do bieżącego podglądu, odśwież klatkę i sprawdź wynik kontroli.');return
         try:
             from ..ranking import station_photometry as phot
             profile=self.inputs();capture=deepcopy(self.capture());panel=self.photometry_panel
             monitor=self.app._select_monitor()
-            final_distance=geometry.positive(self.final_distance.get().replace(',','.'),'odległość końcowa [cm]')*10 if self.final_distance.get().strip() else None
+            final_distance=self.entered_distance_mm()
         except (OSError,ValueError,TypeError) as exc:self.error(exc)
         else:
-            before_sha=self.doc['sha256'];epoch=panel.menu_epoch;note=panel.tv.get().strip();preview_scene=dict(panel.scene)
-            acceptance=dict(action='ACCEPT_DISPLAYED_IMAGE',source='CALIBRATION_ACCEPT_BUTTON',action_id=uuid.uuid4().hex,
-                clicked_at=geometry.utc(),station_sha256=profile['sha256'],capture_id=capture['capture_id'],
-                displayed_frame={k:self.live_frame_metadata[k] for k in ('frame_id','png_sha256','rgb_sha256','source_timestamp_nanos')},
+            before_sha=self.doc['sha256'];epoch=panel.menu_epoch;note=panel.tv_note();preview_scene=dict(panel.scene)
+            context=acceptance_context or {};frame=context.get('displayed_frame',self.live_frame_metadata)
+            acceptance=dict(action='ACCEPT_DISPLAYED_IMAGE',source='CALIBRATION_ACCEPT_BUTTON',action_id=context.get('action_id') or uuid.uuid4().hex,
+                clicked_at=context.get('clicked_at') or geometry.utc(),station_sha256=profile['sha256'],capture_id=capture['capture_id'],
+                displayed_frame={k:frame[k] for k in ('frame_id','png_sha256','rgb_sha256','source_timestamp_nanos')},
                 scope='VISUAL_ACCEPTANCE_ONLY_NO_NEW_PHYSICAL_MEASUREMENTS')
-            self.geometry_accepting=True;panel._cancel_preview();self.board_button.configure(state='disabled');self.update_accept();self.control_summary()
+            self.geometry_accepting=True;panel._cancel_preview();self.update_accept();self.control_summary()
             self.describe('Sprawdzam zapis pomiaru oraz trzy nowe klatki kamery. Akceptacja obrazu nie oznacza wykonania nowego pomiaru odległości.')
             def work():
                 # Reuse the native archive qualifier and its representative;
@@ -642,7 +870,8 @@ class StationWindow:
                 verified=geometry.read_android_capture(Path(capture['archive_path']),capture['technical_display'])
                 if verified['archive_sha256']!=capture['archive_sha256']:raise ValueError('Zmieniono źródłową sesję pomiaru. Nie zatwierdzono kalibracji.')
                 verified['capture_id']=capture['capture_id']
-                if capture.get('native_roi_configuration'):verified['native_roi_configuration']=deepcopy(capture['native_roi_configuration'])
+                for key in ('native_roi_configuration','native_roi_revalidation'):
+                    if capture.get(key):verified[key]=deepcopy(capture[key])
                 # Build a spatial reference with the existing constructor, then
                 # explicitly keep it unapproved while current pixels are tested.
                 reference=geometry.confirm_measurement(profile,verified,monitor,overscan_checked=True,focus_checked=True,position_unchanged=True)
@@ -673,6 +902,9 @@ class StationWindow:
                         technical_target_sharp='DISPLAYED_IMAGE_ACCEPTANCE',position_unchanged='AUTOMATIC_CURRENT_GEOMETRY_REVALIDATION'),
                     distance_source='EXPLICIT_OPERATOR_ENTRY' if final_distance is not None else 'NO_NEW_DISTANCE_REPORTED',
                     physical_measurements_performed_by_program=False)
+                if final_distance is None:
+                    candidate['operator_checks']['preserved_distance']=dict(value_mm=self._distance_initial_mm,
+                        source_profile_sha256=before_sha,measured_now=False)
                 pins=[dict(path=str(p/'measurement.json'),sha256=hashlib.sha256((p/'measurement.json').read_bytes()).hexdigest()) for p,_ in rows]
                 candidate['geometry_current_view_verification']=dict(operator_acceptance=acceptance,spatial_revalidation=recheck,
                     reference_path=str(reference_path),reference_sha256=hashlib.sha256(reference_path.read_bytes()).hexdigest(),measurements=pins)
@@ -681,24 +913,32 @@ class StationWindow:
                 self.geometry_accepting=False;self.board_button.configure(state='normal');self.error(exc)
             def done(candidate):
                 try:
+                    if getattr(panel,'connection_problem',''):raise ValueError(panel.connection_problem)
                     if self._closing or not self.geometry_live or panel.menu_epoch!=epoch or self.doc['sha256']!=before_sha:
                         raise ValueError('Widok lub profil zmienił się podczas kontroli. Nie zapisano zatwierdzenia.')
-                    self.doc=save_context(self.path,candidate);self.final_distance.set('')
+                    self.doc=save_context(self.path,candidate)
+                    self._distance_initial_mm=self.saved_distance_mm()
+                    self.final_distance.set('' if self._distance_initial_mm is None else f'{self._distance_initial_mm/10:g}')
                     self.geometry_accepting=False;self.board_button.configure(state='normal')
+                    panel.reference_changed();panel.next_view='photo'
                     self.describe('Kalibracja geometryczna zatwierdzona na podstawie bieżącego obrazu i kontroli automatycznych. Gotowość zapisu eksperymentu pozostaje oceniana osobno.')
                 except (OSError,ValueError,TypeError) as exc:failed(exc)
             if not panel.run(work,done,on_error=failed):failed('Trwa inna operacja. Poczekaj na jej zakończenie i ponów zatwierdzenie.')
 
     def invalidate(self):
+        if self.operation_in_progress():return
         self.doc['status']='STALE';self.doc=save_context(self.path,geometry.seal(self.doc));self.describe('Zachowano poprzedni pomiar. Przed pokazem wykonaj nową próbę stanowiska.')
 
     def choose_project(self):
+        if self.operation_in_progress():return
         path=filedialog.askopenfilename(parent=self.window,title='Projekt Sortowni',filetypes=[('Projekt Sortowni','*.sortownia.json')])
         if path:
             def reopen():self.app.sorter_project_path=path;self.app.open_station()
             self.close(callback=reopen)
 
     def launch_sorter(self):
+        if self.operation_in_progress():return
+        if self.app.release_station_preview(self.launch_sorter):return
         try:
             self.doc=save_context(self.path,self.inputs())
             if self.app.source_material is not None:
@@ -707,8 +947,10 @@ class StationWindow:
             from .phone_connection import owner_for
             sorter_bridge.set_preview_owner(owner_for(self.window).bridge.environment)
             self.process=sorter_bridge.launch(self.meta['project_path'],self.path)
+            if self.embedded:self.notebook.select(self.app.presentation_page)
             self.describe('Otwieram istniejący projekt Sortowni. Przycisk „Kontynuuj wybór” nie skanuje kandydatów ponownie.')
             self.window.after(1000,self.check_process)
+            return self.process
         except (OSError,ValueError,TypeError) as exc:self.error(exc)
 
     def check_process(self):
@@ -725,13 +967,34 @@ class StationWindow:
         if not self.window.winfo_exists():return
         self._closing=True
         self.geometry_pending=False;self.geometry_cancel.set()
-        if self.geometry_control is not None:self.geometry_control.request_stop(failure=True)
+        if self.geometry_control is not None:
+            self._closing_geometry_control=self.geometry_control
+            self.geometry_control.request_stop(failure=True)
         panel=getattr(self,'photometry_panel',None)
+        if panel is not None:
+            panel.auto_refresh.set(False);panel._cancel_preview();panel.invalidate_confirmation()
+        if panel is not None and (panel.busy or panel.owner.busy):
+            self.message.set('Kończę bieżący pomiar i zapis telefonu przed zamknięciem…')
+            self.window.after(100,lambda:self.close(callback=callback));return False
+        control=getattr(self,'_closing_geometry_control',None)
+        if control is not None:
+            from .phone_connection import require_session_finalized
+            def checked(_):
+                self._closing_geometry_control=None
+                # The worker marks itself idle after delivering this result.
+                self.window.after(100,lambda:self.close(callback=callback))
+            def failed(message):
+                self._closing=False;self.app._closing_station=False;self.app._close_requested=False
+                self.app._close_error=str(message);self.error(message)
+            panel.run(lambda:require_session_finalized(control),checked,on_error=failed,closing=True);return False
         if panel is not None and (panel.active or panel.busy):
             panel.close(callback=lambda:self.close(callback=callback));return False
         if self.job:self.window.after_cancel(self.job);self.job=None
         try:self.doc=save_context(self.path,self.inputs())
-        except (OSError,ValueError,TypeError) as exc:self._closing=False;self.error(exc);return
+        except (OSError,ValueError,TypeError) as exc:
+            self._closing=False;self.app._closing_station=False;self.app._close_requested=False
+            self.app._close_error='Nie zapisano ustawień stanowiska: '+str(exc)
+            self.error(exc);return False
         if panel is not None:panel.dispose()
         self.image_generation+=1
         self.window.unbind('<Escape>',self._escape_binding);self.window.unbind('<Configure>',self._configure_binding)

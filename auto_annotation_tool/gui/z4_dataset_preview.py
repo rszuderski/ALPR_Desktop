@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from pathlib import Path
+import hashlib
+import json
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 
 from ..config import PIL_AVAILABLE
 from ..utils import get_image_files, safe_load_yaml
+from .zoomable_canvas import ZoomableCanvas
+from .campaign_sidebar import ProjectSidebarToggle
+from .app_theme_definitions import get_runtime_palette
 
 if PIL_AVAILABLE:
-    from PIL import Image, ImageDraw, ImageTk
+    from PIL import Image, ImageDraw, ImageTk, ImageOps, ImageFont
 
 
 def _resolve_dataset_root(dataset_path: str | Path | None) -> Path | None:
@@ -67,10 +72,17 @@ def _collect_dataset_items(dataset_root: Path) -> list[dict]:
                     "label": labels_dir / f"{Path(image_path).stem}.txt",
                 }
             )
+    if not items and (dataset_root / "images").is_dir():
+        # Source character datasets from PZ3 precede a train/val/test variant.
+        for image_path in get_image_files(dataset_root / "images"):
+            items.append(dict(split="źródłowe", image=Path(image_path),
+                              label=dataset_root / "labels" / (Path(image_path).stem + ".txt")))
     return items
 
 
 def _read_yolo_label(label_path: Path) -> list[list[float]]:
+    if label_path is None:
+        return []
     if not label_path.exists() or not label_path.is_file():
         return []
     rows: list[list[float]] = []
@@ -86,6 +98,171 @@ def _read_yolo_label(label_path: Path) -> list[list[float]]:
     except Exception:
         return []
     return rows
+
+
+class _AugmentationSources:
+    """Read-only provenance lookup. A renamed file is resolved by bytes, never by _aug."""
+
+    def __init__(self, dataset_root: Path):
+        self.root = dataset_root.resolve()
+        self.roots = [self.root]
+        self.records = []
+        self._hashes = {}
+        self._paths = {}
+        self._outputs = {}
+        self._source_paths = {}
+        manifest = self._json(self.root / "augmentation_manifest.json")
+        self.declared_root = manifest.get("dataset_dir")
+
+        def collect(batch):
+            if not isinstance(batch, dict):
+                return
+            self.records.extend(row for row in batch.get("generated_files", []) if isinstance(row, dict))
+            for previous in batch.get("previous_batches", []):
+                collect(previous)
+
+        collect(manifest)
+        for name in ("augmentation_manifest.json", "augmentation_scope.json", "dataset_source_manifest.json", "train_composition.json"):
+            metadata = self._json(self.root / name)
+            for key in ("source_dataset_dir", "base_dataset_dir"):
+                if metadata.get(key):
+                    candidate = Path(metadata[key]).resolve()
+                    if candidate.is_dir() and candidate not in self.roots:
+                        self.roots.append(candidate)
+        for record in self.records:
+            path = self.path(record.get("image", ""), self.root)
+            self._paths.setdefault(str(path).casefold(), []).append(record)
+            digest = str(record.get("output_image_sha256") or "").lower()
+            if digest:
+                self._outputs.setdefault(digest, []).append(record)
+            for root in self.roots:
+                original = self.path(record.get("source_image", ""), root)
+                self._source_paths.setdefault(str(original).casefold(), set()).add(record.get("source_image_sha256"))
+
+    @staticmethod
+    def _json(path):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def path(self, value, root):
+        from ..training.augmentation_evidence import relative_path
+        try:
+            return relative_path(root, value, self.declared_root)
+        except ValueError:
+            return root / ".unresolved_manifest_path"
+
+    def digest(self, path):
+        try:
+            stat = path.stat()
+            stamp = (str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            if stamp not in self._hashes:
+                self._hashes[stamp] = hashlib.sha256(path.read_bytes()).hexdigest()
+            return self._hashes[stamp]
+        except OSError:
+            return ""
+
+    def _find(self, recorded_path, digest, *, labels=False):
+        digest = str(digest or "").lower()
+        if not recorded_path or not digest:
+            return None
+        for root in self.roots:
+            path = self.path(recorded_path, root)
+            if path.is_file() and self.digest(path) == digest:
+                return path
+        # Only the dataset(s) explicitly named by provenance are searched.
+        for root in self.roots:
+            folder = root / ("labels" if labels else "images")
+            if not folder.is_dir():
+                continue
+            for path in folder.rglob("*.txt" if labels else "*"):
+                if path.is_file() and (labels or path.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}):
+                    if self.digest(path) == digest:
+                        return path
+        return None
+
+    def resolve(self, item):
+        image = item["image"].resolve()
+        candidates = self._paths.get(str(image).casefold(), [])
+        if len({r.get("source_image_sha256") for r in candidates}) > 1:
+            return {"synthetic": True, "source": None, "reason": "Niejednoznaczne pochodzenie obrazu."}
+        record = candidates[0] if candidates else None
+        digest = self.digest(image)
+        if record is None and digest and digest in self._source_paths.get(str(image).casefold(), set()):
+            return {"synthetic": False, "source": image, "source_label": item["label"]}
+        if record is None:
+            matches = self._outputs.get(digest, [])
+            # Identical outputs with different source identities are ambiguous.
+            identities = {r.get("source_image_sha256") for r in matches}
+            if len(identities) == 1 and matches:
+                record = matches[0]
+            elif matches:
+                return {"synthetic": True, "source": None, "reason": "Niejednoznaczne pochodzenie obrazu."}
+        if record is None:
+            return {"synthetic": False, "source": image, "source_label": item["label"]}
+        result = {"synthetic": True, "source": None, "source_label": None, "record": record}
+        expected = record.get("output_image_sha256")
+        if expected and digest != expected.lower():
+            result["reason"] = "Plik efektu różni się od zapisu w manifeście."
+            return result
+        result["source"] = self._find(record.get("source_image"), record.get("source_image_sha256"))
+        result["source_label"] = self._find(record.get("source_label"), record.get("source_label_sha256"), labels=True)
+        result["effect_label"] = self._find(record.get("label"), record.get("output_label_sha256"), labels=True)
+        if result["source"] is not None and result["source"].samefile(image):
+            result["source"] = None
+            result["reason"] = "Manifest wskazuje ten sam plik jako efekt i oryginał."
+        if result["source"] is None:
+            result.setdefault("reason", "Nie odnaleziono obrazu źródłowego")
+        return result
+
+
+def _read_image(path):
+    with Image.open(path) as source:
+        return ImageOps.exif_transpose(source).convert("RGB")
+
+
+def save_dataset_comparison(dataset_root, item, destination, *, annotations=False, sources=None):
+    """Export only the two saved rasters, with their own verified annotations."""
+    dataset_root = Path(dataset_root).resolve()
+    destination = Path(destination).resolve()
+    sources = sources or _AugmentationSources(dataset_root)
+    pair = sources.resolve(item)
+    if not pair.get("synthetic") or pair.get("source") is None:
+        raise ValueError(pair.get("reason", "Wybierz syntetyk z odnalezionym oryginałem."))
+    if destination == pair["source"] or any(destination.is_relative_to(root) for root in sources.roots):
+        raise ValueError("Zapisz planszę poza katalogiem datasetu. Obrazy źródłowe pozostają bez zmian.")
+    if destination.exists() and destination.stat().st_nlink > 1:
+        raise ValueError("Plik docelowy ma twarde dowiązania. Wybierz nową nazwę planszy.")
+    if annotations and pair.get("source_label") is None:
+        raise ValueError("Nie odnaleziono potwierdzonych anotacji oryginału. Możesz zapisać planszę bez anotacji.")
+    record = pair.get("record", {})
+    effect_label = pair.get("effect_label") or item["label"]
+    if annotations and record.get("output_label_sha256") and sources.digest(effect_label) != record["output_label_sha256"]:
+        raise ValueError("Anotacje efektu różnią się od zapisu w manifeście.")
+    original, effect = _read_image(pair["source"]), _read_image(item["image"])
+    if annotations:
+        names = _load_class_names(dataset_root)
+        _draw_annotations(original, _read_yolo_label(pair["source_label"]), names)
+        _draw_annotations(effect, _read_yolo_label(effect_label), names)
+    # No resizing: native raster pixels and aspect are retained on both sides.
+    width = max(original.width, effect.width, 320)
+    height = max(original.height, effect.height)
+    margin, heading = max(16, width // 60), max(48, width // 22)
+    board = Image.new("RGB", (2 * width + 3 * margin, height + heading + 2 * margin), "#eeeeee")
+    draw = ImageDraw.Draw(board)
+    try:
+        font = ImageFont.truetype("segoeui.ttf", max(20, heading // 2))
+    except OSError:
+        font = ImageFont.load_default(size=max(20, heading // 2))
+    for column, title, raster in ((0, "Oryginał", original), (1, "Efekt", effect)):
+        x = margin + column * (width + margin)
+        draw.text((x, margin), title, font=font, fill="#202020")
+        board.paste(raster, (x + (width-raster.width)//2, margin+heading+(height-raster.height)//2))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    board.save(destination, format="PNG")
+    return destination
 
 
 def _draw_annotations(image, label_rows: list[list[float]], class_names: dict[int, str]):
@@ -172,22 +349,25 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
         pass
 
     class_names = _load_class_names(dataset_root)
-    state = {"index": 0, "photo": None, "syncing_list": False}
+    state = {"index": 0, "loaded_index": None, "photos": {}, "syncing_list": False,
+             "effect": None, "original": None, "pair": {}, "labels": {}, "redraw": None,
+             "fit": True, "syncing_view": False, "fullscreen": False, "list_visible": True}
+    sources = _AugmentationSources(dataset_root)
+    annotations_var = tk.BooleanVar(window, value=False)
 
     outer = ttk.Frame(window, padding=10)
     outer.pack(fill=tk.BOTH, expand=True)
     outer.columnconfigure(1, weight=1)
     outer.rowconfigure(1, weight=1)
 
-    header_text = (
-        f"{dataset_root}\n"
-        "Podgląd pokazuje obrazy datasetu razem z labelkami YOLO z odpowiadającego folderu labels."
-    )
-    ttk.Label(outer, text=header_text, justify=tk.LEFT, wraplength=980).grid(row=0, column=0, columnspan=2, sticky=tk.EW, pady=(0, 8))
+    toolbar = ttk.Frame(outer)
+    toolbar.grid(row=0, column=0, columnspan=2, sticky=tk.EW, pady=(0, 8))
+    toolbar.columnconfigure(0, weight=1)
+    ttk.Label(toolbar, text=f"{len(items)} obrazów", width=12).grid(row=0, column=0, sticky=tk.W)
 
     list_frame = ttk.Frame(outer)
     list_frame.grid(row=1, column=0, sticky=tk.NS, padx=(0, 10))
-    item_list = tk.Listbox(list_frame, width=42, activestyle="none", exportselection=False)
+    item_list = tk.Listbox(list_frame, width=30, activestyle="none", exportselection=False)
     item_scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=item_list.yview)
     item_list.configure(yscrollcommand=item_scroll.set)
     item_list.pack(side=tk.LEFT, fill=tk.Y, expand=False)
@@ -199,48 +379,158 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
 
     preview_frame = ttk.Frame(outer)
     preview_frame.grid(row=1, column=1, sticky=tk.NSEW)
-    preview_frame.columnconfigure(0, weight=1)
+    preview_frame.columnconfigure((0, 1), weight=1, uniform="images")
     preview_frame.rowconfigure(0, weight=1)
-
-    canvas = tk.Canvas(preview_frame, bg="#111111", highlightthickness=0)
-    canvas.grid(row=0, column=0, sticky=tk.NSEW)
+    panels, canvases, sizes = {}, {}, {}
+    for column, key, title in ((0, "effect", "Efekt"), (1, "original", "Oryginał")):
+        panel = ttk.Frame(preview_frame)
+        panel.grid(row=0, column=column, sticky=tk.NSEW, padx=(0, 4) if column == 0 else (4, 0))
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(1, weight=1)
+        ttk.Label(panel, text=title, font=("Segoe UI", 11, "bold")).grid(row=0, column=0, sticky=tk.W, pady=(0, 5))
+        canvas = ZoomableCanvas(panel, width=1, height=1, bg="#111111", highlightthickness=0)
+        canvas.show_info = False
+        canvas.grid(row=1, column=0, sticky=tk.NSEW)
+        sizes[key] = tk.StringVar(window)
+        ttk.Label(panel, textvariable=sizes[key]).grid(row=2, column=0, sticky=tk.W, pady=(4, 0))
+        panels[key], canvases[key] = panel, canvas
 
     info_var = tk.StringVar(value="")
-    ttk.Label(preview_frame, textvariable=info_var, justify=tk.LEFT).grid(row=1, column=0, sticky=tk.EW, pady=(8, 0))
+    info_label = ttk.Label(preview_frame, textvariable=info_var, justify=tk.LEFT, width=1)
+    info_label.grid(row=1, column=0, columnspan=2, sticky=tk.EW, pady=(8, 0))
+    info_label.bind("<Configure>", lambda event: info_label.configure(wraplength=max(1, event.width-6)))
+
+    def redraw():
+        state["redraw"] = None
+        state["syncing_view"] = True
+        for key, canvas in canvases.items():
+            image = state.get(key)
+            cw, ch = max(1, canvas.winfo_width()), max(1, canvas.winfo_height())
+            if image is None:
+                canvas.clear_image()
+                sizes[key].set("")
+                if key == "original" and state["pair"].get("synthetic"):
+                    canvas.create_text(cw/2, ch/2, text="Nie odnaleziono obrazu źródłowego",
+                                       fill="white", width=max(1, cw-24), justify=tk.CENTER)
+                continue
+            if state['fit'] or canvas.original_image is None:
+                canvas.set_image_fit_to_view(image)
+            else:
+                canvas.set_image_preserve_view(image)
+            sizes[key].set(f"{image.width} × {image.height} px · {round(canvas.zoom_level*100)}%")
+        state["syncing_view"] = False
+
+    def overlay(key, canvas):
+        image=state.get(key)
+        if image is None:return
+        canvas.delete('dataset_annotations')
+        if annotations_var.get():
+            for row in state['labels'].get(key,[]):
+                x,y,bw,bh=row[1:5]
+                points=[(x-bw/2,y-bh/2),(x+bw/2,y-bh/2),(x+bw/2,y+bh/2),(x-bw/2,y+bh/2)]
+                keypoints=row[5:]
+                if len(keypoints)>=6:
+                    step=3 if len(keypoints)%3==0 else 2
+                    points=[(keypoints[i],keypoints[i+1]) for i in range(0,len(keypoints),step)
+                            if step==2 or keypoints[i+2]>0]
+                if len(points)<3:continue
+                xy=[v for p in points+[points[0]] for v in canvas.image_to_canvas_coords(p[0]*image.width,p[1]*image.height)]
+                canvas.create_line(*xy,fill='#22c8bf',width=2,tags=('dataset_annotations',))
+        sizes[key].set(f"{image.width} × {image.height} px · {round(canvas.zoom_level*100)}%")
+        if state['syncing_view']:return
+        state['fit']=False
+        state['syncing_view']=True
+        try:
+            other=canvases['original' if key=='effect' else 'effect']
+            if other.original_image is None:return
+            width,height=canvas._get_canvas_size();ox,oy=canvas.get_image_origin()
+            cx=(width/2-ox)/(image.width*canvas.zoom_level);cy=(height/2-oy)/(image.height*canvas.zoom_level)
+            fit=min(width/image.width,height/image.height)
+            ow,oh=other._get_canvas_size();im=other.original_image
+            other.zoom_level=canvas.zoom_level/fit*min(ow/im.width,oh/im.height)
+            other.pan_data.update(x=ow/2-cx*im.width*other.zoom_level,y=oh/2-cy*im.height*other.zoom_level)
+            other._apply_clamped_pan();other._update_display()
+        finally:
+            state['syncing_view']=False
+
+    for key,canvas in canvases.items():
+        canvas.set_overlay_renderer(lambda canvas,key=key:overlay(key,canvas))
+
+    def fit_images():
+        state['fit']=True;schedule_redraw()
+
+    def one_to_one():
+        state['fit']=False;state['syncing_view']=True
+        for canvas in canvases.values():
+            if canvas.original_image is not None:canvas.reset_view()
+        state['syncing_view']=False
+
+    def toggle_list():
+        state['list_visible']=not state['list_visible']
+        if state['list_visible']:list_frame.grid()
+        else:list_frame.grid_remove()
+        list_toggle.set_collapsed(not state['list_visible'])
+        schedule_redraw()
+
+    def toggle_fullscreen(_event=None):
+        if not state['fullscreen']:
+            state['window_geometry']=window.geometry();state['window_state']=window.state()
+            state['normal_list_visible']=state['list_visible']
+            if state['list_visible']:toggle_list()
+            window.attributes('-fullscreen',True)
+        else:
+            window.attributes('-fullscreen',False)
+            window.state(state['window_state'])
+            if state['window_state']=='normal':window.geometry(state['window_geometry'])
+            if state['list_visible']!=state['normal_list_visible']:toggle_list()
+            controls.grid()
+        state['fullscreen']=not state['fullscreen']
+        full_button.configure(text='Powrót' if state['fullscreen'] else 'Pełny widok')
+        schedule_redraw();return 'break'
+
+    def schedule_redraw(_event=None):
+        if state["redraw"] is None:
+            state["redraw"] = window.after_idle(redraw)
 
     def render_current():
         idx = max(0, min(int(state.get("index", 0)), len(items) - 1))
         state["index"] = idx
-        item = items[idx]
-        try:
-            image = Image.open(item["image"]).convert("RGB")
-        except Exception as exc:
-            canvas.delete("all")
-            canvas.create_text(20, 20, anchor=tk.NW, fill="#ff7777", text=f"Nie udało się odczytać obrazu: {exc}")
+        if state["loaded_index"] == idx:
             return
-
-        labels = _read_yolo_label(item["label"])
-        _draw_annotations(image, labels, class_names)
-
-        canvas.update_idletasks()
-        cw = max(320, canvas.winfo_width())
-        ch = max(240, canvas.winfo_height())
-        iw, ih = image.size
-        scale = min(cw / max(1, iw), ch / max(1, ih), 1.0)
-        display_size = (max(1, int(iw * scale)), max(1, int(ih * scale)))
-        display = image.resize(display_size)
-        photo = ImageTk.PhotoImage(display)
-        state["photo"] = photo
-
-        canvas.delete("all")
-        x = max(0, (cw - display_size[0]) // 2)
-        y = max(0, (ch - display_size[1]) // 2)
-        canvas.create_image(x, y, image=photo, anchor=tk.NW)
-
-        info_var.set(
-            f"{idx + 1}/{len(items)} | split: {item['split']} | "
-            f"obraz: {item['image'].name} | anotacje: {len(labels)} | label: {item['label'].name}"
-        )
+        state['fit']=True
+        item = items[idx]
+        state["effect"] = state["original"] = None
+        state["labels"] = {}
+        pair = sources.resolve(item)
+        state["pair"] = pair
+        synthetic = pair.get("synthetic", False)
+        if synthetic:
+            panels["effect"].grid()
+            panels["original"].grid_configure(column=1, columnspan=1, padx=(4, 0))
+        else:
+            panels["effect"].grid_remove()
+            panels["original"].grid_configure(column=0, columnspan=2, padx=0)
+        warning = pair.get("reason", "")
+        try:
+            state["effect" if synthetic else "original"] = _read_image(item["image"])
+            effect_label = pair.get("effect_label") or item["label"]
+            effect_label_ok = (not synthetic or not pair.get("record", {}).get("output_label_sha256") or
+                               sources.digest(effect_label) == pair["record"]["output_label_sha256"])
+            if effect_label_ok:
+                state["labels"]["effect" if synthetic else "original"] = _read_yolo_label(effect_label)
+            else:
+                warning = "Anotacje efektu różnią się od manifestu — nakładka została pominięta."
+            if synthetic and pair.get("source"):
+                state["original"] = _read_image(pair["source"])
+                state["labels"]["original"] = _read_yolo_label(pair.get("source_label"))
+                if pair.get("source_label") is None:
+                    warning = "Brak potwierdzonych anotacji oryginału — pokazuję sam obraz."
+        except Exception as exc:
+            warning = f"Nie udało się odczytać obrazu: {exc}"
+        state["loaded_index"] = idx
+        export_button.configure(state="normal" if synthetic and state["original"] is not None and state["effect"] is not None else "disabled")
+        info_var.set(f"{idx+1}/{len(items)} · {item['split']} · {item['image'].name}" + (f"\n{warning}" if warning else ""))
+        schedule_redraw()
         try:
             if item_list.curselection() != (idx,):
                 state["syncing_list"] = True
@@ -283,7 +573,8 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
             select_index(len(items) - 1)
             return "break"
         if key == "escape":
-            window.destroy()
+            if state['fullscreen']:toggle_fullscreen()
+            else:window.destroy()
             return "break"
         return None
 
@@ -315,19 +606,55 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
     controls.grid(row=2, column=0, columnspan=2, sticky=tk.EW, pady=(10, 0))
     ttk.Label(
         controls,
-        text="Nawigacja: Q / ← poprzedni, E / → następny, kliknięcie pozycji na liście.",
+        text="Q / ← poprzedni · E / → następny",
     ).pack(side=tk.LEFT)
     ttk.Button(controls, text="Poprzedni", command=lambda: select_index(int(state["index"]) - 1)).pack(side=tk.LEFT, padx=(12, 0))
     ttk.Button(controls, text="Następny", command=lambda: select_index(int(state["index"]) + 1)).pack(side=tk.LEFT, padx=(6, 0))
     ttk.Button(controls, text="Zamknij", command=window.destroy).pack(side=tk.RIGHT)
+
+    def export_comparison(annotations=False):
+        item = items[state["index"]]
+        destination = filedialog.asksaveasfilename(parent=window, title="Zapisz porównanie",
+            defaultextension=".png", initialfile=f"{item['image'].stem}_porownanie.png",
+            filetypes=(("Plansza PNG", "*.png"),))
+        if not destination:
+            return
+        try:
+            save_dataset_comparison(dataset_root, item, destination, annotations=annotations, sources=sources)
+            info_var.set(f"Zapisano planszę: {Path(destination).name}")
+        except Exception as exc:
+            messagebox.showerror("Zapis porównania", str(exc), parent=window)
+
+    ttk.Checkbutton(toolbar, text="Pokaż anotacje", variable=annotations_var,
+                    command=schedule_redraw).grid(row=0, column=1, padx=8)
+    export_button = ttk.Menubutton(toolbar, text="Zapisz porównanie…")
+    export_button.grid(row=0, column=2)
+    export_menu = tk.Menu(export_button, tearoff=False)
+    export_menu.add_command(label="Bez anotacji…", command=lambda: export_comparison(False))
+    export_menu.add_command(label="Z anotacjami…", command=lambda: export_comparison(True))
+    export_button.configure(menu=export_menu)
+    ttk.Button(toolbar,text='Dopasuj',command=fit_images).grid(row=0,column=3,padx=(6,0))
+    ttk.Button(toolbar,text='1:1',command=one_to_one,width=4).grid(row=0,column=4,padx=(4,0))
+    full_button=ttk.Button(toolbar,text='Pełny widok',command=toggle_fullscreen)
+    full_button.grid(row=0,column=5,padx=(4,0))
+    list_toggle=ProjectSidebarToggle(toolbar,get_runtime_palette(host),toggle_list,
+        collapsed_text='Lista',expanded_text='Lista',side='left')
+    list_toggle.grid(row=0,column=6,padx=(4,0))
+    window.bind('<F11>',toggle_fullscreen)
 
     item_list.bind("<<ListboxSelect>>", on_list_select)
     # The listbox has native Up/Down class bindings. Replace them on the
     # widget so one source of truth drives both selection and preview.
     bind_navigation(item_list, replace=True)
     bind_navigation(window)
-    bind_navigation(canvas)
-    canvas.bind("<Configure>", lambda _event: render_current(), add="+")
+    for canvas in canvases.values():
+        bind_navigation(canvas)
+        canvas.bind("<Configure>", schedule_redraw, add="+")
+    # Native-window acceptance can inspect this existing view without a second UI.
+    window._dataset_preview = dict(state=state, items=items, sources=sources, select=select_index,
+        canvases=canvases, panels=panels, annotations=annotations_var, redraw=schedule_redraw,
+        export=export_comparison, listbox=item_list,fullscreen=toggle_fullscreen,toggle_list=toggle_list,
+        fit=fit_images,one_to_one=one_to_one)
     item_list.selection_set(0)
     render_current()
     try:

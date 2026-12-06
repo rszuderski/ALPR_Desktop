@@ -1,0 +1,22 @@
+diff --git a/auto_annotation_tool/ranking/mt_eval_runner.py b/auto_annotation_tool/ranking/mt_eval_runner.py
+index 7e0cf3f..91f63eb 100644
+--- a/auto_annotation_tool/ranking/mt_eval_runner.py
++++ b/auto_annotation_tool/ranking/mt_eval_runner.py
+@@ -121,7 +121,16 @@ def _write_json(path, payload, *, exclusive=False):
+             stream.flush()
+             os.fsync(stream.fileno())
+         if not exclusive:
+-            os.replace(temporary, path)
++            for attempt in range(6):
++                try:
++                    os.replace(temporary, path)
++                    break
++                except OSError as exc:
++                    # Windows readers/filters can briefly deny delete/rename.
++                    # Retry only publication of the same closed, fsynced file.
++                    if os.name != "nt" or getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 5:
++                        raise
++                    time.sleep(0.025 * (2 ** attempt))
+         elif os.name == "nt":
+             os.rename(temporary, path)  # Windows rename fails if target exists.
+         else:

@@ -314,7 +314,6 @@ def apply_theme(self):
         pass
 
     for frame_name in (
-        "step4_route_panel_frame",
         "btn_step4_next_frame",
         "btn_step4_create_frame",
         "btn_step4_split_frame",

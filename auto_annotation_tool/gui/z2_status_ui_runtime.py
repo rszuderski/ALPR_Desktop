@@ -588,31 +588,3 @@ def _set_annotation_process_log_visibility(self, visible: bool):
         except Exception:
             pass
     return
-
-    if self._annotation_log_visible:
-        try:
-            self.annotation_log_overlay.place(
-                relx=0.015,
-                rely=0.02,
-                relwidth=0.97,
-                relheight=0.96,
-            )
-            self.annotation_log_overlay.lift()
-        except Exception:
-            pass
-        try:
-            self.annotation_log_overlay.update_idletasks()
-            self.annotation_log_frame.update_idletasks()
-            self.annotation_log_host.update_idletasks()
-        except Exception:
-            pass
-        if hasattr(self, "btn_toggle_annotation_log"):
-            self.btn_toggle_annotation_log.configure(text="Ukryj terminal")
-    else:
-        try:
-            self.annotation_log_overlay.place_forget()
-        except Exception:
-            pass
-        if hasattr(self, "btn_toggle_annotation_log"):
-            self.btn_toggle_annotation_log.configure(text="Pokaż terminal")
-

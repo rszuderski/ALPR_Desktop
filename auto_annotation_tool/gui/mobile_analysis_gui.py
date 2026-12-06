@@ -196,12 +196,14 @@ class UnifiedAnalysisWindow(tk.Toplevel):
 
     def save(self):
         if self._busy or not self.cohort.sessions:return
+        from . import mobile_import_preferences as prefs
         if self.root_path is None:
-            name=filedialog.askdirectory(parent=self,title='Wskaż istniejący katalog 03_wyniki')
+            name=filedialog.askdirectory(parent=self,title='Wybierz katalog eksportu wyników',initialdir=str(prefs.initial_directory(kind='export_folder')))
             if not name:return
             self.root_path=Path(name)
         def done(result):
             path,cohort=result;self.last_export=path;self._set_cohort(cohort);self.status.set('Zapisano zweryfikowaną analizę: '+str(path))
+            prefs.remember_context(export_folder=str(self.root_path))
         self._work(lambda:export_analysis(self.cohort,self.root_path),done)
 
     def _close(self):

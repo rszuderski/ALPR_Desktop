@@ -6,6 +6,8 @@ from tkinter import filedialog, messagebox
 from ..ranking import photo_material as model
 from . import mobile_import_preferences as prefs
 
+PHONE_REFRESH_CHOICES = {'Po zmianie': 0.0, 'Co 0,5 s': 0.5, 'Co 1 s': 1.0, 'Co 2 s': 2.0, 'Co 5 s': 5.0}
+
 
 def choose_material(parent, *, recursive=None):
     try:
@@ -147,11 +149,215 @@ def export_material_reference(parent, material):
 
 class MaterialPresentationActions:
     """Adds material actions to FinalApp; renderer/run/scoring stay in their owners."""
+    def invalidate_selected_photo(self,generation):
+        self._photo_generation=generation;self._photo_scene=None;self._phone_frame_id=None;self._phone_metadata=None
+        self._phone_refresh_due=None
+        pending=getattr(self,'_photo_work',None)
+        if pending:pending.cancel()
+        if hasattr(self,'phone_canvas_view'):self.phone_canvas_view.empty('Czekam na obraz wybranej fotografii z telefonu.')
+        if getattr(self,'_photo_client',None):
+            from .phone_connection import owner_for
+            phone=owner_for(self.window);self._photo_client_generation+=1
+            phone.controller.clear(self._photo_client,self._photo_client_generation)
+
+    def presented_photo(self,index,placement):
+        """Called after PresentationRun records the real PHOTO_VIEW_UPDATED."""
+        from .phone_connection import owner_for
+        from ..ranking.usb_preview import presented_scene
+        key=self.manifest['exposures'][index]['image_id'];preview=self.material_preview
+        if key in preview.order:preview.select(preview.order.index(key),persist=False,presented=True)
+        else:self.invalidate_selected_photo(preview.generation)
+        row=self.material.images[key]
+        preview.caption.set(f"Fotografia {index+1} / {len(self.manifest['exposures'])}  ·  {row.get('source_relative_path',row.get('relative_path',key))}")
+        if self.research_mode or self.sync_phone.get():
+            self.phone_info.set('Podgląd wstrzymany na czas analizy i zapisu telefonu.');return
+        phone=owner_for(self.window)
+        if getattr(self,'_photo_client',None) is None:self._photo_client=phone.controller.register_client();self._photo_client_generation=0
+        try:self._photo_scene=presented_scene(self.manifest,self.run.manifest_sha,self.run.state['run_id'],index,placement,binding=self._station_binding)
+        except (ValueError,OSError) as exc:self.phone_info.set(str(exc));return
+        self.request_photo_camera()
+
+    def presentation_gap(self):
+        self.invalidate_selected_photo(self.material_preview.generation)
+        self.phone_info.set('Czekam na następną fotografię na TV.' if not self.research_mode and not self.sync_phone.get()
+            else 'Podgląd wstrzymany na czas analizy i zapisu telefonu.')
+
+    def photo_selected(self,material,key,generation):
+        """Invalidate the old phone image immediately; render on the existing worker."""
+        from .phone_connection import owner_for
+        from ..ranking import usb_preview,final180_markers as markers
+        self._photo_generation=generation;self._photo_scene=None;self._phone_frame_id=None;self._phone_refresh_due=None
+        if hasattr(self,'phone_canvas_view'):self.phone_canvas_view.empty('Czekam na obraz wybranej fotografii z telefonu.')
+        phone=owner_for(self.window)
+        if getattr(self,'_photo_client',None) is None:self._photo_client=phone.controller.register_client()
+        self._photo_client_generation=getattr(self,'_photo_client_generation',0)+1
+        phone.controller.clear(self._photo_client,self._photo_client_generation)
+        try:
+            screen=self._current_monitor()
+            layout=markers.versioned_layout(screen['w'],screen['h'],version=self.layout_version)
+        except (ValueError,OSError) as exc:
+            self.status.set('Nie pokazano fotografii na TV. '+str(exc));return
+        binding=self._station_binding
+        def work():
+            raw=material.verify(key).read_bytes()
+            scene=usb_preview.presentation_scene(raw,layout,binding=binding)
+            return raw,scene
+        def ready(value):
+            if self.closed or generation!=self._photo_generation:return
+            self._photo_raw,self._photo_scene=value
+            if self.calibration_active or self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION'):return
+            try:self.show_usb_preview(self._photo_scene)
+            except (ValueError,OSError) as exc:self.status.set('Nie pokazano fotografii na TV. '+str(exc));return
+            self.request_photo_camera()
+        def run():
+            if generation!=self._photo_generation:return
+            try:value=work()
+            except Exception as exc:
+                message=str(exc)
+                self.queue.put((lambda _:self.status.set('Nie pokazano fotografii na TV. '+message) if generation==self._photo_generation else None,None,None));return
+            self.queue.put((ready,value,None))
+        self._photo_work=self.submit_work(run)
+
+    def request_photo_camera(self):
+        from .phone_connection import owner_for
+        if self.closed or self.calibration_active or not self.phone_preview_enabled.get() or not self._photo_scene:return
+        phone=owner_for(self.window);state=phone.controller.snapshot()
+        if self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION') and (self.research_mode or self.sync_phone.get()):
+            self.phone_info.set('Podgląd wstrzymany na czas analizy i zapisu telefonu.');return
+        if not state['connected']:
+            self.phone_info.set('Telefon odłączony. Fotografie na TV pozostają dostępne.');phone.connect_default();return
+        if phone.busy or state.get('controlled'):return
+        if any((state.get('native') or {}).get(k) for k in ('running','pending_start','finalizing')):
+            self.phone_info.set('Telefon analizuje lub zapisuje wyniki. Podgląd jest wstrzymany.');return
+        if state.get('blocked'):
+            from ..ranking.usb_experiment import native_idle
+            if not state.get('native_current') or not native_idle(state.get('native') or {}):
+                self.phone_info.set('Telefon nie potwierdził zakończenia analizy. Podgląd czeka na zakończenie zapisu.');return
+            phone._background(phone.controller.retry,lambda _:self.request_photo_camera());return
+        self._phone_refresh_due=None
+        self._photo_connection_epoch=(state['connection_epoch'],state['retry_epoch'])
+        self._photo_client_generation+=1
+        phone.controller.clear(self._photo_client,self._photo_client_generation)
+        scene=self._photo_scene
+        if scene.get('scope') in ('ORDINARY_SHOW_PREVIEW','UNQUALIFIED_PHOTOGRAPH_PREVIEW'):
+            # Both paths have already acknowledged the actual TV drawing. A
+            # refresh must not decode/render the same photograph a second time.
+            phone.controller.submit_presented(self._photo_client,self._photo_client_generation,scene)
+            self.phone_info.set('Czekam na obraz aktualnej fotografii…');return
+        binding=dict(scope='UNQUALIFIED_PHOTOGRAPH_PREVIEW',layout=scene['manifest']['layout'],nonce=scene['run_id'],station=self._station_binding)
+        try:
+            phone.controller.submit(self._photo_client,self._photo_client_generation,self._photo_raw,binding,scene['source_sha256'])
+            self.phone_info.set('Czekam na obraz aktualnej fotografii…')
+        except (ValueError,OSError) as exc:self.phone_info.set(str(exc))
+
+    def phone_refresh_changed(self):
+        """Schedule after a completed response, never queue periodic requests."""
+        import time
+        interval=PHONE_REFRESH_CHOICES.get(self.phone_refresh_choice.get(),0.0)
+        self._phone_refresh_due=time.monotonic()+interval if interval and getattr(self,'_phone_metadata',None) else None
+        store=prefs.session()
+        if store:store.set('tv_viewer','phone_refresh_seconds',interval);store.save_session()
+
+    def _refresh_photo_if_due(self,state,phone):
+        import time
+        due=getattr(self,'_phone_refresh_due',None)
+        if due is None or time.monotonic()<due:return
+        if phone.busy or state.get('controlled') or state.get('blocked') or state.get('request_active'):return
+        if any((state.get('native') or {}).get(k) for k in ('running','pending_start','finalizing')):return
+        if self.mode=='RUNNING' and self.run and self.run.deadline:
+            measured_ms=(getattr(self,'_phone_metadata',None) or {}).get('source_to_qualified_ms')
+            # Do not start a repeat that is already expected to outlive this
+            # exposure and delay the next photograph while being cancelled.
+            # The first request for each new exposure is always immediate.
+            if measured_ms and time.perf_counter_ns()+int(measured_ms*1_000_000)>=self.run.deadline:return
+        self.request_photo_camera()
+
+    def toggle_phone_preview(self):
+        visible=self.phone_preview_enabled.get()
+        panes=self.material_preview.panes
+        if visible and str(self.phone_panel) not in panes.panes():panes.add(self.phone_panel,weight=1)
+        elif not visible and str(self.phone_panel) in panes.panes():panes.forget(self.phone_panel)
+        store=prefs.session()
+        if store:store.set('tv_viewer','phone_preview',visible);store.save_session()
+        self._photo_connection_epoch=None
+        if visible:self.request_photo_camera()
+        else:
+            self._phone_refresh_due=None
+            from .phone_connection import owner_for
+            phone=owner_for(self.window)
+            if getattr(self,'_photo_client',None):
+                self._photo_client_generation+=1;phone.controller.clear(self._photo_client,self._photo_client_generation)
+
+    def poll_photo_camera(self):
+        if not hasattr(self,'phone_info') or not self.phone_preview_enabled.get() or self.calibration_active or self.closed:return
+        if self.mode not in ('IDLE','USB_PREVIEW','STOPPED','COMPLETED','RUNNING'):return
+        if self.mode=='RUNNING' and (self.research_mode or self.sync_phone.get()):return
+        from .phone_connection import owner_for
+        phone=owner_for(self.window);state=phone.controller.snapshot()
+        if not state['connected']:
+            self.phone_info.set('Telefon odłączony · ostatni obraz nieaktualny.');self._photo_connection_epoch=None;return
+        epoch=(state['connection_epoch'],state['retry_epoch'])
+        if epoch!=getattr(self,'_photo_connection_epoch',None) and not phone.busy and not state.get('controlled'):
+            self._photo_connection_epoch=epoch;self.request_photo_camera()
+        result=phone.controller.frame(getattr(self,'_photo_client',None),getattr(self,'_photo_client_generation',0))
+        if not result:
+            if state.get('frame_error'):self.phone_info.set('Nie odebrano poprawnego obrazu bieżącej fotografii. Ponów przyciskiem ↻; szczegóły są przy ikonie telefonu.')
+            elif state.get('request_active'):
+                if self.phone_canvas.original_image is not None:self.describe_phone_canvas(refreshing=True)
+                else:self.phone_info.set('Czekam na obraz aktualnej fotografii…')
+            return
+        meta,png=result
+        if meta.get('frame_id')==getattr(self,'_phone_frame_id',None):
+            self.describe_phone_canvas();self._refresh_photo_if_due(state,phone);return
+        scene=self._photo_scene
+        if (not scene or meta.get('source_sha256')!=scene['source_sha256'] or meta.get('scene_verified') is not True
+                or meta.get('request_scene_id')!=scene.get('scene_id',scene['run_id'])):return
+        import io
+        from PIL import Image
+        with Image.open(io.BytesIO(png)) as image:pixels=image.convert('RGB')
+        self._phone_frame_id=meta['frame_id'];self._phone_metadata=meta
+        if self.phone_canvas.original_image is not None:self.phone_canvas.set_image_preserve_view(pixels)
+        else:self.phone_canvas.set_image_fit_to_view(pixels);self.phone_canvas_view.fit()
+        import time
+        self._phone_received=time.monotonic();self.describe_phone_canvas()
+        interval=PHONE_REFRESH_CHOICES.get(self.phone_refresh_choice.get(),0.0)
+        self._phone_refresh_due=self._phone_received+interval if interval else None
+
+    def describe_phone_canvas(self,*,refreshing=False):
+        image=self.phone_canvas.original_image
+        if image is None:return
+        import time
+        age=max(0,round(time.monotonic()-getattr(self,'_phone_received',time.monotonic())))
+        self.phone_info.set(f'Obraz z telefonu · {image.width} × {image.height} px · {self.phone_canvas.get_zoom_level():.0%} · odebrany {age} s temu'+(' · odświeżam…' if refreshing else ''))
+
+    def leave_calibration(self):
+        if not self.calibration_active:return
+        station=getattr(self,'station_window',None)
+        def restored():
+            self.calibration_active=False;self.workspace_tabs.select(self.presentation_page)
+            saved=self._presentation_before_calibration;self._presentation_before_calibration=None
+            if saved is not None:
+                self.show_usb_preview(saved)
+                self._photo_scene=saved;self.request_photo_camera()
+            else:self.close_usb_preview();self._dispose_viewer();self.display_state='NONE'
+            self.refresh_plan()
+        if station is not None:station.close(callback=restored)
+        else:restored()
+
+    def begin_research(self):
+        material=self.source_material
+        if not ((self.manifest or {}).get('study_freeze') or material and material.data.get('presentation',{}).get('study')=='FINAL500'):
+            self.status.set('Wybierz przygotowanie konkretnego badania. Zwykły pokaz jest dostępny przyciskiem „Rozpocznij pokaz”.');return
+        self.research_mode=True;self._explicit_research_start=True
+        if material:self.prepared=None;self.manifest=None
+        self.primary_action()
+
     def material_actions_available(self):
         station=getattr(self,'station_window',None);panel=getattr(station,'photometry_panel',None)
         own_preview=bool(station and panel and panel.active and not station.geometry_measuring)
-        return (not self.closed and self.mode not in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION')
-            and (self.mode!='USB_PREVIEW' or own_preview)
+        return (not self.closed and not getattr(self,'_close_requested',False) and self.mode not in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION')
+            and (self.mode!='USB_PREVIEW' or own_preview or getattr(self,'display_state',None)=='PHOTO_PREVIEW')
+            and not (station and hasattr(station,'operation_in_progress') and station.operation_in_progress())
             and not self._post_roll_hold and not self._selection_loading)
 
     def sync_presentation_ui(self, *, geometry_ok=True, selection_ok=True):
@@ -181,21 +387,17 @@ class MaterialPresentationActions:
         self.reference_reason.set(reason)
         if hasattr(self,'reference_menu'):
             self.reference_menu.entryconfigure(2,state='normal' if enabled and state in ('partial','complete') else 'disabled')
-        running=self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION') or self._post_roll_hold
-        resumable=bool(self.mode=='STOPPED' and self.run and not self.run.log_error and self.run.next_index<len(self.manifest['exposures']))
-        self.start_btn.configure(text='Wznów pokaz' if resumable else 'Nowy pokaz' if self.mode in ('STOPPED','COMPLETED') and self.run else 'Rozpocznij pokaz')
+        running=self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION') or self._post_roll_hold or self._phone_wait
+        stopping=self._phone_wait and self._phone_control is not None and self._phone_control.stop_requested.is_set()
+        self.start_btn.configure(text='Kończę zapis na telefonie…' if stopping else 'Zatrzymaj pokaz' if running else 'Rozpocznij pokaz')
         self.show_state.set('Próba ekranu' if self.calibration_preview is not None else
             'Zakończony · plansza końcowa' if self._post_roll_hold else
             'Trwa pokaz' if running else 'Przerwany' if self.mode=='STOPPED' and self.run else
             'Zakończony' if self.mode=='COMPLETED' else 'Materiał wybrany' if material and geometry_ok and selection_ok else 'Wybierz materiał i ekran')
-        if resumable:self.new_show_btn.grid()
-        else:self.new_show_btn.grid_remove()
-        if self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION') or self._post_roll_hold:
-            self.start_btn.grid_remove()
-            self.stop_btn.grid()
-            if not self._post_roll_hold:self.stop_btn.configure(text='Zatrzymaj')
-        else:
-            self.stop_btn.grid_remove();self.start_btn.grid()
+        if getattr(self,'display_state',None)=='PHOTO_PREVIEW':self.show_state.set('TV: podgląd fotografii')
+        elif getattr(self,'display_state',None)=='NONE' and not running:self.show_state.set('TV: brak prezentacji')
+        self.new_show_btn.grid_remove();self.stop_btn.grid_remove();self.start_btn.grid()
+        if running:self.start_btn.configure(state='disabled' if stopping else 'normal')
         if self.calibration_preview is not None:self.start_btn.configure(state='disabled')
         if self.source_material is not None and self.prepared is None:
             self.calibration_btn.configure(state='normal' if idle and geometry_ok and selection_ok else 'disabled')
@@ -206,10 +408,18 @@ class MaterialPresentationActions:
         return self.toggle_calibration()
 
     def primary_action(self):
+        if self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION') or self._post_roll_hold or self._phone_wait:
+            return self.abort()
+        if getattr(self,'_explicit_research_start',False):self._explicit_research_start=False
+        elif not getattr(self,'_releasing_station_preview',False):self.research_mode=False
         if self.release_station_preview(self.primary_action):return
-        if self.mode=='STOPPED' and self.run and not self.run.log_error and self.run.next_index<len(self.manifest['exposures']):
-            return self.begin_countdown(resume=self.run.directory)
         return self.begin_countdown()
+
+    def escape_show(self,event=None):
+        active=self.mode in ('PREPARING','COUNTDOWN','RUNNING','TRANSITION') or self._post_roll_hold or self._phone_wait
+        if active:self.abort();return 'break'
+        if self.window.attributes('-fullscreen'):
+            self.window.attributes('-fullscreen',False);return 'break'
 
     def saved_show_name(self):
         if not self.manifest:return 'Zapisany pokaz'
@@ -292,7 +502,7 @@ class MaterialPresentationActions:
             labels=Store(self.source_material).data
             reviewed=sum(s=='REVIEWED' for s in labels['classification_by_sha256'].values())
             self.reference_info.set(self.reference_info.get()+f' | Cechy: {reviewed}/{status["total"]}')
-            self.status.set('FINAL500: przed pokazem wymagane 132 + 368 unikalnych fotografii, kompletne GT, cechy i zweryfikowane stanowisko.')
+            if getattr(self,'research_mode',False):self.status.set('FINAL500: wymagane 132 + 368 unikalnych fotografii, kompletne GT, cechy i zweryfikowane stanowisko.')
         if status['state'] == 'invalid':
             self.analysis_reference = None
             self.status.set('GT niezgodne: '+status.get('error','')+'. Pokaz fotografii nie zmienia oryginalnego GT.')
@@ -369,6 +579,8 @@ class MaterialPresentationActions:
         except (ValueError, TypeError) as exc:
             self.status.set(str(exc)); return
         material = self.source_material
+        ordinary=not self.research_mode
+        direct=ordinary and not self.sync_phone.get()
         self._generation += 1
         generation = self._generation
         self.mode = 'PREPARING'; self.dwell_entry.configure(state='disabled');self.stop_btn.configure(state='normal');self.refresh_plan()
@@ -393,10 +605,10 @@ class MaterialPresentationActions:
         self.status.set('Przygotowuję pokaz z zapisanego materiału. GT pozostaje opcjonalne.')
         def work():
             try:
-                result=model.prepare_presentation(material, screen=(screen['w'],screen['h']), dwell_seconds=seconds,layout_version=self.layout_version)
+                result=model.prepare_presentation(material, screen=(screen['w'],screen['h']), dwell_seconds=seconds,layout_version=self.layout_version,ordinary=ordinary,skip_countdown=direct)
                 self.queue.put((done,result,None))
             except Exception as exc:
                 self.queue.put((failed,str(exc),None))
         # The general background helper intentionally rejects active modes.
         # PREPARING owns this worker, just like the historical prepare() path.
-        self.workers.submit(work)
+        self.submit_work(work)

@@ -89,6 +89,144 @@ def sample_system_memory() -> dict:
     return _windows_virtual_memory()
 
 
+def sample_system_gpu_memory() -> dict:
+    """Driver-wide VRAM from NVML; never imports or initializes CUDA/PyTorch.
+
+    WDDM/unsupported drivers can withhold memory figures. That is N/D, not zero.
+    All physical devices are named; no assumption that GPU 0 is the selected one.
+    """
+    candidates=['nvml.dll'] if os.name=='nt' else ['libnvidia-ml.so.1']
+    if os.name=='nt':
+        candidates += [str(Path(os.environ.get('WINDIR','C:/Windows'))/'System32/nvml.dll'),
+                       str(Path(os.environ.get('ProgramFiles','C:/Program Files'))/'NVIDIA Corporation/NVSMI/nvml.dll')]
+    library=None
+    for candidate in candidates:
+        try:library=ctypes.CDLL(candidate);break
+        except OSError:continue
+    if library is None:return {'available':False,'reason':'Sterownik nie udostępnia NVML.'}
+    initialized=False
+    try:
+        if library.nvmlInit_v2()!=0:return {'available':False,'reason':'Sterownik odrzucił odczyt VRAM.'}
+        initialized=True
+        count=ctypes.c_uint()
+        if library.nvmlDeviceGetCount_v2(ctypes.byref(count))!=0:raise RuntimeError('Brak listy urządzeń GPU.')
+        class Memory(ctypes.Structure):
+            _fields_=[('total',ctypes.c_ulonglong),('free',ctypes.c_ulonglong),('used',ctypes.c_ulonglong)]
+        devices=[]
+        for index in range(count.value):
+            handle=ctypes.c_void_p();name=ctypes.create_string_buffer(96);memory=Memory()
+            if library.nvmlDeviceGetHandleByIndex_v2(ctypes.c_uint(index),ctypes.byref(handle))!=0:continue
+            library.nvmlDeviceGetName(handle,name,ctypes.c_uint(len(name)))
+            status=library.nvmlDeviceGetMemoryInfo(handle,ctypes.byref(memory))
+            valid=status==0 and memory.total>0 and memory.used<=memory.total and memory.free<=memory.total
+            devices.append(dict(index=index,name=name.value.decode('utf-8','replace'),available=valid,
+                **(dict(total_mib=_mib(memory.total),used_mib=_mib(memory.used),free_mib=_mib(memory.free)) if valid
+                   else dict(reason='Sterownik nie podaje systemowego zużycia VRAM.'))))
+        return dict(available=any(d['available'] for d in devices),devices=devices,source='NVML/system',
+                    reason='' if devices else 'Brak obsługiwanej karty.')
+    except Exception as exc:return {'available':False,'reason':str(exc)}
+    finally:
+        if initialized:library.nvmlShutdown()
+
+
+def format_desktop_resources(snapshot, *, compact=False):
+    if not snapshot or 'ram_available_mib' not in snapshot:return 'RAM: oczekiwanie na pomiar · VRAM: N/D'
+    text=(f"RAM {snapshot['ram_used_mib']:.0f}/{snapshot['ram_total_mib']:.0f} MiB "
+          f"({snapshot['ram_percent']:.0f}%) · dostępne {snapshot['ram_available_mib']:.0f} MiB")
+    gpu=snapshot.get('gpu',{})
+    devices=gpu.get('devices',[])
+    if devices:
+        for device in devices:
+            label=f"GPU {device['index']}" if compact else device['name']
+            value=(f"{device['used_mib']:.0f}/{device['total_mib']:.0f} MiB" if device['available']
+                   else 'N/D'+('' if compact else ': '+device['reason']))
+            text+=f' · VRAM {label}: {value}'
+    else:text+=' · VRAM: N/D'+('' if compact else ': '+gpu.get('reason','Brak pomiaru.'))
+    if not compact and snapshot.get('gpu_sampled_monotonic'):
+        text+=f" · odczyt VRAM sprzed {max(0,time.monotonic()-snapshot['gpu_sampled_monotonic']):.0f} s (sterownik, razem z rezerwacją systemową)"
+    if snapshot.get('stale'):text+=' · odczyt nieaktualny'
+    return text
+
+
+class DesktopResourceSampler:
+    """One root-owned 3-second scheduler and at most one short sampling worker.
+
+    Subscribers only consume the same immutable snapshot on the Tk thread.
+    Safety preflight still reads fresh RAM at the allocation boundary.
+    """
+    def __init__(self, root, interval_ms=3000):
+        import queue
+        self.root=root;self.interval_ms=interval_ms;self.snapshot={};self.listeners={}
+        self.closed=False;self.after_id=None;self.worker=None;self.samples=queue.Queue(maxsize=1)
+        self.sample_count=0;self.tick_count=0
+        self.gpu_interval_seconds=15.;self._gpu_cache={};self._gpu_sampled_at=0.
+        root.bind('<Destroy>',self._destroyed,add='+')
+        self._tick()
+
+    def subscribe(self, widget, callback):
+        token=id(widget)
+        self.listeners[token]=(widget,callback)
+        widget.bind('<Destroy>',lambda event:self.listeners.pop(token,None) if event.widget is widget else None,add='+')
+        callback(self.snapshot)
+        return token
+
+    def _sample(self):
+        start=time.perf_counter()
+        if not self._gpu_cache or time.monotonic()-self._gpu_sampled_at>=self.gpu_interval_seconds:
+            self._gpu_cache=sample_system_gpu_memory();self._gpu_sampled_at=time.monotonic()
+        snapshot=sample_system_memory()
+        snapshot.update(gpu=self._gpu_cache,gpu_sampled_monotonic=self._gpu_sampled_at,sampled_monotonic=time.monotonic())
+        if psutil is not None:
+            try:snapshot['process_mib']=_mib(psutil.Process().memory_info().rss)
+            except Exception:pass
+        snapshot['sample_cost_ms']=(time.perf_counter()-start)*1000
+        if not self.closed:self.samples.put_nowait(snapshot)
+
+    def _tick(self):
+        import queue
+        if self.closed:return
+        self.tick_count+=1
+        try:
+            snapshot=self.samples.get_nowait()
+        except queue.Empty:
+            if self.snapshot and time.monotonic()-self.snapshot.get('sampled_monotonic',0)>self.interval_ms/500:
+                self.snapshot=dict(self.snapshot,stale=True)
+                for widget,callback in list(self.listeners.values()):
+                    try:
+                        if widget.winfo_exists():callback(self.snapshot)
+                    except Exception:pass
+        else:
+            self.sample_count+=1;snapshot['sample_id']=self.sample_count;self.snapshot=snapshot
+            for token,(widget,callback) in list(self.listeners.items()):
+                try:
+                    if widget.winfo_exists():callback(snapshot)
+                    else:self.listeners.pop(token,None)
+                except Exception:logger.debug('Odbiorca monitora zasobów niedostępny',exc_info=True)
+        if self.worker is None or not self.worker.is_alive():
+            self.worker=threading.Thread(target=self._sample,name='DesktopResourceSample',daemon=True)
+            self.worker.start()
+        self.after_id=self.root.after(self.interval_ms,self._tick)
+
+    def _destroyed(self,event):
+        if event.widget is self.root:self.close()
+
+    def close(self):
+        self.closed=True;self.listeners.clear()
+        if self.after_id is not None:
+            try:self.root.after_cancel(self.after_id)
+            except Exception:pass
+        self.after_id=None
+
+
+def desktop_resource_sampler(widget):
+    root=widget._root()
+    sampler=getattr(root,'_desktop_resource_sampler',None)
+    if sampler is None or sampler.closed:
+        sampler=DesktopResourceSampler(root)
+        root._desktop_resource_sampler=sampler
+    return sampler
+
+
 def _windows_process_memory(pid: int) -> dict:
     if platform.system().lower() != "windows":
         return {}

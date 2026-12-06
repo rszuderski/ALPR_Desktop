@@ -882,6 +882,28 @@ def adapt_reextract_seed_payload_to_current_preview(host, previous: dict, previe
     return adapted
 
 
+def reextract_geometry_is_proven(previous: dict, current: dict) -> bool:
+    """New standardized crops cannot inherit spatial GT from an unknown warp."""
+    import math
+    new = current.get("image_preparation") or {}
+    if new.get("profile") != "mz_rectified_v2":
+        return True  # Preserve the reader/review behavior of existing material.
+    old = previous.get("image_preparation") or {}
+    if (not old.get("rectification_applied") or old.get("bbox_fallback")
+            or not old.get("source_file_sha256")
+            or old.get("source_file_sha256") != new.get("source_file_sha256")
+            or old.get("output_size") != new.get("output_size")):
+        return False
+    try:
+        a, b = old["source_to_crop"], new["source_to_crop"]
+        return (len(a) == len(b) == 3 and all(len(r) == 3 for r in [*a, *b])
+                and all(math.isfinite(float(x)) and math.isfinite(float(y))
+                        and math.isclose(float(x), float(y), rel_tol=1e-6, abs_tol=1e-6)
+                        for ra, rb in zip(a, b) for x, y in zip(ra, rb)))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def merge_reextract_seed_metadata_into_preview(
     host,
     preview_dir: Path | None,
@@ -922,6 +944,7 @@ def merge_reextract_seed_metadata_into_preview(
     )
 
     matched = 0
+    pending_geometry_review = 0
     for pid, raw_data in list(metadata.items()):
         if not isinstance(raw_data, dict):
             continue
@@ -932,6 +955,13 @@ def merge_reextract_seed_metadata_into_preview(
                 previous = candidate
                 break
         if not isinstance(previous, dict):
+            continue
+        if not reextract_geometry_is_proven(previous, raw_data):
+            raw_data["reextract_prior_annotations"] = {
+                "status": "GEOMETRY_NOT_PROVEN", "previous": copy.deepcopy(previous),
+                "message": "Poprzednie ramki zachowano do sprawdzenia; brak potwierdzenia zgodności rektyfikacji.",
+            }
+            pending_geometry_review += 1
             continue
         previous = adapt_reextract_seed_payload_to_current_preview(
             host,
@@ -947,7 +977,7 @@ def merge_reextract_seed_metadata_into_preview(
 
     metadata = host._recalculate_preview_statuses_in_metadata(metadata)
     host._atomic_write_json(meta_path, metadata)
-    return {"matched": int(matched), "total": int(len(metadata))}
+    return {"matched": int(matched), "total": int(len(metadata)), "pending_geometry_review": pending_geometry_review}
 
 
 def normalize_preview_char_bbox(host, bbox, *, min_size: float = 4.0):

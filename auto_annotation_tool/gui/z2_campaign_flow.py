@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ..workflow_context import resolve_work_context
 
 import time
 from pathlib import Path
@@ -51,7 +52,7 @@ def apply_campaign_step2_workflow_preset(
         from ..campaign_manager import CAMPAIGN
 
         campaign_default_manual = bool(
-            CAMPAIGN.get_active_project_name()
+            resolve_work_context(host).project
             and int(CAMPAIGN.get_current_step() or 0) == 2
             and target in {"plate", "char"}
         )
@@ -207,7 +208,7 @@ def open_campaign_step2_entry(
     try:
         from ..campaign_manager import CAMPAIGN
 
-        active_project = CAMPAIGN.get_active_project_name()
+        active_project = resolve_work_context(host).project
         incoming_context = dict(source_context or {})
         t02_at_review = bool(
             str(incoming_context.get("z2_work_mode") or "").strip().lower() == "t02_at_review"

@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Main Z2 widget builder extracted from AnnotationTab."""
 
+from ..workflow_context import resolve_work_context
+
 import tkinter as tk
 import time
 from tkinter import ttk
@@ -48,7 +50,7 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
     try:
         from ..campaign_manager import CAMPAIGN
 
-        initial_campaign_context = bool(CAMPAIGN.get_active_project_name()) and not bool(
+        initial_campaign_context = bool(resolve_work_context(host).project) and not bool(
             getattr(self.app, "campaign_free_mode", False)
         )
     except Exception:
@@ -314,7 +316,8 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
         add="+",
     )
 
-    self.workflow_nav_bottom_panel = ttk.Frame(self.workflow_entry_shell_inner, style="Panel.TFrame")
+    self.workflow_nav_bottom_panel = ttk.Frame(left_frame, style="Panel.TFrame")
+    self.workflow_nav_bottom_panel.grid(row=2,column=0,sticky="ew",pady=(5,0))
 
     source_section = ttk.Frame(settings_col, style="Panel.TFrame")
     self.source_section = source_section
@@ -1526,7 +1529,7 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
 
     split_lf = ttk.Frame(export_lf, style="Panel.TFrame")
     self.plate_export_split_frame = split_lf
-    split_lf.pack(fill=tk.X, pady=(0, 8))
+    # Historical ratio variables remain readable; new splits belong to Z4.
     self.split_title_lbl = tk.Label(
         split_lf,
         text="Podzial train / val / test",

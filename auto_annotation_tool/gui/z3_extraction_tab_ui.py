@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 
+from ..workflow_context import in_campaign_context, resolve_work_context, require_same_context
 from ..campaign_manager import CAMPAIGN
 from ..config import CONFIG, logger
 from ..character_recognition import PlateGenerator
@@ -25,6 +26,339 @@ from .z3_extraction_sources import read_xml_plate_attributes
 from .z3_extraction_progress import ExtractionProgress
 from .z3_loading_progress import LoadingProgressBar
 from . import z3_preview_run_browser
+from .z3_paths import _in_campaign_step3_context
+
+
+_FREE_SOURCE_LABELS = ("Wyodrębnij tablice z materiału Z2", "Wyodrębnij tablice z własnych fotografii", "Kontynuuj pracę nad znakami")
+
+
+def _restored_free_source_index(host):
+    route = host._get_extract_entry_mode()
+    if route == "continue":
+        return 0
+    if normalize_manual_source_kind(host) == "crops":
+        return 2
+    if str(host.xml_path_var.get()).strip() or str(host.images_dir_var.get()).strip():
+        return 1
+    if str(host.preview_dir_var.get()).strip():
+        return 2
+    return 1 if route == "manual" else 0
+
+
+def _free_source_view(host):
+    return bool(getattr(host, "_free_source_active", False)) and not _in_campaign_step3_context(host)
+
+
+def _pack_visible(widget, visible, **options):
+    if visible:
+        widget.pack(**options)
+    else:
+        widget.pack_forget()
+
+
+def _choose_free_source(host, index):
+    if bool(getattr(host, "is_processing", False)):
+        return
+    host._choosing_free_source = True
+    try:
+        route = "continue" if index == 0 else "manual"
+        kind = "crops" if index == 2 else "xml"
+        previous = getattr(host, "_free_source_index", None)
+        host._free_source_index = index
+        host._free_source_details = True
+        # Reuse the native binding/reset path; only the navigation presentation differs.
+        if index != 2 and (previous != index or (index == 0 and not getattr(host, "_extract_last_source_binding_result", {}).get("ok"))):
+            from .z3_free_mode_flow import reset_extract_source_inputs
+            reset_extract_source_inputs(host)
+            host._handle_extract_entry_selection(route)
+            if route == "manual":
+                select_manual_source_kind(host, kind)
+        if index == 0 and not getattr(host, "_extract_last_source_binding_result", {}).get("ok"):
+            # Keep the source tiles visible when there is nothing to take over from Z2.
+            host._free_source_details = False
+            host._free_z2_unavailable = True
+        else:
+            host._free_z2_unavailable = False
+        if index == 2:
+            host.extract_entry_mode_var.set("manual")
+            host.extract_manual_source_kind_var.set("crops")
+            # Refresh the existing metadata inventory once on entry, never on redraw.
+            z3_preview_run_browser.refresh_preview_run_browser(host, force=True)
+    finally:
+        host._choosing_free_source = False
+    refresh_free_extract_view(host)
+
+
+def _show_free_source_tiles(host):
+    host._free_source_details = False
+    host.extract_preview_run_var.set("")
+    host._free_preview_key = None
+    refresh_free_extract_view(host)
+
+
+def _free_extract_action(host):
+    if bool(getattr(host, "is_processing", False)):
+        return
+    if host._free_source_index == 2:
+        z3_preview_run_browser.use_selected_preview_run(host)
+    elif host._is_extract_preview_ready():
+        host.go_to_substep_2()
+    else:
+        host._run_extraction()
+
+
+def _refresh_free_material_preview(host, *, existing, ready):
+    """Use the existing image browser for either source photographs or saved plates."""
+    import json
+
+    if existing:
+        candidate = z3_preview_run_browser._get_selected_candidate(host)
+        key = ("saved", str((candidate or {}).get("run_dir", "")), (candidate or {}).get("metadata_stamp"))
+    elif ready:
+        path = Path(host.preview_dir_var.get())
+        key = ("extracted", str(path))
+        candidate = None
+        if key != getattr(host, "_free_preview_key", None):
+            try:
+                metadata = json.loads((path / "metadata.json").read_text("utf-8-sig"))
+                candidate = {"metadata": metadata, "images_dir": path / "images", "plate_count": len(metadata)}
+            except (OSError, ValueError):
+                pass
+    else:
+        xml = str(host.xml_path_var.get()).strip()
+        folder = str(host.images_dir_var.get()).strip()
+        key = ("source", xml, folder)
+        candidate = None
+        if key != getattr(host, "_free_preview_key", None) and xml and folder:
+            try:
+                names = [e.get("name") for e in ET.parse(xml).getroot().iter("image") if e.get("name")]
+                candidate = {"metadata": {name: {} for name in names}, "images_dir": Path(folder),
+                             "plate_count": len(names), "source_photographs": True}
+            except (OSError, ET.ParseError):
+                pass
+    if key == getattr(host, "_free_preview_key", None):
+        return
+    host._free_preview_key = key
+    z3_preview_run_browser._render_selected_candidate(host, candidate=candidate, explicit=True)
+    host.extract_preview_run_right_title_lbl.configure(
+        text="Podgląd tablic" if existing or ready else "Podgląd fotografii źródłowych")
+
+
+def refresh_free_extract_view(host):
+    if (not _free_source_view(host) or getattr(host, "_refreshing_free_source", False)
+            or getattr(host, "_choosing_free_source", False)):
+        return
+    host._refreshing_free_source = True
+    try:
+        host.extract_workflow_shell.pack(fill=tk.X)
+        index = host._free_source_index
+        details = bool(host._free_source_details)
+        existing = index == 2
+        source_ready = bool(getattr(host, "_extract_last_source_binding_result", {}).get("ok"))
+        ready = bool(host._is_extract_preview_ready_fast()) if not existing else False
+        busy = bool(getattr(host, "is_processing", False))
+        for button in (host.extract_entry_z2_btn, host.extract_entry_xml_btn, host.extract_entry_saved_btn,
+                       host.extract_change_source_btn):
+            button.configure(state="disabled" if busy else "normal")
+        host.main_nb.tab(host.tab_extract, text="[PZ1] Przygotowanie tablic")
+        for name in ("extract_source_title_lbl", "extract_source_intro_lbl",
+                     "extract_manual_source_choice_frame", "extract_start_title_lbl", "extract_start_hint_lbl",
+                     "extract_start_header_row", "extract_start_action_desc_lbl", "extract_start_summary_frame",
+                     "extract_start_action_note_lbl", "extract_run_hint_lbl", "extract_continue_buttons_row",
+                     "extract_xml_hint_lbl", "extract_images_hint_lbl", "extract_source_fields_hint_lbl",
+                     "extract_preview_run_refresh_btn", "extract_profile_row",
+                     "annotation_run_dir_entry", "extract_continue_summary_frame",
+                     "btn_cancel_continue_extract", "extract_step_nav_row"):
+            widget = getattr(host, name, None)
+            if widget is not None:
+                widget.pack_forget()
+        host.extract_main_nav_panel.grid_remove()
+        host.extract_entry_section.pack(fill=tk.X)
+        _pack_visible(host.extract_entry_cards_frame, not details, fill=tk.X)
+        if details:
+            host.extract_change_source_btn.grid(row=1, column=0, sticky="w", padx=12, pady=10)
+        else:
+            host.extract_change_source_btn.grid_remove()
+        host.extract_entry_title_lbl.configure(text=_FREE_SOURCE_LABELS[index] if details else "Przygotuj tablice do pracy nad znakami")
+        refresh_extract_entry_cards(host)
+        _pack_visible(host.extract_source_section, details, fill=tk.X, pady=(12, 0))
+        _pack_visible(host.extract_start_section, details and not existing, fill=tk.X, pady=(12, 0))
+        _pack_visible(host.extract_continue_source_frame, index == 0 and source_ready, fill=tk.X)
+        if index == 0 and source_ready:
+            host._refresh_continue_source_summary()
+            binding = getattr(host, "_extract_last_source_binding_result", {})
+            manifest = host._load_annotation_run_manifest(Path(host.annotation_run_dir_var.get()))
+            approved = (manifest.get("derived_from_approved_only") is True
+                        and manifest.get("approved_plates") == binding.get("plate_count"))
+            count_label = "Zatwierdzone tablice" if approved else "Tablice do wyodrębnienia"
+            host.extract_z2_identity_lbl.configure(text=(
+                f"Materiał Z2: {Path(host.annotation_run_dir_var.get()).name}\n"
+                f"Fotografie: {binding.get('images_with_plates', binding.get('xml_images_total', 'brak danych'))}"
+                f" · {count_label}: {binding.get('plate_count', 'brak danych')}"))
+        _pack_visible(host.extract_source_fields_frame, index == 1, fill=tk.X)
+        _pack_visible(host.extract_preview_run_frame, existing, fill=tk.X)
+        host.source_binding_status_frame.pack_forget()  # one concise status below the action
+        if existing and details:
+            z3_preview_run_browser.refresh_preview_run_browser(host, force=False)
+        candidate = z3_preview_run_browser._get_selected_candidate(host) if existing else None
+        host.extract_saved_counts_lbl.configure(text=z3_preview_run_browser.preview_candidate_summary(candidate))
+        host.extract_preview_run_use_btn.configure(text="Przejdź do PZ2",
+            state="normal" if candidate and not busy else "disabled")
+        host.extract_preview_run_use_btn.pack(anchor=tk.W)
+        action = "Przejdź do PZ2" if ready else "Wyodrębnij tablice"
+        enabled = bool(candidate) if existing else (ready or source_ready)
+        host.btn_extract.configure(text=action,
+                                   state="normal" if enabled and not busy else "disabled")
+        _pack_visible(host.btn_ext_stop, busy, side=tk.LEFT, padx=(8, 0))
+        _pack_visible(host.ext_progress, busy, fill=tk.X, pady=(8, 4))
+        if not busy:
+            if existing:
+                message = "Wybrano zapisane tablice. Otwórz je, aby sprawdzić znaki w PZ2." if candidate else "Wybierz zapisane tablice z listy lub wskaż ich folder."
+            elif ready:
+                message = f"Wyodrębniono tablice: {host._get_extract_preview_ready_count()}. Przejdź do sprawdzania znaków w PZ2."
+            elif source_ready:
+                message = "Źródło sprawdzone. Wyodrębnij tablice do pracy nad znakami."
+            elif index == 0:
+                message = "Brak dostępnych fotografii z anotacjami w Z2. Przygotuj je w Z2 lub wybierz inne źródło powyżej."
+            else:
+                result = getattr(host, "_extract_last_source_binding_result", {}) or {}
+                message = str(result.get("message") or "Wskaż anotacje XML oraz odpowiadający im folder fotografii.")
+            host._set_inline_status_label_state(host.ext_status, text=message,
+                tone="muted" if enabled else "warning", emphasis=False)
+            failure = getattr(host, "_free_extract_failure", "")
+            if failure:
+                host._set_inline_status_label_state(host.ext_status, text=failure, tone="error", emphasis=False)
+        host.ext_status.configure(wraplength=max(280, host.extract_main_left_frame.winfo_width() - 90), justify=tk.LEFT)
+        host.extract_preview_run_right_panel.grid()
+        if details:
+            _refresh_free_material_preview(host, existing=existing, ready=ready)
+        elif getattr(host, "_free_preview_key", None) != ("entry",):
+            host._free_preview_key = ("entry",)
+            z3_preview_run_browser._render_selected_candidate(host, candidate=None, explicit=True)
+            host.extract_preview_run_right_title_lbl.configure(text="Podgląd materiału")
+    finally:
+        host._refreshing_free_source = False
+
+
+def _install_free_source_view(host):
+    if _in_campaign_step3_context(host) or hasattr(host, "extract_change_source_btn"):
+        return
+    from .z3_shared_ui import capture_z3_presentation
+    host._project_source_presentation = capture_z3_presentation(host.extract_main_left_frame.master)
+    host._free_source_active = True
+    host.btn_extract.configure(command=lambda: _free_extract_action(host))
+    # Restore the original static card styling; only native buttons are clickable.
+    template = host._extract_entry_cards["manual"]
+    card = tk.Frame(host.extract_entry_cards_frame, **{
+        key: template["frame"].cget(key) for key in (
+            "bd", "highlightthickness", "highlightbackground", "highlightcolor", "bg", "padx", "pady")})
+    card.pack(fill=tk.X, pady=(8, 0))
+    widgets = {"frame": card}
+    for name in ("badge", "title", "desc"):
+        label = tk.Label(card, **{key: template[name].cget(key) for key in (
+            "anchor", "justify", "font", "bd", "highlightthickness", "bg", "fg", "wraplength")})
+        label.pack(anchor=tk.W, fill=tk.X, pady=(8, 0) if name == "desc" else 0)
+        widgets[name] = label
+    host._free_saved_source_card = widgets
+    for parts in (*host._extract_entry_cards.values(), widgets):
+        parts["frame"].bind("<Configure>", lambda event, label=parts["desc"]:
+            label.configure(wraplength=max(240, event.width - 34)), add="+")
+    host.extract_entry_saved_btn = ttk.Button(card, text="Otwórz zapisane tablice…", command=lambda: _choose_free_source(host, 2))
+    host.extract_entry_saved_btn.pack(anchor=tk.W, pady=(10, 0))
+    host.extract_entry_z2_btn.configure(command=lambda: _choose_free_source(host, 0))
+    host.extract_entry_xml_btn.configure(command=lambda: _choose_free_source(host, 1))
+    host.extract_entry_crops_btn.pack_forget()
+    host.extract_change_source_btn = ttk.Button(host.extract_main_left_frame, text="← Wróć do ekranu początkowego", command=lambda: _show_free_source_tiles(host))
+    index = _restored_free_source_index(host)
+    host._free_source_index = index
+    host._free_source_details = False
+    if index in (1, 2):
+        host.extract_entry_mode_var.set("manual")
+        host.extract_manual_source_kind_var.set("crops" if index == 2 else "xml")
+    host.extract_source_fields_frame.configure(text=" Fotografie i anotacje ")
+    host.extract_preview_run_frame.configure(text=" Zapisane materiały: ")
+    host.extract_continue_source_frame.configure(text=" Materiał z Z2 ")
+    host.extract_continue_summary_frame.configure(text=" Pliki źródłowe ")
+    host.extract_preview_run_external_btn.configure(text="Wskaż materiał z innego folderu…",
+        command=lambda: z3_preview_run_browser.pick_external_preview_run(host, activate=False))
+    host.extract_preview_run_external_btn.pack(anchor=tk.W, before=host.extract_preview_run_actions, pady=(8, 0))
+    host.extract_saved_format_lbl = ttk.Label(host.extract_preview_run_frame,
+        text="Folder z plikiem metadata.json i podkatalogiem images.",
+        wraplength=560, justify=tk.LEFT)
+    host.extract_saved_format_lbl.pack(fill=tk.X, before=host.extract_preview_run_actions, pady=(6, 8))
+    host.extract_saved_counts_lbl = ttk.Label(host.extract_preview_run_frame, wraplength=560, justify=tk.LEFT)
+    host.extract_saved_counts_lbl.pack(fill=tk.X, before=host.extract_preview_run_actions, pady=(6, 8))
+    host.extract_z2_identity_lbl = ttk.Label(host.extract_continue_source_frame, wraplength=560, justify=tk.LEFT)
+    host.extract_z2_identity_lbl.pack(fill=tk.X)
+    from .app_tooltips import schedule_simple_tooltip, hide_simple_tooltip
+    host.extract_z2_identity_lbl.bind("<Enter>", lambda _event: schedule_simple_tooltip(
+        host.app, host.extract_z2_identity_lbl,
+        f"XML: {host.xml_path_var.get()}\nFotografie: {host.images_dir_var.get()}"))
+    host.extract_z2_identity_lbl.bind("<Leave>", lambda _event: hide_simple_tooltip(host.app))
+    from .z3_mobile_acquisition import open_crop_acquisition
+    host.extract_phone_import_btn = ttk.Button(host.extract_preview_run_frame,
+        text="Importuj zapisane tablice z telefonu…", command=lambda: open_crop_acquisition(host))
+    host.extract_phone_import_btn.pack(anchor=tk.W, pady=(18, 0))
+    # Give the material preview half of the workspace, also at 125% DPI.
+    parent = host.extract_main_left_frame.master
+    parent.grid_columnconfigure(0, weight=1, uniform="pz1")
+    parent.grid_columnconfigure(1, weight=1, uniform="pz1")
+    host.extract_main_left_frame.grid_propagate(False)
+    host.extract_main_right_frame.grid_propagate(False)
+    host.extract_left_canvas.configure(width=1)
+    host.extract_main_left_frame.configure(width=1)
+    host._extract_content_max_width = 760
+    def resize_preview(_event=None):
+        pending = getattr(host, "_free_preview_resize_after", None)
+        if pending:
+            host.frame.after_cancel(pending)
+        def redraw():
+            host._free_preview_resize_after = None
+            host._free_preview_key = None
+            refresh_free_extract_view(host)
+        host._free_preview_resize_after = host.frame.after(150, redraw)
+    host.extract_main_right_frame.bind("<Configure>", resize_preview, add="+")
+    if index == 1:
+        host.frame.after_idle(lambda: host._refresh_source_binding_status(allow_autofind=False))
+    refresh_free_extract_view(host)
+    host._free_source_presentation = capture_z3_presentation(parent)
+
+
+def _sync_source_presentation_mode(host):
+    from .z3_shared_ui import restore_z3_presentation
+    if not hasattr(host, "btn_to_detect"):
+        return
+    campaign = _in_campaign_step3_context(host)
+    if not hasattr(host, "extract_change_source_btn"):
+        if not campaign:
+            _install_free_source_view(host)
+        return
+    if campaign == (not host._free_source_active):
+        return
+    host._free_source_active = not campaign
+    restore_z3_presentation(host._project_source_presentation if campaign else host._free_source_presentation)
+    if campaign:
+        host.main_nb.tab(host.tab_extract, text="[PZ1] Wyodrębnianie zaanotowanych tablic")
+        host.extract_change_source_btn.grid_remove()
+        for widget in (host._free_saved_source_card["frame"], host.extract_z2_identity_lbl,
+                       host.extract_saved_format_lbl, host.extract_saved_counts_lbl, host.extract_phone_import_btn):
+            widget.pack_forget()
+        parent = host.extract_main_left_frame.master
+        parent.grid_columnconfigure(0, weight=0, uniform="")
+        parent.grid_columnconfigure(1, weight=1, uniform="")
+        host.extract_main_left_frame.configure(width=host._extract_left_panel_width)
+        host.extract_main_left_frame.grid_propagate(True)
+        host.extract_main_right_frame.grid_propagate(True)
+    else:
+        parent = host.extract_main_left_frame.master
+        parent.grid_columnconfigure(0, weight=1, uniform="pz1")
+        parent.grid_columnconfigure(1, weight=1, uniform="pz1")
+        host.extract_main_left_frame.grid_propagate(False)
+        host.extract_main_right_frame.grid_propagate(False)
+        host.extract_main_left_frame.configure(width=1)
+        index = _restored_free_source_index(host)
+        host._free_source_index = index
+        host._free_source_details = False
 
 
 def _is_live_widget(widget) -> bool:
@@ -348,6 +682,9 @@ def hide_campaign_detect_splash(host) -> None:
 
 
 def set_extraction_status(host, text: str, tone: str = "neutral") -> None:
+    if _free_source_view(host) and text == "Gotowy":
+        text = "Wybierz źródło tablic."
+    host._free_extract_failure = str(text) if tone == "error" else ""
     label = getattr(host, "ext_status", None)
     if not host._set_inline_status_label_state(label, text=text, tone=tone, emphasis=True):
         host._set_themed_label_state(label, text=text, tone=tone, emphasis=True)
@@ -444,8 +781,8 @@ def refresh_continue_source_summary(host) -> None:
     xml_raw = str(host.xml_path_var.get() if hasattr(host, "xml_path_var") else "").strip()
     images_raw = str(host.images_dir_var.get() if hasattr(host, "images_dir_var") else "").strip()
     has_source = bool(xml_raw or images_raw)
-    xml_text = xml_raw or "Po użyciu runu Z2 pojawi się ścieżka annotations.xml."
-    images_text = images_raw or "Po użyciu runu Z2 pojawi się katalog obrazów źródłowych."
+    xml_text = xml_raw or "Nie wskazano pliku anotacji XML."
+    images_text = images_raw or "Nie wskazano folderu fotografii."
     tone = "success" if bool(getattr(host, "_extract_last_source_binding_result", {}).get("ok")) else ("muted" if has_source else "warning")
 
     for label, text in (
@@ -461,6 +798,9 @@ def refresh_continue_source_summary(host) -> None:
 
 
 def refresh_extract_action_state(host, *, lightweight: bool = False) -> None:
+    if _free_source_view(host):
+        refresh_free_extract_view(host)
+        return
     btn = getattr(host, "btn_extract", None)
     if btn is None:
         return
@@ -523,6 +863,9 @@ def refresh_extract_action_state(host, *, lightweight: bool = False) -> None:
 
 
 def refresh_extract_continue_action_visibility(host) -> None:
+    if _free_source_view(host):
+        refresh_free_extract_view(host)
+        return
     route = host._get_extract_entry_mode() if hasattr(host, "_get_extract_entry_mode") else ""
     continue_mode = bool(route == "continue")
 
@@ -775,23 +1118,18 @@ def set_extract_start_summary_rows(host, rows: list[tuple[str, ...]]) -> None:
 
 
 def bind_extract_entry_card(host, card_widget, mode: str) -> None:
-    def _select(_event=None, selected_mode=mode):
-        host._handle_extract_entry_selection(selected_mode)
-        return "break"
+    """Keep the existing entry hook, but make descriptions non-interactive.
 
-    def _hover(enabled: bool):
-        host._extract_entry_hover_mode = mode if enabled else None
-        host._refresh_extract_entry_cards()
-
+    Native child buttons own their actions and keyboard bindings. Do not bind
+    navigation to a surrounding frame or recursively to its labels.
+    """
+    if not isinstance(card_widget,(tk.Frame,tk.Label)):
+        return
+    for sequence in ('<Button-1>','<Enter>','<Leave>'):
+        card_widget.unbind(sequence)
+    card_widget.configure(cursor='',takefocus=0)
     for widget in card_widget.winfo_children():
-        host._bind_extract_entry_card(widget, mode)
-
-    try:
-        card_widget.bind("<Button-1>", _select, add="+")
-        card_widget.bind("<Enter>", lambda _event: _hover(True), add="+")
-        card_widget.bind("<Leave>", lambda _event: _hover(False), add="+")
-    except Exception:
-        pass
+        bind_extract_entry_card(host,widget,mode)
 
 
 def refresh_extract_entry_cards(host) -> None:
@@ -800,15 +1138,11 @@ def refresh_extract_entry_cards(host) -> None:
         return
 
     palette = getattr(host.app, "palette", {})
-    selected_mode = host._get_extract_entry_mode()
-    hover_mode = getattr(host, "_extract_entry_hover_mode", None)
     panel_alt = palette.get("panel_alt", palette.get("panel", "#252526"))
-    hover_bg = palette.get("button_hover", panel_alt)
     border = palette.get("panel_border", palette.get("border", "#3c3c3c"))
     fg = palette.get("fg", "#f3f3f3")
     muted = palette.get("muted", "#c7c7c7")
     success = palette.get("success", fg)
-    selected_bg = blend_hex_colors(panel_alt, hover_bg, 0.42)
 
     try:
         preview_ready = bool(host._is_extract_preview_ready_fast())
@@ -816,32 +1150,51 @@ def refresh_extract_entry_cards(host) -> None:
         preview_ready = False
     source_ready = bool(getattr(host, "_extract_last_source_binding_result", {}).get("ok"))
 
+    if _free_source_view(host) and hasattr(host, "_free_saved_source_card"):
+        cards = dict(cards, saved=host._free_saved_source_card)
+        captions = {
+            "continue": ("MATERIAŁ Z Z2", "Wyodrębnij tablice z materiału Z2",
+                "Fotografie i anotacje wybrane w Z2 → wycinki tablic do pracy nad znakami."),
+            "manual": ("WŁASNE FOTOGRAFIE I XML", "Wyodrębnij tablice z własnych fotografii",
+                "Folder fotografii i zgodne anotacje XML → nowe wycinki tablic."),
+            "saved": ("ZAPISANE TABLICE", "Kontynuuj pracę nad znakami",
+                "Otwórz wyodrębnione tablice wraz z zapisanymi anotacjami znaków."),
+        }
+        if getattr(host, "_free_z2_unavailable", False):
+            captions["continue"] = ("BRAK MATERIAŁU Z Z2", captions["continue"][1],
+                "Brak dostępnych fotografii z anotacjami w Z2. Otwórz materiał w Z2 lub wybierz inne źródło poniżej.")
+        for key, widgets in cards.items():
+            for name in ("frame", "badge", "title", "desc"):
+                widgets[name].configure(bg=panel_alt, highlightbackground=border, highlightcolor=border)
+            badge, title, description = captions[key]
+            widgets["badge"].configure(text=badge, fg=muted)
+            widgets["title"].configure(text=title, fg=fg)
+            widgets["desc"].configure(text=description, fg=muted,
+                wraplength=max(240, widgets["frame"].winfo_width() - 34))
+        host.extract_entry_crops_btn.pack_forget()
+        return
+
     descriptions = {
         "manual": (
-            "Wybierz gotowy run wyodrębnionych tablic albo użyj annotations.xml "
-            "i obrazów źródłowych. Gotowe tablice mogą przejść bezpośrednio do PZ2."
+            "Przygotuj nowe wycinki z fotografii i anotacji XML albo otwórz tablice wyodrębnione wcześniej."
         ),
         "continue": (
-            "Tablice są już wyodrębnione. Otwórz kafel, aby zobaczyć tabelę "
-            "przejętego runu i wynik wyodrębniania."
+            "Tablice są już wyodrębnione. Przycisk poniżej otwiera źródło i wynik wyodrębniania."
             if preview_ready
             else (
                 "Przejmij potwierdzony run Z2. PZ1 pokaże tabelę źródła i pozwoli "
                 "wyodrębnić tablice do PZ2."
                 if source_ready
                 else (
-                    "Przejmij aktywny albo ostatni run anotacji Z2. "
-                    "W tym torze nie wskazujesz ręcznie folderu runu, XML ani obrazów."
+                    "Użyj fotografii i anotacji wybranych w Z2. Następny widok pokaże źródło oraz przycisk wyodrębniania tablic."
                 )
             )
         ),
     }
 
     for mode, widgets in cards.items():
-        is_selected = mode == selected_mode
-        is_hovered = mode == hover_mode
-        card_bg = selected_bg if is_selected else (hover_bg if is_hovered else panel_alt)
-        desc_fg = fg if is_selected else muted
+        card_bg = panel_alt
+        desc_fg = muted
 
         for widget_name in ("frame", "badge", "title", "desc"):
             widget = widgets.get(widget_name)
@@ -937,7 +1290,7 @@ def set_extract_workflow_step(host, step: str, *, refresh: bool = True) -> None:
 
 
 def persist_step3_extract_state(host) -> None:
-    if not CAMPAIGN.get_active_project_name():
+    if not in_campaign_context(host):
         return
 
     try:
@@ -997,7 +1350,7 @@ def sync_campaign_step3_artifact_registry(
     xml_path: str = "",
     images_dir: str = "",
 ) -> None:
-    if not CAMPAIGN.get_active_project_name():
+    if not in_campaign_context(host):
         return
 
     try:
@@ -1032,7 +1385,7 @@ def sync_campaign_step3_artifact_registry(
 
 
 def sync_campaign_step3_preview_artifact_registry(host, preview_dir) -> None:
-    if not CAMPAIGN.get_active_project_name():
+    if not in_campaign_context(host):
         return
 
     try:
@@ -1092,7 +1445,7 @@ def sync_campaign_step3_preview_artifact_registry(host, preview_dir) -> None:
 
 
 def restore_step3_extract_state_from_project(host) -> None:
-    if not CAMPAIGN.get_active_project_name():
+    if not in_campaign_context(host):
         return
 
     try:
@@ -1207,7 +1560,7 @@ def load_annotation_run_manifest(host, run_dir: Path) -> dict:
 
 
 def get_campaign_iteration_artifact_bundle() -> dict:
-    if not CAMPAIGN.get_active_project_name():
+    if not in_campaign_context(host):
         return {}
 
     try:
@@ -1368,6 +1721,12 @@ def set_pending_z2_annotation_source(host, *, xml_path: str = "", images_dir: st
         "xml_path": candidate_xml,
         "images_dir": candidate_images,
     }
+    if not _in_campaign_step3_context(host):
+        # An explicit handoff selects the source form, regardless of a previous
+        # saved-material inspection. The native source binder still validates it.
+        host._free_source_index = 0
+        host._free_source_details = True
+        host._free_preview_key = None
     host._refresh_extract_workflow_ui()
 
 
@@ -1469,6 +1828,8 @@ def get_preferred_z2_source_candidate(host) -> dict | None:
                 ),
             }
 
+    if not in_campaign_context(host):
+        return None
     registry_candidate = host._get_registry_preferred_step3_source_candidate()
     if registry_candidate:
         return registry_candidate
@@ -1528,6 +1889,9 @@ def use_z2_source_on_demand(host, *, notify_on_failure: bool = True, advance_to_
     except Exception:
         pass
     validation = host._refresh_source_binding_status(allow_autofind=True)
+    # Binding suppresses the variable traces. Update these values immediately,
+    # also when navigation/layout refresh is deferred or another entry calls us.
+    refresh_continue_source_summary(host)
     success = bool(validation.get("ok"))
 
     if advance_to_start and success:
@@ -1572,13 +1936,16 @@ def schedule_extract_workflow_refresh(host, delay_ms: int = 0) -> None:
 
 
 def show_extract_completed_modal(host, plate_count: int, run_dir: Path) -> None:
+    if _free_source_view(host):
+        refresh_free_extract_view(host)
+        return
     try:
         parent = host.frame.winfo_toplevel()
     except Exception:
         parent = getattr(host.app, "root", None)
 
     try:
-        in_campaign = bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        in_campaign = in_campaign_context(host)
         if in_campaign:
             tail = (
                 "Zatwierdź powyższą pracę przyciskiem w lewym dolnym rogu. "
@@ -1607,7 +1974,7 @@ def show_extract_completed_modal(host, plate_count: int, run_dir: Path) -> None:
 
 def _campaign_step3_context_active(host) -> bool:
     try:
-        return bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        return in_campaign_context(host)
     except Exception:
         return False
 
@@ -1897,8 +2264,18 @@ def select_manual_source_kind(host, kind: str) -> None:
         pass
 
 
+def open_manual_extraction_source(host,kind):
+    """Direct entry into the existing source workflow; never run extraction here."""
+    host._handle_extract_entry_selection('manual')
+    select_manual_source_kind(host,kind)
+
+
 def refresh_extract_workflow_ui(host):
     self = host
+    _sync_source_presentation_mode(host)
+    if _free_source_view(host):
+        refresh_free_extract_view(host)
+        return
     workflow_vm = self._get_step3_extract_workflow_view_model()
     route = workflow_vm.route
 
@@ -2341,7 +2718,7 @@ def _register_completed_pz1_run_in_az_registry(
 
         project_id = None
         iteration_num = None
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(host).project or "").strip()
         in_campaign = bool(
             getattr(host, "_step3_linear_mode", False)
             and active_project
@@ -2437,7 +2814,7 @@ def run_extraction(host) -> None:
             return
         if bool(getattr(self, "_campaign_detect_splash_visible", False)):
             try:
-                if getattr(self, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name():
+                if in_campaign_context(self):
                     self.go_to_substep_2(force=True)
                     return
             except Exception:
@@ -2516,6 +2893,7 @@ def run_extraction(host) -> None:
     xml_path = Path(self.xml_path_var.get().strip())
     images_dir = Path(self.images_dir_var.get().strip())
     session_token = self._project_reset_token
+    operation_context = resolve_work_context(self)
 
     if not xml_path.exists() or not images_dir.exists():
         message = "Brak plików wejściowych. annotations.xml i katalog obrazów muszą pochodzić z tego samego zestawu."
@@ -2599,7 +2977,6 @@ def run_extraction(host) -> None:
     self.btn_ext_stop.config(state=tk.NORMAL)
     self.is_processing = True
     self._set_extraction_status("Start wyodrębniania...", "neutral")
-    interpolation = self.interpolation_var.get()
 
     def present_progress(processed, total, plates, phase):
         percent = min(99.0, 99.0 * processed / max(1, total))
@@ -2651,6 +3028,7 @@ def run_extraction(host) -> None:
             processed = 0
 
             for img_name, img_el in xml_images.items():
+                require_same_context(self, operation_context)
                 if (not self.is_processing) or session_token != self._project_reset_token:
                     break
                 img_path = images_dir / img_name
@@ -2680,7 +3058,7 @@ def run_extraction(host) -> None:
                         rectify=True,
                         do_deskew=False,
                         enhance_contrast=False,
-                        interpolation=interpolation
+                        interpolation='linear',
                     )
 
                 processed += 1
@@ -2689,13 +3067,13 @@ def run_extraction(host) -> None:
             progress.publish(processed, total, generator.plate_counter, "save")
             generator.save_metadata()
             generated_count = int(getattr(generator, "plate_counter", 0) or 0)
+            require_same_context(self, operation_context)
             if generated_count > 0:
                 self._write_extract_source_manifest(run_dir, plate_count=generated_count)
             merge_summary = {"matched": 0, "total": 0}
             try:
                 in_campaign_reextract = bool(
-                    getattr(self, "_step3_linear_mode", False)
-                    and CAMPAIGN.get_active_project_name()
+                    in_campaign_context(self)
                 )
                 merge_summary = self._merge_reextract_seed_metadata_into_preview(
                     run_dir,
@@ -2710,14 +3088,13 @@ def run_extraction(host) -> None:
                 _register_completed_pz1_run_in_az_registry(
                     self,
                     run_dir,
-                    interpolation=interpolation,
+                    interpolation='linear',
                     source_at_ref=str(xml_path),
                 )
 
             if self.is_processing and session_token == self._project_reset_token:
                 campaign_step3_active = bool(
-                    getattr(self, "_step3_linear_mode", False)
-                    and CAMPAIGN.get_active_project_name()
+                    in_campaign_context(self)
                 )
                 campaign_below_minimum = bool(
                     campaign_step3_active
@@ -2754,6 +3131,7 @@ def run_extraction(host) -> None:
                     except Exception:
                         pass
                     def _commit_preview_and_open_pz2(path=run_dir):
+                        require_same_context(self, operation_context)
                         preview_dir_raw = str(path or "").strip()
                         if preview_dir_raw:
                             try:
@@ -2967,7 +3345,7 @@ def build_extraction_tab(host, parent, SlimProgressBar, nav_button_width):
     self.extract_entry_title_lbl = SectionHeaderLabel(
         self.extract_entry_section,
         self.app,
-        text="Jak chcesz wejść do PZ1?",
+        text="Przygotuj tablice do pracy nad znakami",
     )
     self.extract_entry_title_lbl.pack(anchor=tk.W, fill=tk.X, pady=(4, 10))
 
@@ -2991,7 +3369,7 @@ def build_extraction_tab(host, parent, SlimProgressBar, nav_button_width):
         bg=card_bg,
         padx=14,
         pady=12,
-        cursor="hand2",
+        cursor="",
     )
     continue_card.pack(fill=tk.X, pady=(0, 8))
     continue_badge = tk.Label(
@@ -3007,7 +3385,7 @@ def build_extraction_tab(host, parent, SlimProgressBar, nav_button_width):
     continue_badge.pack(anchor=tk.W, fill=tk.X)
     continue_title = tk.Label(
         continue_card,
-        text="Kontynuuj na runie anotacji",
+        text="Wyodrębnianie z fotografii anotowanych w Z2",
         anchor="w",
         justify=tk.LEFT,
         font=("Segoe UI Semibold", 11),
@@ -3040,7 +3418,7 @@ def build_extraction_tab(host, parent, SlimProgressBar, nav_button_width):
         bg=card_bg,
         padx=14,
         pady=12,
-        cursor="hand2",
+        cursor="",
     )
     manual_card.pack(fill=tk.X)
     manual_badge = tk.Label(
@@ -3056,7 +3434,7 @@ def build_extraction_tab(host, parent, SlimProgressBar, nav_button_width):
     manual_badge.pack(anchor=tk.W, fill=tk.X)
     manual_title = tk.Label(
         manual_card,
-        text="Wskaż własne źródło",
+        text="Fotografie z XML lub gotowe wycinki",
         anchor="w",
         justify=tk.LEFT,
         font=("Segoe UI Semibold", 11),
@@ -3098,14 +3476,16 @@ def build_extraction_tab(host, parent, SlimProgressBar, nav_button_width):
     self._bind_extract_entry_card(manual_card, "manual")
     self._paint_extract_entry_cards_first()
 
-    from .z3_mobile_acquisition import open_crop_acquisition
-
-    self.mobile_acquisition_btn = ttk.Button(
-        self.extract_entry_section,
-        text="Akwizycja Androida",
-        command=lambda: open_crop_acquisition(self),
-    )
-    self.mobile_acquisition_btn.pack(anchor=tk.W, pady=(12, 0))
+    # These three native buttons are the only source-selection actions.
+    self.extract_entry_z2_btn=ttk.Button(continue_card,text='Przygotuj tablice z Z2…',
+        command=lambda:self._handle_extract_entry_selection('continue'))
+    self.extract_entry_z2_btn.pack(anchor=tk.W,pady=(10,0))
+    self.extract_entry_xml_btn=ttk.Button(manual_card,text='Fotografie + anotacje XML…',
+        command=lambda:open_manual_extraction_source(self,'xml'))
+    self.extract_entry_xml_btn.pack(anchor=tk.W,pady=(10,0))
+    self.extract_entry_crops_btn=ttk.Button(manual_card,text='Otwórz gotowe tablice…',
+        command=lambda:open_manual_extraction_source(self,'crops'))
+    self.extract_entry_crops_btn.pack(anchor=tk.W,pady=(6,0))
 
     self.extract_source_section = ttk.Frame(self.extract_workflow_shell_inner, style="Panel.TFrame")
     self.extract_source_section.pack(fill=tk.X, pady=(18, 0))
@@ -3287,6 +3667,12 @@ def build_extraction_tab(host, parent, SlimProgressBar, nav_button_width):
     self.extract_manual_xml_btn.grid(
         row=0, column=1, sticky="ew", padx=(6, 0)
     )
+    from .z3_mobile_acquisition import open_crop_acquisition
+    self.mobile_acquisition_btn=ttk.Menubutton(self.extract_manual_source_choice_frame,text='Inne źródła')
+    self.mobile_acquisition_menu=tk.Menu(self.mobile_acquisition_btn,tearoff=False)
+    self.mobile_acquisition_menu.add_command(label='Importuj zapisane wycinki z telefonu…',command=lambda:open_crop_acquisition(self))
+    self.mobile_acquisition_btn.configure(menu=self.mobile_acquisition_menu)
+    self.mobile_acquisition_btn.pack(anchor=tk.W,pady=(10,0))
 
     self.extract_preview_run_frame = ttk.LabelFrame(
         self.extract_source_section,
@@ -3736,6 +4122,8 @@ def build_extraction_tab(host, parent, SlimProgressBar, nav_button_width):
 
     self.extract_start_actions_row = tk.Frame(self.extract_start_actions_panel, bg=action_panel_fill, bd=0, highlightthickness=0)
     self.extract_start_actions_row.pack(anchor=tk.W, fill=tk.X)
+    profile_row=ttk.Frame(self.extract_start_actions_panel)
+    self.extract_profile_row = profile_row
 
     self.btn_extract = ttk.Button(
         self.extract_start_actions_row,
@@ -3992,6 +4380,7 @@ def build_extraction_tab(host, parent, SlimProgressBar, nav_button_width):
     HELP.bind_help(self.extract_step_next_btn, "t2_extract_nav")
     HELP.bind_help(self.btn_back_to_wizard_step3, "t2_extract_nav")
     HELP.bind_help(self.btn_to_detect, "t2_to_dataset")
+    _install_free_source_view(self)
     try:
         self._refresh_extract_workflow_ui()
         if not str(self.extract_workflow_shell.winfo_manager()):

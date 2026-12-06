@@ -36,7 +36,8 @@ def dataset_scene_hashes(root: Path, paths: list[Path], *, role="plate") -> dict
 
 
 def assign_scene_splits(items: list[dict], ratios: dict, *, seed: int = 42,
-                        source_hashes: dict[Path, str] | None = None) -> tuple[dict, dict]:
+                        source_hashes: dict[Path, str] | None = None,
+                        source_groups: dict | None = None) -> tuple[dict, dict]:
     """Preserve every sample; assign connected exact/source identities together."""
     if (not ratios or set(ratios) - {"train", "val", "test"}
             or any(not math.isfinite(float(v)) or float(v) < 0 for v in ratios.values())
@@ -62,6 +63,10 @@ def assign_scene_splits(items: list[dict], ratios: dict, *, seed: int = 42,
         source = declared or artifact
         left, right = find(artifact), find(source)
         parent[max(left, right)] = min(left, right)
+        for kind, group in (source_groups or {}).get(source, {}).items():
+            if kind not in ('dataset_group','session_group'):continue
+            left,right=find(source),find(kind+':'+str(group))
+            parent[max(left,right)]=min(left,right)
         prepared.append({**item, "artifact_sha256": artifact, "source_image_sha256": source,
                          "source_identity_known": bool(declared)})
     groups = {}
@@ -94,6 +99,14 @@ def assign_scene_splits(items: list[dict], ratios: dict, *, seed: int = 42,
                 **({"source_image_sha256": row["source_image_sha256"]} if row["source_identity_known"] else {}),
                 "artifact_sha256": row["artifact_sha256"]})
     return split_items, manifest
+
+
+def scene_groups(root):
+    from ..ranking.scene_classification import read, FILENAME
+    root=Path(root)
+    for folder in (root,root.parent):
+        if (folder/FILENAME).is_file():return read(folder/FILENAME).get('groups_by_sha256',{})
+    return {}
 
 
 def check_new_split_destination(source: Path, output: Path):

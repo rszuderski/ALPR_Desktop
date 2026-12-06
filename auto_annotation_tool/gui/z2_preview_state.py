@@ -279,7 +279,7 @@ def _preview_list_item_text(
     quality = self._get_preview_annotation_quality_summary(ann)
     metrics_prefix = ""
     if int(quality.get("plate_count", 0) or 0) > 0:
-        metric_parts = [f"D{float(quality.get('min_confidence', 0.0) or 0.0):.2f}"]
+        metric_parts = (["Ręczna"] if all(_plate_detection_is_manual(d) for d in self._get_plate_detections(ann)) else [f"D{float(quality.get('min_confidence', 0.0) or 0.0):.2f}"])
         if int(quality.get("fit_count", 0) or 0) > 0:
             metric_parts.append(f"F{float(quality.get('min_fit_score', 0.0) or 0.0):.2f}")
         metrics_prefix = f"{' '.join(metric_parts)} | "
@@ -396,8 +396,8 @@ def _build_preview_list_render_state_cache(
             status_text = "A"
             bucket = "auto"
         else:
-            status_text = "--"
-            bucket = "problem"
+            status_text = "--" if annotation_has_processing_problem(ann) else "Do oznaczenia"
+            bucket = "problem" if annotation_has_processing_problem(ann) else "pending"
 
         cache[id(ann)] = {
             "approved": approved,
@@ -490,6 +490,13 @@ def _preview_annotation_origin_tag(self, ann) -> str:
     return "--"
 
 
+def annotation_has_processing_problem(ann):
+    """Unknown/unprocessed input is not a failed inference or a bad annotation."""
+    status=getattr(ann,'status',None)
+    name=str(getattr(status,'name',status) or '').upper()
+    return name in {'NO_VEHICLE','NO_PLATE','PARTIAL_PLATE','MULTIPLE_VEHICLES','ERROR'}
+
+
 def _preview_annotation_status_tag(self, ann) -> str:
     cached_state = self._get_preview_list_render_state(ann)
     if cached_state is not None:
@@ -503,7 +510,7 @@ def _preview_annotation_status_tag(self, ann) -> str:
         if origin_tag in {"M", "A"}:
             return f"{origin_tag}|OK"
         return "OK"
-    return origin_tag
+    return 'Do oznaczenia' if origin_tag=='--' and not annotation_has_processing_problem(ann) else origin_tag
 
 
 def _preview_annotation_has_auto_plate(self, ann) -> bool:
@@ -1919,6 +1926,9 @@ def _mark_preview_image_dirty(
     versions[ann.filename] = int(versions.get(ann.filename, 0)) + 1
     was_dirty = ann.filename in self._preview_dirty_images
     self._preview_dirty_images.add(ann.filename)
+    # Fast edits used to skip all header/right-panel refreshes until navigation.
+    from .z2_gt_review import schedule_annotation_state_refresh
+    schedule_annotation_state_refresh(self)
     if refresh_list and not was_dirty:
         self._refresh_preview_list(preserve_selection=True, render_current=False)
     elif not was_dirty and refresh_row:

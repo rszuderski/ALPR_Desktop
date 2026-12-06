@@ -27,6 +27,9 @@ def test_geometry_fastpath_contract():
     ) is False
     assert _profile_has_geometry_effect(
         AugmentationProfile(task_target="plate", rotation_limit=1.0).normalized()
+    ) is False
+    assert _profile_has_geometry_effect(
+        AugmentationProfile(task_target="char", rotation_limit=1.0).normalized()
     ) is True
 
 def test_cuda_scene_backend_is_present():

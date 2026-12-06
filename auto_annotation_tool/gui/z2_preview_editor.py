@@ -2796,6 +2796,7 @@ def _commit_new_preview_polygon(self):
     )
     new_det.attributes["manually_edited"] = "true"
     new_det.attributes["manual_source"] = "preview"
+    new_det.attributes["annotation_origin"] = "manual"
     finalize_manual_geometry(new_det, fixed_points, image_size=(ann.width, ann.height))
     ann.detections.append(new_det)
     try:

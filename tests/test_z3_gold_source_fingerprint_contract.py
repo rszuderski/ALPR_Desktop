@@ -126,7 +126,7 @@ def test_export_runtime_persists_gold_source_fingerprint():
 
     source = Path(gold.__file__).read_text(encoding="utf-8-sig")
     start = source.index("def run_yolo_gold_export(")
-    end = source.index("\ndef run_pz3_existing_dataset_split(", start)
+    end = source.index("\ndef normalize_classification_char_crop_bbox(", start)
     body = source[start:end]
 
     assert "build_gold_source_contract_fingerprint(" in body

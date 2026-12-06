@@ -89,10 +89,12 @@ class Step4AugmentationModal:
         target: str,
         profile: AugmentationProfile,
         sample_images: list[Path] | None = None,
+        annotation_source=None,
         sample_pool_limit: int | None = None,
         install_callback=None,
     ):
         self.master = master
+        self.annotation_source=annotation_source
         self.target = CONFIG.normalize_task_target(target)
         self.initial_profile = (profile or AugmentationProfile()).normalized()
         self.sample_images = []
@@ -130,6 +132,9 @@ class Step4AugmentationModal:
         self._memory_snapshot: dict = {}
 
         self.window = tk.Toplevel(master)
+        from ..training.resource_monitor import desktop_resource_sampler
+        self._shared_resources=desktop_resource_sampler(self.window)
+        self._shared_resources.subscribe(self.window,self._receive_resources)
         self.window.title("Syntetyczne zwiększanie datasetu")
         self._configure_modal_window(master)
         self.window.geometry("980x720")
@@ -137,6 +142,8 @@ class Step4AugmentationModal:
         self.window.protocol("WM_DELETE_WINDOW", self._cancel)
         self.window.bind("<Escape>", self._on_escape_key, add="+")
         self.window.bind("<Tab>", self._on_tab_key, add="+")
+        self.window.bind('<FocusOut>', self._on_preview_focus_out, add='+')
+        self.window.bind('<Unmap>', self._on_preview_unmap, add='+')
         self.window.bind("<Return>", self._on_enter_key, add="+")
         self.window.bind("<KP_Enter>", self._on_enter_key, add="+")
         self.window.bind("<space>", self._on_space_key, add="+")
@@ -183,6 +190,24 @@ class Step4AugmentationModal:
         )
         self.scene_summary_var = tk.StringVar(value="")
         self.rotation_var = tk.DoubleVar(value=float(self.initial_profile.rotation_limit or 0.0))
+        self.geometry_scale_var = tk.DoubleVar(value=self.initial_profile.geometry_scale)
+        self.mz_work_area_mode_var=tk.StringVar(value=self.initial_profile.mz_work_area_mode)
+        self.mz_work_area_policy_var=tk.StringVar(value=self.initial_profile.mz_work_area_policy)
+        self.mz_work_area_margin_var=tk.StringVar(value=str(self.initial_profile.mz_work_area_margin_px))
+        self.mz_work_area_width_var=tk.StringVar(value=str(self.initial_profile.mz_work_area_width))
+        self.mz_work_area_height_var=tk.StringVar(value=str(self.initial_profile.mz_work_area_height))
+        self.mz_work_area_size_var=tk.StringVar(value='Wymiary wyniku pojawią się po renderowaniu.')
+        self.mz_work_area_mode_var.trace_add('write',lambda *_: self._update_mz_work_area_controls())
+        self.perspective_horizontal_var = tk.DoubleVar(value=self.initial_profile.perspective_horizontal)
+        self.perspective_vertical_var = tk.DoubleVar(value=self.initial_profile.perspective_vertical)
+        self.detail_scale_var = tk.DoubleVar(value=self.initial_profile.detail_scale)
+        self.mz_geometry_on_crop_var = tk.BooleanVar(value=self.initial_profile.mz_geometry_on_crop)
+        self.geometry_annotations_var = tk.BooleanVar(value=True)
+        self.geometry_translate_x_var=tk.DoubleVar(value=self.initial_profile.geometry_translate_x)
+        self.geometry_translate_y_var=tk.DoubleVar(value=self.initial_profile.geometry_translate_y)
+        self.geometry_border_var=tk.StringVar(value=self.initial_profile.geometry_border)
+        self._geometry_source_status = {}
+        self._geometry_source_path = ''
         self.brightness_var = tk.DoubleVar(value=float(self.initial_profile.brightness_limit or 0.0))
         self.contrast_var = tk.DoubleVar(value=float(getattr(self.initial_profile, "contrast_limit", 0.0) or 0.0))
         initial_saturation = getattr(self.initial_profile, "saturation_limit", 1.0)
@@ -254,13 +279,13 @@ class Step4AugmentationModal:
             value=(
                 bool(getattr(self.initial_profile, "scene_plate_texture_enabled", True))
                 if self.target != "plate"
-                else False
+                else True
             )
         )
 
         def _default_plate_world(norm_x: float, norm_y: float, scale: float = 1.0) -> tuple[float, float]:
             plate_w = max(0.25, min(3.0, float(self.scene_plate_width_var.get() or 1.0)))
-            plate_h = max(0.08, min(1.2, float(self.scene_plate_height_var.get() or 0.24)))
+            plate_h = self._scene_plate_size()[1]
             return (float(norm_x) - 0.5) * plate_w * scale, (0.5 - float(norm_y)) * plate_h * scale
 
         def _world_or_default(name: str, default: float) -> float:
@@ -498,6 +523,7 @@ class Step4AugmentationModal:
         self._build()
         self._bind_fullscreen_preview_tab_toggle()
         self._bind_realtime_preview()
+        self.mz_geometry_on_crop_var.trace_add('write',lambda *_:self.window.after_idle(self._refresh_geometry_inspector))
         self._refresh_dependency_status()
         self._center_window_on_master()
         self._refresh_preview()
@@ -618,118 +644,6 @@ class Step4AugmentationModal:
         self._build_compact_layout()
         return
 
-        outer = ttk.Frame(self.window, padding=14)
-        outer.pack(fill=tk.BOTH, expand=True)
-
-        title = ttk.Label(
-            outer,
-            text="Syntetyczne zwiększanie datasetu",
-            font=("Segoe UI", 14, "bold"),
-        )
-        title.pack(anchor=tk.W)
-
-        intro = ttk.Label(
-            outer,
-            text=(
-                "Syntetyczne powiększanie zbioru bazuje na efekcie bazowym, "
-                "który dostrajasz w edytorze efektów. Program zapisze dodatkowe obrazy "
-                "do splitu train; val i test pozostają bez zmian, żeby ocena modelu była uczciwa. "
-                "Warianty nie będą kopią 1:1 ustawień z podglądu: dla każdego nowego zdjęcia "
-                "zostanie dodany kontrolowany rozrzut parametrów liczony od cech bazowych."
-            ),
-            justify=tk.LEFT,
-            wraplength=920,
-        )
-        intro.pack(anchor=tk.W, pady=(4, 10))
-
-        dep_row = ttk.Frame(outer)
-        dep_row.pack(fill=tk.X, pady=(0, 10))
-        self.dep_status_lbl = ttk.Label(dep_row, text="Albumentations: sprawdzam...")
-        self.dep_status_lbl.pack(side=tk.LEFT)
-        self.dep_install_btn = ttk.Button(dep_row, text="Doinstaluj", command=self._install_dependency)
-        self.dep_install_btn.pack(side=tk.LEFT, padx=(10, 0))
-
-        dataset_settings = ttk.LabelFrame(outer, text=" Parametry datasetu ", padding=10)
-        dataset_settings.pack(fill=tk.X, pady=(0, 10))
-        ttk.Label(dataset_settings, text="Losowa próbka obrazów źródłowych").grid(row=0, column=0, sticky=tk.W, padx=(0, 6), pady=3)
-        ttk.Spinbox(dataset_settings, from_=1, to=self.sample_pool_limit, textvariable=self.sample_var, width=8).grid(row=0, column=1, sticky=tk.W, pady=3)
-        ttk.Label(dataset_settings, text="Liczba dodatkowych obrazów train").grid(row=0, column=2, sticky=tk.W, padx=(18, 6), pady=3)
-        ttk.Spinbox(dataset_settings, from_=0, to=100000, textvariable=self.extra_var, width=8).grid(row=0, column=3, sticky=tk.W, pady=3)
-        if self.target == "plate":
-            ttk.Label(dataset_settings, text="Nazwa klasy YOLO").grid(row=2, column=0, sticky=tk.W, padx=(0, 6), pady=(8, 0))
-            ttk.Entry(dataset_settings, textvariable=self.class_var, width=18).grid(row=2, column=1, sticky=tk.W, pady=(8, 0))
-            ttk.Label(dataset_settings, text="Np. plate albo pl.").grid(row=2, column=2, columnspan=2, sticky=tk.W, padx=(18, 0), pady=(8, 0))
-        else:
-            ttk.Label(
-                dataset_settings,
-                text="Klasy znaków pozostają zgodne z data.yaml wybranego datasetu.",
-            ).grid(row=2, column=0, columnspan=4, sticky=tk.W, pady=(8, 0))
-        dataset_settings.columnconfigure(3, weight=1)
-
-        image_settings = ttk.LabelFrame(outer, text=" Parametry obrazu ", padding=10)
-        image_settings.pack(fill=tk.X, pady=(0, 10))
-        ttk.Label(
-            image_settings,
-            text="Te parametry zmieniają wygląd syntetycznych obrazów, ale nie liczbę pozycji w datasecie.",
-            justify=tk.LEFT,
-            wraplength=880,
-        ).grid(row=0, column=0, columnspan=6, sticky=tk.EW, pady=(0, 8))
-        ttk.Label(image_settings, text="Obrót").grid(row=1, column=0, sticky=tk.W, padx=(0, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=-15, to=15, increment=1, textvariable=self.rotation_var, width=6).grid(row=1, column=1, sticky=tk.W, pady=3)
-        ttk.Label(image_settings, text="Jasność").grid(row=1, column=2, sticky=tk.W, padx=(18, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=0.0, to=0.25, increment=0.01, textvariable=self.brightness_var, width=8).grid(row=1, column=3, sticky=tk.W, pady=3)
-        ttk.Label(image_settings, text="Siła szumu").grid(row=1, column=4, sticky=tk.W, padx=(18, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=0.0, to=0.08, increment=0.005, textvariable=self.noise_var, width=8).grid(row=1, column=5, sticky=tk.W, pady=3)
-        ttk.Label(image_settings, text="Kontrast").grid(row=2, column=0, sticky=tk.W, padx=(0, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=0.0, to=0.25, increment=0.01, textvariable=self.contrast_var, width=8).grid(row=2, column=1, sticky=tk.W, pady=3)
-        ttk.Label(image_settings, text="Nasycenie").grid(row=2, column=2, sticky=tk.W, padx=(18, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=0.0, to=3.0, increment=0.01, textvariable=self.saturation_var, width=8).grid(row=2, column=3, sticky=tk.W, pady=3)
-        ttk.Label(image_settings, text="Rozmycie").grid(row=2, column=4, sticky=tk.W, padx=(18, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=0.0, to=1.0, increment=0.05, textvariable=self.blur_strength_var, width=8).grid(row=2, column=5, sticky=tk.W, pady=3)
-        ttk.Label(image_settings, text="Ziarno/deszcz").grid(row=3, column=0, sticky=tk.W, padx=(0, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=1, to=12, increment=1, textvariable=self.noise_grain_var, width=6).grid(row=3, column=1, sticky=tk.W, pady=3)
-        ttk.Label(image_settings, text="Gęstość deszczu").grid(row=3, column=2, sticky=tk.W, padx=(18, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=0.0, to=1.0, increment=0.05, textvariable=self.rain_var, width=8).grid(row=3, column=3, sticky=tk.W, pady=3)
-        ttk.Label(image_settings, text="Efekt nocy").grid(row=3, column=4, sticky=tk.W, padx=(18, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=0.0, to=1.0, increment=0.05, textvariable=self.night_var, width=8).grid(row=3, column=5, sticky=tk.W, pady=3)
-        ttk.Label(image_settings, text="Przebłyski").grid(row=4, column=0, sticky=tk.W, padx=(0, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=0.0, to=1.0, increment=0.05, textvariable=self.flare_var, width=8).grid(row=4, column=1, sticky=tk.W, pady=3)
-        ttk.Label(image_settings, text="Prześwietlenie").grid(row=4, column=2, sticky=tk.W, padx=(18, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=0.0, to=1.0, increment=0.05, textvariable=self.overexposure_var, width=8).grid(row=4, column=3, sticky=tk.W, pady=3)
-        ttk.Label(image_settings, text="Brudne zacieki").grid(row=5, column=0, sticky=tk.W, padx=(0, 6), pady=3)
-        ttk.Spinbox(image_settings, from_=0.0, to=1.0, increment=0.05, textvariable=self.dirt_streak_var, width=8).grid(row=5, column=1, sticky=tk.W, pady=3)
-        image_settings.columnconfigure(5, weight=1)
-
-        preview_shell = ttk.LabelFrame(outer, text=" Podgląd ", padding=10)
-        preview_shell.pack(fill=tk.BOTH, expand=True)
-        preview_toolbar = ttk.Frame(preview_shell)
-        preview_toolbar.pack(fill=tk.X, pady=(0, 8))
-        self.preview_status_lbl = ttk.Label(preview_toolbar, text="")
-        self.preview_status_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ttk.Button(preview_toolbar, text="Losuj obraz", command=self._pick_random_sample).pack(side=tk.RIGHT, padx=(6, 0))
-        ttk.Button(preview_toolbar, text="Odśwież podgląd", command=self._refresh_preview).pack(side=tk.RIGHT)
-
-        canvases = ttk.Frame(preview_shell)
-        canvases.pack(fill=tk.BOTH, expand=True)
-        left = ttk.Frame(canvases)
-        right = ttk.Frame(canvases)
-        left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 6))
-        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 0))
-        ttk.Label(left, text="Oryginał").pack(anchor=tk.W)
-        ttk.Label(right, text="Po augmentacji").pack(anchor=tk.W)
-        self.original_canvas = tk.Canvas(left, bg="#111111", height=280, highlightthickness=0)
-        self.augmented_canvas = tk.Canvas(right, bg="#111111", height=280, highlightthickness=0)
-        self.original_canvas.pack(fill=tk.BOTH, expand=True)
-        self.augmented_canvas.pack(fill=tk.BOTH, expand=True)
-        self.original_canvas.bind("<Configure>", lambda _event: self._refresh_preview(redraw_only=True), add="+")
-        self.augmented_canvas.bind("<Configure>", lambda _event: self._refresh_preview(redraw_only=True), add="+")
-        self._bind_preview_zoom_canvas(self.original_canvas)
-        self._bind_preview_zoom_canvas(self.augmented_canvas)
-
-        footer = ttk.Frame(outer)
-        footer.pack(fill=tk.X, pady=(12, 0))
-        ttk.Button(footer, text="Anuluj", command=self._cancel).pack(side=tk.RIGHT)
-        ttk.Button(footer, text="Zapisz profil i wróć", command=self._accept).pack(side=tk.RIGHT, padx=(0, 8))
 
     def _build_compact_layout(self):
         self.window.geometry("1160x720")
@@ -846,7 +760,7 @@ class Step4AugmentationModal:
         ttk.Label(dataset_settings, text=f"max {self.sample_pool_limit}").grid(row=2, column=2, sticky=tk.W, padx=(6, 0), pady=2)
         if self.target == "plate":
             ttk.Label(dataset_settings, text="Klasa YOLO").grid(row=3, column=0, sticky=tk.W, pady=(6, 0))
-            ttk.Entry(dataset_settings, textvariable=self.class_var, width=14).grid(row=3, column=1, sticky=tk.EW, pady=(6, 0))
+            ttk.Entry(dataset_settings, textvariable=self.class_var, width=14, state="readonly").grid(row=3, column=1, sticky=tk.EW, pady=(6, 0))
         else:
             ttk.Label(
                 dataset_settings,
@@ -934,10 +848,27 @@ class Step4AugmentationModal:
         self.preview_toolbar = preview_toolbar
         preview_toolbar.grid(row=0, column=0, sticky=tk.EW, pady=(0, 6))
         preview_toolbar.columnconfigure(0, weight=1)
-        self.preview_status_lbl = ttk.Label(preview_toolbar, text="")
-        self.preview_status_lbl.grid(row=0, column=0, sticky=tk.EW)
+        # Reserve three text lines. Neither a worker status nor a long filename
+        # may change the canvas geometry and feed Configure back into rendering.
+        self.preview_status_frame = ttk.Frame(preview_toolbar, width=1)
+        self.preview_status_frame.grid(row=0, column=0, sticky=tk.EW)
+        self.preview_status_frame.grid_propagate(False)
+        self.preview_status_lbl = ttk.Label(self.preview_status_frame, text="Ag\nAg\nAg", width=1,
+            anchor=tk.NW, justify=tk.LEFT, padding=(0, 4))
+        # Measure the actual ttk label, including the current theme's padding.
+        self.preview_status_frame.configure(height=self.preview_status_lbl.winfo_reqheight())
+        self.preview_status_lbl.configure(text="")
+        self.preview_status_lbl.place(x=0, y=0, relwidth=1, relheight=1)
+        self.preview_status_frame.bind('<Configure>', lambda event:
+            self.preview_status_lbl.configure(wraplength=max(1, event.width - 4)), add='+')
+        self.preview_status_lbl.bind('<Enter>', lambda _event: self._schedule_inspector_tooltip(
+            self.preview_status_lbl, self.preview_status_lbl.cget('text')), add='+')
+        self.preview_status_lbl.bind('<Leave>', lambda _event: self._hide_inspector_tooltip(), add='+')
         randomness_box = ttk.Frame(preview_toolbar)
         randomness_box.grid(row=0, column=1, sticky=tk.E, padx=(12, 0))
+        self.annotations_check = ttk.Checkbutton(randomness_box, text="Pokaż anotacje",
+                                                variable=self.geometry_annotations_var)
+        self.annotations_check.pack(side=tk.LEFT, padx=(0, 6))
         ttk.Label(randomness_box, text="Losowość serii").pack(side=tk.LEFT, padx=(0, 6))
         self.randomness_combo = ttk.Combobox(
             randomness_box,
@@ -968,6 +899,26 @@ class Step4AugmentationModal:
             command=self._show_effect_inspector,
         ).pack(side=tk.LEFT, padx=(8, 0))
 
+        def fit_preview_toolbar(event):
+            children=randomness_box.winfo_children()
+            needed=sum(child.winfo_reqwidth()+6 for child in children)
+            mode='stacked' if event.width<needed+10 else 'two_rows' if event.width<1450 else 'wide'
+            if mode==getattr(self,'_preview_toolbar_mode',None):return
+            self._preview_toolbar_mode=mode
+            for child in children:child.pack_forget();child.grid_forget()
+            if mode=='stacked':
+                columns=4 if event.width>=620 else 3
+                for i,child in enumerate(children):child.grid(row=i//columns,column=i%columns,sticky='w',padx=(0,5),pady=2)
+            else:
+                for i,child in enumerate(children):child.pack(side=tk.LEFT,padx=(0 if i==0 else 6,0))
+            if mode=='wide':
+                self.preview_status_frame.grid_configure(row=0,column=0,columnspan=1)
+                randomness_box.grid_configure(row=0,column=1,columnspan=1,sticky=tk.E)
+            else:
+                randomness_box.grid_configure(row=0,column=0,columnspan=2,sticky=tk.W)
+                self.preview_status_frame.grid_configure(row=1,column=0,columnspan=2)
+        preview_toolbar.bind('<Configure>',fit_preview_toolbar,add='+')
+
         canvases = ttk.Frame(preview_shell)
         self.canvases_frame = canvases
         canvases.grid(row=1, column=0, sticky=tk.NSEW)
@@ -996,11 +947,11 @@ class Step4AugmentationModal:
 
     def _randomness_label_pairs(self) -> tuple[tuple[str, str], ...]:
         return (
-            ("fixed", "Stały"),
+            ("fixed", "Stałe parametry"),
             ("soft", "Łagodny"),
             ("realistic", "Realistyczny"),
-            ("wide", "Agresywny"),
-            ("manual", "Ręczny"),
+            ("wide", "Szeroki"),
+            ("manual", "Własny"),
         )
 
     def _randomness_mode_to_label(self, mode: object) -> str:
@@ -1064,6 +1015,19 @@ class Step4AugmentationModal:
             ("sample_size", self.sample_var),
             ("extra_count", self.extra_var),
             ("rotation_limit", self.rotation_var),
+            ("geometry_scale", self.geometry_scale_var),
+            ('mz_work_area_mode',self.mz_work_area_mode_var),
+            ('mz_work_area_policy',self.mz_work_area_policy_var),
+            ('mz_work_area_margin_px',self.mz_work_area_margin_var),
+            ('mz_work_area_width',self.mz_work_area_width_var),
+            ('mz_work_area_height',self.mz_work_area_height_var),
+            ("geometry_translate_x", self.geometry_translate_x_var),
+            ("geometry_translate_y", self.geometry_translate_y_var),
+            ("geometry_border", self.geometry_border_var),
+            ("perspective_horizontal", self.perspective_horizontal_var),
+            ("perspective_vertical", self.perspective_vertical_var),
+            ("detail_scale", self.detail_scale_var),
+            ("mz_geometry_on_crop", self.mz_geometry_on_crop_var),
             ("brightness_limit", self.brightness_var),
             ("contrast_limit", self.contrast_var),
             ("saturation_limit", self.saturation_var),
@@ -1186,6 +1150,8 @@ class Step4AugmentationModal:
         self._preview_refresh_suspended = True
         try:
             for attr, var in self._profile_var_bindings():
+                if self.target == "plate" and attr == "scene_plate_texture_enabled":
+                    continue  # GUI visibility is independent of the disabled MT material shader.
                 if not hasattr(profile, attr):
                     continue
                 value = getattr(profile, attr)
@@ -1197,7 +1163,7 @@ class Step4AugmentationModal:
                     elif isinstance(var, tk.DoubleVar):
                         var.set(float(value or 0.0))
                     else:
-                        var.set(str(value or ""))
+                        var.set(str(value if value is not None else ""))
                 except Exception:
                     pass
             self.blur_var.set(float(getattr(profile, "blur_strength", 0.0) or 0.0) > 0.001 or bool(getattr(profile, "blur_enabled", False)))
@@ -1217,6 +1183,7 @@ class Step4AugmentationModal:
             self._preview_refresh_suspended = False
         self._refresh_extra_count_title()
         self._refresh_scene_summary()
+        self._update_mz_work_area_controls()
         self._refresh_preview(redraw_only=True)
 
     def _augmentation_preset_initial_dir(self) -> Path:
@@ -1314,7 +1281,6 @@ class Step4AugmentationModal:
                 ("sensor", "Kamera"),
             ]
         return [
-            ("geometry", "Geometria"),
             ("color", "Kolor"),
             ("weather", "Pogoda"),
             ("illumination", "Światło"),
@@ -1601,14 +1567,17 @@ class Step4AugmentationModal:
             button.delete("all")
             button.create_rectangle(0, 0, width - 1, height - 1, fill=colors["bg"], outline=colors["highlightbackground"], width=1)
             self._draw_toolbox_icon(button, key, 18, height // 2, icon_color, muted)
+            from tkinter import font as tkfont
+            font_size=8
+            if tkfont.Font(root=self.window,font=('Segoe UI',font_size,'bold')).measure(label)>width-39:font_size=7
             button.create_text(
-                max(50, width // 2 + 13),
+                36,
                 height // 2,
                 text=label,
                 fill=colors["fg"],
-                font=("Segoe UI", 8, "bold"),
-                anchor=tk.CENTER,
-                width=max(42, width - 44),
+                font=("Segoe UI", font_size, "bold"),
+                anchor=tk.W,
+                width=0,
             )
         except Exception:
             pass
@@ -1634,7 +1603,7 @@ class Step4AugmentationModal:
             if key != previous_key:
                 self._toolbox_panel_scroll = 0.0
         scene_visibility_changed = False
-        desired_scene_visible = self.target != "plate"
+        desired_scene_visible = (self.target != "plate" and key != "geometry") or key == "illumination"
         if bool(getattr(self, "_scene_viewport_visible", False)) != desired_scene_visible:
             self._scene_viewport_visible = desired_scene_visible
             scene_visibility_changed = True
@@ -1661,6 +1630,10 @@ class Step4AugmentationModal:
         body = getattr(self, "toolbox_body", None)
         if body is None:
             return
+        # A rebuilt inspector can destroy the widget that owns ButtonRelease.
+        # Commit its current value and finish the gesture before destroying it.
+        if bool(getattr(self,'_inspector_scale_drag_active',False)) or getattr(self,'_relief_profile_drag_index',None) is not None:
+            self._finish_interrupted_preview_edit()
         for child in body.winfo_children():
             child.destroy()
         self._render_effect_inspector_body(body)
@@ -1673,85 +1646,6 @@ class Step4AugmentationModal:
         except Exception:
             pass
         return
-        shell = ttk.LabelFrame(body, text=f" {self._active_toolbox_title()} ", padding=4)
-        shell.grid(row=0, column=0, sticky=tk.EW)
-        for column in (1, 3, 5):
-            shell.columnconfigure(column, weight=1)
-
-        fields = self._toolbox_fields(self._active_toolbox)
-        row = 0
-        col = 0
-        for field in fields:
-            if field.get("type") == "range_slider" and col != 0:
-                col = 0
-                row += 1
-            if field.get("type") == "check":
-                ttk.Checkbutton(shell, text=str(field["label"]), variable=field["var"]).grid(
-                    row=row,
-                    column=col,
-                    columnspan=2,
-                    sticky=tk.W,
-                    padx=(0, 12),
-                    pady=2,
-                )
-            elif field.get("type") == "range":
-                self._add_toolbox_range(
-                    shell,
-                    row,
-                    col,
-                    str(field["label"]),
-                    field["min_var"],
-                    field["max_var"],
-                    field["from"],
-                    field["to"],
-                    field["step"],
-                    field.get("width", 6),
-                )
-            elif field.get("type") == "range_slider":
-                self._add_toolbox_range_slider(
-                    shell,
-                    row,
-                    0,
-                    str(field["label"]),
-                    field["min_var"],
-                    field["max_var"],
-                    field["from"],
-                    field["to"],
-                    field["step"],
-                )
-                row += 1
-                col = 0
-                continue
-            elif field.get("type") == "slider":
-                self._add_toolbox_slider(
-                    shell,
-                    row,
-                    col,
-                    str(field["label"]),
-                    field["var"],
-                    field["from"],
-                    field["to"],
-                    field["step"],
-                )
-            else:
-                self._add_toolbox_spin(
-                    shell,
-                    row,
-                    col,
-                    str(field["label"]),
-                    field["var"],
-                    field["from"],
-                    field["to"],
-                    field["step"],
-                    field.get("width", 7),
-                )
-            col += 2
-            if col >= 6:
-                col = 0
-                row += 1
-        if fields:
-            return
-        ttk.Label(shell, text="Brak ustawień dla tej domeny.").grid(row=0, column=0, sticky=tk.W)
 
     def _render_effect_inspector_body(self, body):
         self._refresh_effect_inspector_title()
@@ -1775,7 +1669,9 @@ class Step4AugmentationModal:
         row = 0
         for field in fields:
             ftype = field.get("type")
-            if ftype == "section":
+            if ftype == 'mz_work_area':
+                self._add_mz_work_area_controls(shell,row)
+            elif ftype == "section":
                 self._add_inspector_section_header(
                     shell,
                     row,
@@ -1785,6 +1681,21 @@ class Step4AugmentationModal:
                 )
             elif ftype == "check":
                 self._add_inspector_check(shell, row, str(field["label"]), field["var"])
+            elif ftype == 'inline_check':
+                control=ttk.Checkbutton(shell,text=str(field['label']),variable=field['var'])
+                control.grid(row=row,column=0,columnspan=3,sticky=tk.W,pady=(5,7))
+                if field.get('key')=='mz_crop_mode':self.geometry_crop_mode_check=control
+            elif ftype == 'action':
+                ttk.Button(shell,text=field['label'],command=field['command']).grid(row=row,column=0,columnspan=3,sticky=tk.W,pady=(3,7))
+            elif ftype == 'choice':
+                ttk.Label(shell,text=field['label']).grid(row=row,column=0,sticky='w')
+                choices=dict(field['choices']);value=tk.StringVar(value=choices[field['var'].get()])
+                combo=ttk.Combobox(shell,textvariable=value,values=list(choices.values()),state='readonly',width=22)
+                combo.grid(row=row,column=1,columnspan=2,sticky='ew',pady=6)
+                combo.bind('<<ComboboxSelected>>',lambda event,v=value,out=field['var'],items=choices:out.set(next(k for k,label in items.items() if label==v.get())))
+                if field['var'] is self.geometry_border_var:
+                    self._mz_work_area_border_choice=(combo,value,choices)
+                    self._update_mz_work_area_controls()
             elif ftype == "range":
                 self._add_inspector_range(shell, row, str(field["label"]), field["min_var"], field["max_var"], field["from"], field["to"], field["step"], field.get("width", 8))
             elif ftype == "range_slider":
@@ -1792,7 +1703,7 @@ class Step4AugmentationModal:
             elif ftype == "profile_curve":
                 self._add_inspector_relief_profile_editor(shell, row, str(field["label"]))
             elif ftype == "slider":
-                self._add_inspector_slider(shell, row, str(field["label"]), field["var"], field["from"], field["to"], field["step"])
+                self._add_inspector_slider(shell, row, str(field["label"]), field["var"], field["from"], field["to"], field["step"],enabled=field.get('enabled',True))
             elif ftype == "xyz":
                 self._add_inspector_xyz(shell, row, str(field["label"]), field["vars"], field.get("ranges"), field.get("step", 0.01))
             elif ftype == "xy_fixed_z":
@@ -1800,7 +1711,7 @@ class Step4AugmentationModal:
             else:
                 self._add_inspector_spin(shell, row, str(field["label"]), field["var"], field["from"], field["to"], field["step"], field.get("width", 8))
             row += 1
-        if active_toolbox == "illumination" and self.target != "plate":
+        if active_toolbox == "illumination":
             row = self._render_headlight_inspector_section(shell, row)
         self._schedule_pending_inspector_scroll()
         if fields or active_toolbox == "illumination":
@@ -1850,6 +1761,74 @@ class Step4AugmentationModal:
         except Exception:
             pass
 
+    def _add_mz_work_area_controls(self,parent,row):
+        box=self._add_inspector_row(parent,row,'Obszar roboczy')
+        choices={'original':'Oryginalny','auto':'Automatyczny','custom':'Własny'}
+        value=tk.StringVar(value=choices[self.mz_work_area_mode_var.get()])
+        mode=ttk.Combobox(box,textvariable=value,values=list(choices.values()),state='readonly',width=22)
+        mode.grid(row=1,column=0,columnspan=2,sticky='ew',pady=(0,6))
+        def choose_mode(_):
+            self.mz_work_area_policy_var.set('auto_margin_v2')
+            self.mz_work_area_mode_var.set(next(k for k,v in choices.items() if v==value.get()))
+        mode.bind('<<ComboboxSelected>>',choose_mode)
+        self._mz_work_area_inputs=[]
+        self._mz_work_area_labels=[]
+        self._mz_work_area_choice=(mode,value,choices)
+        for i,(label,var,minimum,maximum) in enumerate((
+            ('Margines [px]',self.mz_work_area_margin_var,0,1000),
+            ('Szerokość [px]',self.mz_work_area_width_var,1,32766),
+            ('Wysokość [px]',self.mz_work_area_height_var,1,32766)),2):
+            caption=ttk.Label(box,text=label)
+            caption.grid(row=i,column=0,sticky='w',pady=3)
+            self._mz_work_area_labels.append(caption)
+            control=ttk.Spinbox(box,textvariable=var,from_=minimum,to=maximum,increment=1,width=8)
+            control.grid(row=i,column=1,sticky='e',pady=3)
+            self._mz_work_area_inputs.append(control)
+        self._mz_work_area_help=ttk.Label(box,wraplength=260,justify='left')
+        self._mz_work_area_help.grid(row=5,column=0,columnspan=2,sticky='w',pady=(5,3))
+        from tkinter import font as tkfont
+        size_host=ttk.Frame(box,height=tkfont.nametofont('TkDefaultFont').metrics('linespace')*4)
+        size_host.grid(row=6,column=0,columnspan=2,sticky='ew');size_host.grid_propagate(False)
+        size_host.columnconfigure(0,weight=1)
+        ttk.Label(size_host,textvariable=self.mz_work_area_size_var,wraplength=260,anchor='nw').grid(row=0,column=0,sticky='ew')
+        self._update_mz_work_area_controls()
+
+    def _update_mz_work_area_controls(self):
+        mode=self.mz_work_area_mode_var.get()
+        # An unfinished custom-size edit must not strand Auto/Original with a
+        # disabled invalid field. Revert only inactive, invalid draft values.
+        from ..training.dataset_augmentation import _work_area_integer
+        inactive=[(self.mz_work_area_width_var,self.initial_profile.mz_work_area_width,1),
+                  (self.mz_work_area_height_var,self.initial_profile.mz_work_area_height,1)] if mode!='custom' else []
+        if mode=='original':inactive.append((self.mz_work_area_margin_var,self.initial_profile.mz_work_area_margin_px,0))
+        for variable,fallback,minimum in inactive:
+            try:_work_area_integer(variable.get(),'Wymiar',minimum=minimum)
+            except (ValueError,tk.TclError):variable.set(str(fallback))
+        choice=getattr(self,'_mz_work_area_choice',None)
+        if choice:
+            try:choice[1].set(choice[2][mode])
+            except tk.TclError:pass
+        border=getattr(self,'_mz_work_area_border_choice',None)
+        if border:
+            try:
+                border[0].configure(state='readonly' if mode=='original' else 'disabled')
+                border[1].set(border[2][self.geometry_border_var.get()] if mode=='original' else 'Jednolity czarny')
+            except tk.TclError:pass
+        for index,control in enumerate(getattr(self,'_mz_work_area_inputs',[])):
+            try:
+                visible=mode==('auto' if index==0 else 'custom')
+                for widget in (control,self._mz_work_area_labels[index]):
+                    widget.grid() if visible else widget.grid_remove()
+            except tk.TclError:pass
+        try:
+            text={'original':'Zachowuje wymiary i granice źródła.',
+                  'auto':'Margines: dodatkowe miejsce wokół bezpiecznej obwiedni.',
+                  'custom':'Dokładne W×H dla 1R i 2R. Każde źródło sprawdzamy osobno.'}[mode]
+            if mode=='custom' and self.mz_work_area_policy_var.get()=='all_modes_margin_v1':
+                text+=f' Wczytana receptura historyczna uwzględnia margines {self.mz_work_area_margin_var.get()} px; ponowny wybór trybu stosuje nowe zasady.'
+            self._mz_work_area_help.configure(text=text)
+        except (AttributeError,tk.TclError):pass
+
     def _add_inspector_section_header(self, parent, row: int, label: str, text: str = "", priority: bool = False):
         bg = "#e8f7ed" if priority else "#f2f6ef"
         outline = "#35a866" if priority else "#86b982"
@@ -1864,7 +1843,7 @@ class Step4AugmentationModal:
         )
         frame.grid(row=row, column=0, columnspan=3, sticky=tk.EW, pady=(12 if row else 2, 6))
         frame.columnconfigure(0, weight=1)
-        tk.Label(
+        heading=tk.Label(
             frame,
             text=label,
             bg=bg,
@@ -1872,9 +1851,11 @@ class Step4AugmentationModal:
             font=("Segoe UI", 9, "bold"),
             anchor=tk.W,
             justify=tk.LEFT,
-        ).grid(row=0, column=0, sticky=tk.EW)
+        )
+        heading.grid(row=0, column=0, sticky=tk.EW)
+        wrapped=[heading]
         if text:
-            tk.Label(
+            description=tk.Label(
                 frame,
                 text=text,
                 bg=bg,
@@ -1883,7 +1864,10 @@ class Step4AugmentationModal:
                 anchor=tk.W,
                 justify=tk.LEFT,
                 wraplength=290,
-            ).grid(row=1, column=0, sticky=tk.EW, pady=(3, 0))
+            )
+            description.grid(row=1, column=0, sticky=tk.EW, pady=(3, 0))
+            wrapped.append(description)
+        frame.bind('<Configure>',lambda event:[label.configure(wraplength=max(80,event.width-24)) for label in wrapped],add='+')
         return frame
 
     def _tk_color_to_hex(self, color: object, fallback: str = "#252526") -> str:
@@ -2132,7 +2116,7 @@ class Step4AugmentationModal:
     def _add_inspector_range(self, parent, row: int, label: str, min_var, max_var, from_, to, increment, width=8):
         self._add_inspector_range_slider(parent, row, label, min_var, max_var, from_, to, increment)
 
-    def _add_inspector_slider(self, parent, row: int, label: str, variable, from_, to, increment):
+    def _add_inspector_slider(self, parent, row: int, label: str, variable, from_, to, increment, *, enabled=True):
         frame = self._add_inspector_row(parent, row, label)
         frame.columnconfigure(0, weight=1)
         value_lbl = ttk.Label(frame, text=self._format_toolbox_value(variable.get(), increment), width=7, anchor=tk.E)
@@ -2147,6 +2131,9 @@ class Step4AugmentationModal:
         scale.grid(row=1, column=0, sticky=tk.EW)
         value_lbl.grid(row=1, column=1, sticky=tk.E, padx=(8, 0))
         self._bind_inspector_scale_click(scale, variable, value_lbl, from_, to, increment)
+        if not enabled:scale.state(['disabled'])
+        if variable is getattr(self,'perspective_horizontal_var',None):self.geometry_horizontal_slider=scale
+        if variable is getattr(self,'detail_scale_var',None):self.geometry_detail_slider=scale
 
     def _current_relief_profile_curve(self):
         preset = normalize_relief_profile_preset(self.relief_profile_preset_var.get())
@@ -2277,16 +2264,8 @@ class Step4AugmentationModal:
             left_index = mirror_pairs.get(handle_index, handle_index) if handle_index > 4 else handle_index
             if handle_index > 4:
                 x01 = 1.0 - x01
-            if left_index == 1:
-                lower, upper = 0.006, min(0.24, float(current[2][0]) - 0.006)
-            elif left_index == 2:
-                lower, upper = float(current[1][0]) + 0.006, min(0.38, float(current[3][0]) - 0.006)
-            elif left_index == 3:
-                lower, upper = max(0.040, float(current[2][0]) + 0.006), min(0.48, float(current[4][0]) - 0.006)
-            else:
-                lower, upper = max(0.090, float(current[3][0]) + 0.006), 0.50
-            if lower > upper:
-                lower, upper = upper, lower
+            from ..training.dataset_augmentation import relief_profile_handle_bounds
+            lower,upper=relief_profile_handle_bounds(current,left_index)
             return max(lower, min(upper, x01)), y01
 
         def apply_symmetric_handle(handle_index: int, point) -> tuple:
@@ -2736,6 +2715,7 @@ class Step4AugmentationModal:
             return
 
         def set_from_event(event):
+            if scale.instate(['disabled']):return 'break'
             try:
                 width = max(1, int(scale.winfo_width() or 1))
                 ratio = max(0.0, min(1.0, float(getattr(event, "x", 0) or 0) / float(max(1, width - 1))))
@@ -2764,10 +2744,12 @@ class Step4AugmentationModal:
                 pass
 
         def on_press(event):
+            if scale.instate(['disabled']):return 'break'
             begin_live_edit()
             return set_from_event(event)
 
         def on_drag(event):
+            if scale.instate(['disabled']):return 'break'
             begin_live_edit()
             return set_from_event(event)
 
@@ -2836,7 +2818,7 @@ class Step4AugmentationModal:
     def _enforce_scene_invariants(self) -> None:
         fixed_values = (
             (self.scene_plate_width_var, 1.0),
-            (self.scene_plate_height_var, 0.24),
+            (self.scene_plate_height_var, self._scene_plate_size()[1]),
             (self.scene_camera_x_var, 0.0),
             (self.scene_camera_y_var, 0.0),
             (self.scene_camera_target_x_var, 0.0),
@@ -2870,7 +2852,7 @@ class Step4AugmentationModal:
                 target_x_var, target_y_var, _target_z_var = self._headlight_world_var_triplet(index, "target")
                 for variable, minimum, maximum in (
                     (target_x_var, -0.5, 0.5),
-                    (target_y_var, -0.12, 0.12),
+                    (target_y_var, -self._scene_plate_half_height(), self._scene_plate_half_height()),
                 ):
                     current = self._read_float_var(variable, 0.0)
                     clamped = max(float(minimum), min(float(maximum), current))
@@ -3004,7 +2986,8 @@ class Step4AugmentationModal:
         ).grid(row=1, column=0, columnspan=3, sticky=tk.W, pady=(0, 6))
         ttk.Label(
             section,
-            text="Kierunek R1/R2/R3 steruje też cieniem wypukłości konturów i odbiciami.",
+            text=("Położenie źródła i cel określają plamę światła na fotografii."
+                  if self.target == "plate" else "Kierunek R1/R2/R3 steruje też cieniem wypukłości konturów i odbiciami."),
             justify=tk.LEFT,
             wraplength=285,
         ).grid(row=2, column=0, columnspan=3, sticky=tk.EW, pady=(0, 6))
@@ -3021,7 +3004,7 @@ class Step4AugmentationModal:
                 pass
         ttk.Checkbutton(
             section,
-            text="Pokaż reprezentację na podglądzie",
+            text="Pokaż reflektor",
             variable=visibility_var,
             command=lambda idx=selected: self._toggle_headlight_cone_visibility(idx) or self._render_active_toolbox() or self._draw_vector_overlay(),
         ).grid(row=3, column=0, columnspan=3, sticky=tk.W, pady=(0, 4))
@@ -3051,7 +3034,8 @@ class Step4AugmentationModal:
             section,
             subrow,
             "Pozycja w swiecie",
-            "Zrodlo to polozenie reflektora. Cel jest punktem na powierzchni tablicy. Strzalki przesuwaja cel XY, Shift+strzalki zrodlo XY, PageUp/PageDown zrodlo Z.",
+            ("Źródło to położenie reflektora. Cel jest punktem na fotografii. Strzałki przesuwają cel XY, Shift+strzałki źródło XY, PageUp/PageDown źródło Z."
+             if self.target == "plate" else "Zrodlo to polozenie reflektora. Cel jest punktem na powierzchni tablicy. Strzalki przesuwaja cel XY, Shift+strzalki zrodlo XY, PageUp/PageDown zrodlo Z."),
             priority=True,
         )
         subrow += 1
@@ -3067,9 +3051,9 @@ class Step4AugmentationModal:
         self._add_inspector_xy_fixed_z(
             section,
             subrow,
-            "Cel na tablicy",
+            "Cel na fotografii" if self.target == "plate" else "Cel na tablicy",
             self._headlight_world_var_triplet(selected, "target"),
-            ((-0.5, 0.5), (-0.12, 0.12)),
+            ((-0.5, 0.5), (-self._scene_plate_half_height(), self._scene_plate_half_height())),
             0.01,
             0.0,
         )
@@ -3467,8 +3451,8 @@ class Step4AugmentationModal:
                 canvas.create_line(box_left, cy, box_right, cy, fill=plate_color, width=1, dash=(3, 3), tags=("aug_overlay", "scene_viewport"))
 
         if projection == "xy":
-            p_left, p_top = to_abs((-0.5, 0.12, 0.0))
-            p_right, p_bottom = to_abs((0.5, -0.12, 0.0))
+            p_left, p_top = to_abs((-0.5, self._scene_plate_half_height(), 0.0))
+            p_right, p_bottom = to_abs((0.5, -self._scene_plate_half_height(), 0.0))
             draw_texture_box(p_left, p_top, p_right, p_bottom)
         elif projection == "xz":
             p_left, base_y = to_abs((-0.5, 0.0, 0.0))
@@ -3476,8 +3460,8 @@ class Step4AugmentationModal:
             band_h = max(18.0, min(54.0, plot_h * 0.10))
             draw_texture_box(p_left, base_y - band_h / 2.0, p_right, base_y + band_h / 2.0, center_line=True)
         else:
-            p_left, base_y = to_abs((0.0, -0.12, 0.0))
-            p_right, _base_y = to_abs((0.0, 0.12, 0.0))
+            p_left, base_y = to_abs((0.0, -self._scene_plate_half_height(), 0.0))
+            p_right, _base_y = to_abs((0.0, self._scene_plate_half_height(), 0.0))
             band_h = max(18.0, min(54.0, plot_h * 0.10))
             draw_texture_box(p_left, base_y - band_h / 2.0, p_right, base_y + band_h / 2.0, center_line=True)
 
@@ -3729,8 +3713,8 @@ class Step4AugmentationModal:
                 title, x_range, y_range = "XY", ranges["x"], ranges["y"]
                 source = (sx, sy)
                 target = (tx, ty)
-                plate_left, plate_top = self._projection_to_canvas(-0.5, 0.12, x_range, y_range, width, height)
-                plate_right, plate_bottom = self._projection_to_canvas(0.5, -0.12, x_range, y_range, width, height)
+                plate_left, plate_top = self._projection_to_canvas(-0.5, self._scene_plate_half_height(), x_range, y_range, width, height)
+                plate_right, plate_bottom = self._projection_to_canvas(0.5, -self._scene_plate_half_height(), x_range, y_range, width, height)
                 canvas.create_rectangle(plate_left, plate_top, plate_right, plate_bottom, outline=plate, width=1, dash=(3, 2))
             elif projection == "xz":
                 title, x_range, y_range = "XZ", ranges["x"], ranges["z"]
@@ -3743,8 +3727,8 @@ class Step4AugmentationModal:
                 title, x_range, y_range = "YZ", ranges["y"], ranges["z"]
                 source = (sy, sz)
                 target = (ty, 0.0)
-                left, base_y = self._projection_to_canvas(-0.12, 0.0, x_range, y_range, width, height)
-                right, _base_y = self._projection_to_canvas(0.12, 0.0, x_range, y_range, width, height)
+                left, base_y = self._projection_to_canvas(-self._scene_plate_half_height(), 0.0, x_range, y_range, width, height)
+                right, _base_y = self._projection_to_canvas(self._scene_plate_half_height(), 0.0, x_range, y_range, width, height)
                 canvas.create_line(left, base_y, right, base_y, fill=plate, width=2)
             zero_x, zero_y = self._projection_to_canvas(0.0, 0.0, x_range, y_range, width, height)
             canvas.create_line(12, zero_y, width - 10, zero_y, fill=muted, width=1)
@@ -3808,7 +3792,7 @@ class Step4AugmentationModal:
             return "source" if source_distance <= target_distance else "target"
         if projection == "xy":
             value_x, value_y = self._projection_from_canvas(ex, ey, x_range, y_range, width, height)
-            if -0.5 <= value_x <= 0.5 and -0.12 <= value_y <= 0.12:
+            if -0.5 <= value_x <= 0.5 and -self._scene_plate_half_height() <= value_y <= self._scene_plate_half_height():
                 return "target"
         return "source"
 
@@ -3829,7 +3813,7 @@ class Step4AugmentationModal:
             value_x, value_y = self._projection_from_canvas(x, y, ranges["x"], ranges["y"], width, height)
             if handle == "target":
                 target_vars[0].set(max(-0.5, min(0.5, value_x)))
-                target_vars[1].set(max(-0.12, min(0.12, value_y)))
+                target_vars[1].set(max(-self._scene_plate_half_height(), min(self._scene_plate_half_height(), value_y)))
             else:
                 source_vars[0].set(max(-3.0, min(3.0, value_x)))
                 source_vars[1].set(max(-3.0, min(3.0, value_y)))
@@ -3843,7 +3827,7 @@ class Step4AugmentationModal:
         else:
             value_y, value_z = self._projection_from_canvas(x, y, ranges["y"], ranges["z"], width, height)
             if handle == "target":
-                target_vars[1].set(max(-0.12, min(0.12, value_y)))
+                target_vars[1].set(max(-self._scene_plate_half_height(), min(self._scene_plate_half_height(), value_y)))
             else:
                 source_vars[1].set(max(-3.0, min(3.0, value_y)))
                 source_vars[2].set(max(0.0, min(8.0, value_z)))
@@ -3957,14 +3941,14 @@ class Step4AugmentationModal:
                 "y_range": ranges["z"],
                 "source": (sy, sz),
                 "target": (ty, 0.0),
-                "plate": ("line", -0.12, 0.12, 0.0),
+                "plate": ("line", -self._scene_plate_half_height(), self._scene_plate_half_height(), 0.0),
             }
         return {
             "x_range": ranges["x"],
             "y_range": ranges["y"],
             "source": (sx, sy),
             "target": (tx, ty),
-            "plate": ("rect", -0.5, -0.12, 0.5, 0.12),
+            "plate": ("rect", -0.5, -self._scene_plate_half_height(), 0.5, self._scene_plate_half_height()),
         }
 
     def _draw_scene_projection_overlay(self, canvas: tk.Canvas, width: int, height: int) -> None:
@@ -4232,6 +4216,84 @@ class Step4AugmentationModal:
         except Exception:
             pass
 
+    def _scene_plate_size(self):
+        """Use the same raster aspect as the material/light renderer (also 2R)."""
+        payload = getattr(self, '_last_preview_payload', {}) or self._rejected_preview()
+        size = payload.get('full_raster_size') if isinstance(payload, dict) else None
+        if not size and self.target == "plate":
+            size = getattr(self, '_mt_source_size', None)
+            if not size and self.sample_images:
+                try:
+                    from PIL import ImageOps
+                    with Image.open(self.sample_images[0]) as source:
+                        size = ImageOps.exif_transpose(source).size
+                    self._mt_source_size = size
+                except (OSError, ValueError):
+                    pass
+        if size and size[0] > 0:
+            from ..training.dataset_augmentation import _scene_plate_dimensions
+            return _scene_plate_dimensions(AugmentationProfile(task_target=self.target), size[1], size[0])
+        return 1.0, .24
+
+    def _scene_plate_half_height(self):
+        return self._scene_plate_size()[1] / 2
+
+    def _scene_raster_size(self):
+        # Scene controls retain their source-frame units; only the displayed
+        # raster extent grows, so expanding the output never rescales a light.
+        width,height=self._scene_plate_size()
+        geometry=getattr(self,'_last_preview_payload',{}).get('geometry',{})
+        if geometry.get('work_area') and not bool(getattr(self,'_fullscreen_show_original',False)):
+            sw,sh=geometry['input_size'];ow,oh=geometry['output_size']
+            return width*ow/sw,height*oh/sh
+        return width,height
+
+    def _scene_raster_world_point(self, x, y, z=0.0):
+        width, height = self._scene_raster_size()
+        return (float(x)-.5)*width, (.5-float(y))*height, float(z)
+
+    def _scene_plate_frame(self):
+        return [self._scene_raster_world_point(x,y) for x,y in ((0,1),(1,1),(1,0),(0,0))]
+
+    def _scene_surface_control_point(self, point, *, inverse=False):
+        """Light targets stay stored in rectified coordinates; only their display changes."""
+        payload=getattr(self,'_last_preview_payload',{})
+        geometry=payload.get('geometry',{})
+        if abs(point[2])>1e-9 or geometry.get('stage')!='mz_crop' or bool(getattr(self,'_fullscreen_show_original',False)):
+            return point
+        w,h=geometry['input_size'];pw,ph=self._scene_plate_size()
+        if geometry.get('work_area'):
+            from ..training.dataset_augmentation import _map_mz_geometry_points
+            ow,oh=geometry['output_size'];rw,rh=self._scene_raster_size()
+            if inverse:
+                x,y=_map_mz_geometry_points([[(point[0]/rw+.5)*ow,(.5-point[1]/rh)*oh]],geometry,inverse=True)[0]
+                return (x/w-.5)*pw,(.5-y/h)*ph,point[2]
+            x,y=_map_mz_geometry_points([[(point[0]/pw+.5)*w,(.5-point[1]/ph)*h]],geometry)[0]
+            return (x/ow-.5)*rw,(.5-y/oh)*rh,point[2]
+        matrix=np.asarray(geometry['matrix'],dtype='float64')
+        if inverse:matrix=np.linalg.inv(matrix)
+        value=matrix @ np.array([(point[0]/pw+.5)*w,(.5-point[1]/ph)*h,1.])
+        if abs(value[2])<1e-9:raise ValueError('Punkt poza zakresem odwzorowania podglądu.')
+        x,y=value[:2]/value[2]
+        return (x/w-.5)*pw,(.5-y/h)*ph,point[2]
+
+    def _scene_surface_outline(self):
+        payload = getattr(self, '_last_preview_payload', {})
+        geometry = payload.get('geometry', {})
+        if bool(getattr(self, '_fullscreen_show_original', False)) or geometry.get('stage') != 'mz_crop':
+            return self._scene_plate_frame()
+        from ..training.dataset_augmentation import _project_geometry_points
+        w,h = geometry['input_size']
+        if geometry.get('work_area'):
+            ow,oh=geometry['output_size']
+            return [self._scene_raster_world_point(x/ow,y/oh) for x,y in geometry['surface_outline_px']]
+        quad = _project_geometry_points([(0,0),(w,0),(w,h),(0,h)], geometry['matrix']).astype('float32')
+        # The plate may extend beyond the saved crop. The technical padding is
+        # not a surface, and the outline describes only the visible material.
+        _area, clipped = cv2.intersectConvexConvex(quad, np.array([(0,0),(w,0),(w,h),(0,h)],np.float32))
+        if clipped is None:return []
+        return [self._scene_raster_world_point(x/w,y/h) for x,y in clipped.reshape(-1,2)]
+
     def _scene_plate_texture_source_image(self):
         if not PIL_AVAILABLE:
             return None
@@ -4267,6 +4329,12 @@ class Step4AugmentationModal:
         if not PIL_AVAILABLE:
             return None
         try:
+            payload = getattr(self, '_last_preview_payload', {})
+            if isinstance(payload,dict):
+                key = 'original_rgb' if bool(getattr(self,'_fullscreen_show_original',False)) else 'contour_source_rgb'
+                source = payload.get(key)
+                if source is not None:
+                    return Image.fromarray(source).convert('RGB'), ('surface_payload',key,id(source))
             sample = getattr(self, "_current_sample", None)
             if sample is not None:
                 path = Path(sample)
@@ -4292,32 +4360,29 @@ class Step4AugmentationModal:
         return None
 
     def _scene_contour_wireframe_world_segments(self) -> list[dict]:
+        if self.target == "plate":
+            return []  # Whole photographs do not have plate-character relief.
         try:
             if not self._should_show_contour_wireframe():
                 return []
             if np is None:
                 return []
             relief_strength = max(0.0, min(3.0, self._read_float_var(self.dark_relief_var, 0.30)))
-            image = None
-            source_key = None
-            sample = getattr(self, "_current_sample", None)
-            if sample is not None:
-                try:
-                    path = Path(sample)
-                    if path.exists():
-                        stat = path.stat()
-                        source_key = ("original_file", str(path.resolve()), int(stat.st_size), int(stat.st_mtime_ns))
-                except Exception:
-                    source_key = None
-            if source_key is None:
-                source = self._scene_plate_original_source_image()
-                if source is None:
-                    return []
-                image, source_key = source
+            source = self._scene_plate_original_source_image()
+            if source is None:return []
+            image, source_key = source
             relief_preset = normalize_relief_profile_preset(self.relief_profile_preset_var.get())
             relief_curve = relief_profile_curve_for_preset(relief_preset, getattr(self, "_relief_profile_curve", DEFAULT_RELIEF_PROFILE_CURVE))
             contour_sensitivity = max(0.0, min(1.0, self._read_float_var(self.contour_detection_sensitivity_var, 0.55)))
             plate_curve_strength = max(0.0, min(2.0, self._read_float_var(self.plate_reflect_curve_var, 0.0)))
+            effective = getattr(self,'_last_preview_payload',{}).get('sample_profile',{})
+            if effective:
+                relief_strength=float(effective.get('dark_relief_strength',relief_strength))
+                relief_preset=normalize_relief_profile_preset(effective.get('relief_profile_preset',relief_preset))
+                relief_curve=relief_profile_curve_for_preset(relief_preset,effective.get('relief_profile_curve',relief_curve))
+                contour_sensitivity=float(effective.get('contour_detection_sensitivity',contour_sensitivity))
+                plate_curve_strength=float(effective.get('plate_reflect_curve_strength',plate_curve_strength))
+            if bool(getattr(self,'_fullscreen_show_original',False)):plate_curve_strength=0.
             cache_key = ("contour_wireframe_v6", source_key, relief_preset, relief_curve, round(contour_sensitivity, 3), round(plate_curve_strength, 3))
             if (
                 cache_key == getattr(self, "_scene_contour_wireframe_cache_key", None)
@@ -4325,11 +4390,6 @@ class Step4AugmentationModal:
             ):
                 normalized_segments = self._scene_contour_wireframe_cache
             else:
-                if image is None:
-                    try:
-                        image = Image.open(Path(sample)).convert("RGB")
-                    except Exception:
-                        return []
                 geometry_profile = AugmentationProfile(
                     task_target=self.target,
                     dark_relief_strength=0.30,
@@ -4337,43 +4397,77 @@ class Step4AugmentationModal:
                     relief_profile_preset=relief_preset,
                     relief_profile_curve=relief_curve,
                 ).normalized()
-                normalized_segments = build_contour_profile_wireframe_segments(np.asarray(image), geometry_profile)
+                normalized_segments = build_contour_profile_wireframe_segments(cv2.cvtColor(np.asarray(image),cv2.COLOR_RGB2BGR), geometry_profile)
                 self._scene_contour_wireframe_cache_key = cache_key
                 self._scene_contour_wireframe_cache = normalized_segments
             if not normalized_segments:
                 return []
-            plate_w = 1.0
-            plate_h = 0.24
+            plate_w, plate_h = self._scene_raster_size()
+            payload = getattr(self,'_last_preview_payload',{})
+            geometry = payload.get('geometry',{})
+            project_crop = geometry.get('stage') == 'mz_crop' and not bool(getattr(self,'_fullscreen_show_original',False))
+            matrix = np.asarray(geometry['matrix'],dtype='float64') if project_crop else np.eye(3)
+            source_w, source_h = geometry.get('input_size',image.size)
+            output_w,output_h=geometry.get('output_size',(source_w,source_h)) if project_crop else (source_w,source_h)
+            world_key=(id(normalized_segments),tuple(matrix.reshape(-1)),source_w,source_h,
+                       plate_w,plate_h,relief_strength,plate_curve_strength,output_w,output_h,geometry.get('deferred_curve_strength',0) if project_crop else 0)
+            if world_key==getattr(self,'_scene_contour_world_cache_key',None):
+                return self._scene_contour_world_cache
             # This is a diagnostic mesh scale, not the physical relief height
             # used by augmentation. Side projections need visible Z lift so the
             # selected profile reads as a raised "snake" instead of a flat line.
             z_scale = max(0.060, min(0.260, 0.075 + relief_strength * 0.060))
             curve_gain = min(1.0, plate_curve_strength / 2.0)
-            curve_amplitude = plate_w * (0.025 + 0.085 * curve_gain) * curve_gain if curve_gain > 0.001 else 0.0
+            curve_amplitude = self._scene_plate_size()[0] * (0.025 + 0.085 * curve_gain) * curve_gain if curve_gain > 0.001 else 0.0
+            mapped_points={}
+            if project_crop and geometry.get('work_area'):
+                from ..training.dataset_augmentation import _map_mz_geometry_points
+                points=list({tuple(segment[key]) for segment in normalized_segments for key in ('start','end')})
+                pixels=[[p[0]*(source_w-1),p[1]*(source_h-1)] for p in points]
+                mapped_points=dict(zip(points,_map_mz_geometry_points(pixels,geometry)))
 
             def to_world(point) -> tuple[float, float, float]:
                 x01, y01, z01 = point
-                world_x = (float(x01) - 0.5) * plate_w
-                x_norm = max(-1.0, min(1.0, world_x / max(0.0001, plate_w * 0.5)))
+                # Wire builder normalizes pixel centres by (size-1); labels and
+                # the plane texture use raster edges normalized by size.
+                source_x,source_y = float(x01)*(source_w-1),float(y01)*(source_h-1)
+                mapped = matrix @ np.array([source_x,source_y,1.])
+                out_x,out_y = mapped[:2]/mapped[2]
+                if project_crop and geometry.get('work_area'):
+                    out_x,out_y=mapped_points[tuple(point)]
+                x_norm = max(-1.0,min(1.0,2*source_x/source_w-1))
                 base_z = curve_amplitude * max(0.0, 1.0 - x_norm * x_norm)
                 return (
-                    world_x,
-                    (0.5 - float(y01)) * plate_h,
+                    (out_x/output_w-.5)*plate_w,
+                    (.5-out_y/output_h)*plate_h,
                     base_z + max(0.0, min(1.0, float(z01))) * z_scale,
                 )
 
             world_segments: list[dict] = []
             for segment in normalized_segments:
                 try:
+                    start=np.asarray(to_world(segment['start']));end=np.asarray(to_world(segment['end']))
+                    # Clip the diagnostic to the saved crop, not to an invented
+                    # rectangular "plate" occupying its technical padding.
+                    delta=end-start;t0,t1=0.,1.
+                    for axis,bound in ((0,plate_w/2),(1,plate_h/2)):
+                        if abs(delta[axis])<1e-12:
+                            if abs(start[axis])>bound:t1=-1.;break
+                        else:
+                            a,b=sorted(((-bound-start[axis])/delta[axis],(bound-start[axis])/delta[axis]))
+                            t0,t1=max(t0,a),min(t1,b)
+                    if t0>t1:continue
                     world_segments.append(
                         {
-                            "start": to_world(segment.get("start", (0.0, 0.0, 0.0))),
-                            "end": to_world(segment.get("end", (0.0, 0.0, 0.0))),
+                            "start": tuple(start+t0*delta),
+                            "end": tuple(start+t1*delta),
                             "kind": str(segment.get("kind", "wire") or "wire"),
                         }
                     )
                 except Exception:
                     continue
+            self._scene_contour_world_cache_key=world_key
+            self._scene_contour_world_cache=world_segments
             return world_segments
         except Exception:
             return []
@@ -4480,9 +4574,9 @@ class Step4AugmentationModal:
             if key == getattr(self, "_scene_plate_texture_quad_cache_key", None) and getattr(self, "_scene_plate_texture_quad_photo_ref", None) is not None:
                 return self._scene_plate_texture_quad_photo_ref, min_x, min_y, width, height
             source_points = [
-                (0.0, float(source_h - 1)),
-                (float(source_w - 1), float(source_h - 1)),
-                (float(source_w - 1), 0.0),
+                (0.0, float(source_h)),
+                (float(source_w), float(source_h)),
+                (float(source_w), 0.0),
                 (0.0, 0.0),
             ]
             coeffs = self._solve_perspective_coefficients(source_points, local_quad)
@@ -4520,9 +4614,9 @@ class Step4AugmentationModal:
             camera_z = self._read_float_var(self.scene_camera_z_var, 1.65)
             camera_target_x = self._read_float_var(self.scene_camera_target_x_var, 0.0)
             camera_target_y = self._read_float_var(self.scene_camera_target_y_var, 0.0)
-            plate = [(-0.5, -0.12, 0.0), (0.5, -0.12, 0.0), (0.5, 0.12, 0.0), (-0.5, 0.12, 0.0)]
+            plate = self._scene_plate_frame()
             camera = (0.0, 0.0, camera_z)
-            camera_target = (camera_target_x, camera_target_y, 0.0)
+            camera_target = self._scene_surface_control_point((camera_target_x, camera_target_y, 0.0))
             contour_wire_segments = self._scene_contour_wireframe_world_segments()
             all_points = plate + [camera, camera_target]
             all_points.extend(self._headlight_scene_world_points(visible_only=True))
@@ -4575,11 +4669,11 @@ class Step4AugmentationModal:
                 except Exception:
                     return fill
 
-            def draw_line(start, end, fill, width=1, dash=None, arrow=None, depth_shade: bool = True):
+            def draw_line(start, end, fill, width=1, dash=None, arrow=None, depth_shade: bool = True, tags=()):
                 sx, sy, _sd = project(start)
                 ex, ey, _ed = project(end)
                 line_fill = depth_color(start, end, fill) if depth_shade else fill
-                canvas.create_line(sx, sy, ex, ey, fill=line_fill, width=width, dash=dash, arrow=arrow, tags=("aug_overlay", "scene_projection", "scene_3d"))
+                canvas.create_line(sx, sy, ex, ey, fill=line_fill, width=width, dash=dash, arrow=arrow, tags=("aug_overlay", "scene_projection", "scene_3d", *tags))
                 return (sx, sy), (ex, ey)
 
             def draw_scene_polygon(points, *, fill: str, outline: str = "", width: int = 1, stipple: str | None = None):
@@ -4616,8 +4710,10 @@ class Step4AugmentationModal:
                     canvas.create_polygon(*flat_plate, fill="#1b2d23", outline="", tags=("aug_overlay", "scene_projection", "scene_3d"))
             else:
                 canvas.create_polygon(*flat_plate, fill="#0d1814", outline="", tags=("aug_overlay", "scene_projection", "scene_3d"))
-            closed_plate = flat_plate + [flat_plate[0], flat_plate[1]]
-            canvas.create_line(*closed_plate, fill="#42d77d", width=(2 if main else 1), tags=("aug_overlay", "scene_projection", "scene_3d"))
+            surface_xy = [project(p)[:2] for p in self._scene_surface_outline()]
+            if surface_xy:
+                closed_plate = [v for p in [*surface_xy,surface_xy[0]] for v in p]
+                canvas.create_line(*closed_plate, fill="#42d77d", width=(2 if main else 1), tags=("aug_overlay", "scene_projection", "scene_3d", "material_boundary"))
             if contour_wire_segments:
                 def contour_wire_color(kind: str) -> str:
                     kind = str(kind or "").lower()
@@ -4645,6 +4741,7 @@ class Step4AugmentationModal:
                             dash=(2, 4) if kind == "base" else None,
                             arrow=None,
                             depth_shade=False,
+                            tags=('contour_profile_wire',),
                         )
                     except Exception:
                         continue
@@ -4759,7 +4856,7 @@ class Step4AugmentationModal:
             value_x, value_y = self._projection_from_canvas(x, y, ranges["x"], ranges["y"], int(plot_w), int(plot_h), pad=pad)
             if handle == "target":
                 set_if_changed(target_vars[0], max(-0.5, min(0.5, value_x)))
-                set_if_changed(target_vars[1], max(-0.12, min(0.12, value_y)))
+                set_if_changed(target_vars[1], max(-self._scene_plate_half_height(), min(self._scene_plate_half_height(), value_y)))
                 set_if_changed(target_vars[2], 0.0)
             elif handle == "camera":
                 pass
@@ -4779,7 +4876,7 @@ class Step4AugmentationModal:
         else:
             value_y, value_z = self._projection_from_canvas(x, y, ranges["y"], ranges["z"], int(plot_w), int(plot_h), pad=pad)
             if handle == "target":
-                set_if_changed(target_vars[1], max(-0.12, min(0.12, value_y)))
+                set_if_changed(target_vars[1], max(-self._scene_plate_half_height(), min(self._scene_plate_half_height(), value_y)))
                 set_if_changed(target_vars[2], 0.0)
             elif handle == "camera":
                 set_if_changed(self.scene_camera_z_var, max(0.35, min(4.0, value_z)))
@@ -4799,17 +4896,20 @@ class Step4AugmentationModal:
     def _toolbox_fields(self, key: str) -> list[dict]:
         key = self._normalize_toolbox_key(key)
         if key == "geometry":
-            if self.target != "plate":
-                return [
-                    {
-                        "type": "section",
-                        "label": "Geometria chroniona",
-                        "text": "W torze znaków nie zmieniamy geometrii tablicy po rektyfikacji. Zmieniaj światło, materiał, pogodę i kamerę.",
-                        "priority": True,
-                    },
-                ]
+            if self.target=='plate':return []
             return [
-                {"label": "Obrót", "var": self.rotation_var, "from": -15, "to": 15, "step": 1},
+                {'type':'mz_work_area'},
+                {'type':'section','label':'Gotowy wycinek tablicy','text':'Obraz i ramki znaków zmieniają się razem. Układ 1R/2R pozostaje bez zmian.'},
+                {'label':'Skala ×','type':'slider','var':self.geometry_scale_var,'from':.2,'to':2.,'step':.01},
+                {'label':'Przesunięcie poziome × szer.','type':'slider','var':self.geometry_translate_x_var,'from':-.3,'to':.3,'step':.01},
+                {'label':'Przesunięcie pionowe × wys.','type':'slider','var':self.geometry_translate_y_var,'from':-.3,'to':.3,'step':.01},
+                {'label':'Obrót [°]','type':'slider','var':self.rotation_var,'from':-15,'to':15,'step':1},
+                {'label':'Perspektywa pozioma','type':'slider','var':self.perspective_horizontal_var,'from':-.4,'to':.4,'step':.01},
+                {'label':'Perspektywa pionowa','type':'slider','var':self.perspective_vertical_var,'from':-.4,'to':.4,'step':.01},
+                {'type':'choice','label':'Odsłonięty brzeg','var':self.geometry_border_var,'choices':[
+                    ('constant_gray','Jednolity szary 114'),('constant_black','Jednolity czarny'),('constant_background','Jednolity kolor z obwodu')]},
+                {'type':'section','label':'Utrata szczegółów','text':'Pomniejszenie rastra i powrót do jego rozmiaru. Nie jest pomiarem odległości ani pełną symulacją aparatu.'},
+                {'label':'Zachowane szczegóły ×','type':'slider','var':self.detail_scale_var,'from':.2,'to':1.,'step':.01},
             ]
         if key == "color":
             return [
@@ -4846,7 +4946,8 @@ class Step4AugmentationModal:
                 },
                 {"label": "Grubość filmu", "type": "slider", "var": self.water_film_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {"label": "Nierówność tafli", "type": "slider", "var": self.water_film_unevenness_var, "from": 0.0, "to": 1.0, "step": 0.01},
-                {"label": "Soczewkowanie filmu", "type": "slider", "var": self.water_film_lens_var, "from": 0.0, "to": 1.0, "step": 0.01},
+                {"label": "Soczewkowanie filmu",
+                    "hint": "Jawne soczewkowanie tworzy minimalną warstwę także przy grubości 0 (dotychczasowy model). Samo dodanie losowości podparametru nie włącza wyłączonej warstwy.", "type": "slider", "var": self.water_film_lens_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {"label": "Reakcja na kontury", "type": "slider", "var": self.water_film_contour_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {"label": "Połysk filmu", "type": "slider", "var": self.water_film_gloss_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {
@@ -4910,7 +5011,7 @@ class Step4AugmentationModal:
                 {
                     "label": "Profil przekroju",
                     "type": "profile_curve",
-                    "hint": "Krzywa opisuje przekrój wypukłego tuszu od lewej krawędzi znaku do prawej. Przeciągnij dwa środkowe punkty, aby zmienić kształt profilu.",
+                    "hint": "Krzywa opisuje przekrój wypukłego tuszu. Przeciągnij punkty, aby zmienić profil. Bardzo wąski spad może nie objąć żadnej próbki małego rastra; zmieni wtedy krzywą, ale nie piksele. Wpływ zależy od szerokości spadu i reliefu.",
                 },
             ]
         if key == "dirt":
@@ -4938,7 +5039,8 @@ class Step4AugmentationModal:
                 {"label": "Zakres krycia", "type": "range", "min_var": self.dirt_flow_opacity_min_var, "max_var": self.dirt_flow_opacity_max_var, "from": 0.0, "to": 1.0, "step": 0.05},
                 {"label": "Stop na konturze znaku", "var": self.dirt_flow_stop_on_contour_var, "type": "check"},
                 {"label": "Prędkość/uderzenie", "type": "slider", "var": self.vehicle_speed_var, "from": 0.0, "to": 1.0, "step": 0.05},
-                {"label": "Połysk mokrego błota", "type": "slider", "var": self.wet_mud_gloss_var, "from": 0.0, "to": 1.0, "step": 0.01},
+                {"label": "Połysk mokrego błota",
+                    "hint": "W obecnym modelu zwiększa również odbicia i kontrast reliefu przy reflektorach, także bez grudek błota. To dodatkowe powiązanie modelu oświetlenia.", "type": "slider", "var": self.wet_mud_gloss_var, "from": 0.0, "to": 1.0, "step": 0.01},
             ]
         if key == "illumination":
             if self.target == "plate":
@@ -4948,8 +5050,8 @@ class Step4AugmentationModal:
                         "label": "Oświetlenie pełnej sceny",
                         "text": (
                             "MT pracuje na całym zdjęciu pojazdu/sceny. "
-                            "Nie modelujemy tu powierzchni tablicy, reliefu znaków "
-                            "ani reflektorów ustawianych względem płaszczyzny tablicy."
+                            "Światło bazowe doświetla całą fotografię. "
+                            "Reflektory R1/R2/R3 tworzą lokalne plamy światła, bez reliefu znaków."
                         ),
                         "priority": True,
                     },
@@ -5042,7 +5144,7 @@ class Step4AugmentationModal:
                             "from": 0.0,
                             "to": 1.0,
                             "step": 0.01,
-                            "hint": "Ile energii z pierwszej oświetlonej krawędzi ma trafić na pobliskie kontury znaków.",
+                            "hint": "Ile energii z oświetlonej krawędzi trafia na pobliskie kontury. Przy głębi 1 nie ma odbić wtórnych; dla 2–4 ich wpływ zależy od konturów i padającego światła.",
                         },
                     ]
                     if self.target != "plate"
@@ -5071,7 +5173,7 @@ class Step4AugmentationModal:
                         "label": "Pogoda pełnej sceny",
                         "text": (
                             "Efekty obejmują cały obraz. Nie używamy konturów znaków tablicy; "
-                            "opcjonalne kolizje deszczu korzystają z krawędzi całej sceny."
+                            "Krople zachowują wspólny kierunek; krawędzie fotografii nie są powierzchniami kolizji."
                         ),
                         "priority": True,
                     },
@@ -5080,7 +5182,7 @@ class Step4AugmentationModal:
                         "type": "check",
                         "var": self.rain_edge_debug_var,
                         "priority": True,
-                        "hint": "Podświetla wykryte krawędzie sceny używane do kolizji. Tylko podgląd — kontury nie są zapisywane do syntetyków.",
+                        "hint": "Tylko diagnostyczny podgląd krawędzi. Nie steruje deszczem i nie jest zapisywany do syntetyków.",
                     },
                     {"label": "Gęstość deszczu", "type": "slider", "var": self.rain_var, "from": 0.0, "to": 1.0, "step": 0.01},
                     {
@@ -5096,42 +5198,6 @@ class Step4AugmentationModal:
                     {"label": "Soczewka kropli", "type": "slider", "var": self.rain_lens_var, "from": 0.0, "to": 1.0, "step": 0.01},
                     {"label": "Pole wektorowe", "type": "slider", "var": self.rain_vector_field_var, "from": 0.0, "to": 1.0, "step": 0.01},
                     {"label": "Wiry lokalne", "type": "slider", "var": self.rain_vortex_var, "from": 0.0, "to": 1.0, "step": 0.01},
-                    {
-                        "type": "section",
-                        "label": "Kolizje deszczu z konturami sceny",
-                        "text": (
-                            "Program wykrywa silne krawędzie całej sceny (pojazd, elementy nadwozia, "
-                            "krawężniki, przeszkody) i używa ich jako 2D-proxy powierzchni, na których "
-                            "krople mogą się rozbijać. To nie są kontury znaków tablicy."
-                        ),
-                    },
-                    {
-                        "label": "Czułość konturów sceny",
-                        "type": "slider",
-                        "var": self.contour_detection_sensitivity_var,
-                        "from": 0.0,
-                        "to": 1.0,
-                        "step": 0.01,
-                        "hint": "Wyższa wartość wykrywa także słabsze krawędzie; niższa zostawia tylko mocne kontury sceny.",
-                    },
-                    {
-                        "label": "Rozbryzg na konturach",
-                        "type": "slider",
-                        "var": self.rain_edge_mist_var,
-                        "from": 0.0,
-                        "to": 1.0,
-                        "step": 0.01,
-                        "hint": "0 wyłącza kolizje. Większa wartość dodaje więcej odprysków. Alfa jest dziedziczona po padającej kropli; nakładające się krople zwiększają lokalną gęstość.",
-                    },
-                    {
-                        "label": "Zasięg rozbryzgu",
-                        "type": "slider",
-                        "var": self.rain_edge_mist_radius_var,
-                        "from": 0.0,
-                        "to": 1.0,
-                        "step": 0.01,
-                        "hint": "Wysokość i szerokość parabolicznych torów odprysków. Krople po odbiciu opadają i zatrzymują się przy kolejnym kontakcie z konturem.",
-                    },
                 ]
             return [
                 {
@@ -5167,6 +5233,7 @@ class Step4AugmentationModal:
                 },
                 {
                     "label": "Rozbryzg na konturach",
+                    "hint": "Rozbryzg powstaje przy trafieniu kropli w kontur. Wymaga deszczu; konkretne trafienia zależą od fotografii i ziarna próbki.",
                     "type": "slider",
                     "var": self.rain_edge_mist_var,
                     "from": 0.0,
@@ -5346,7 +5413,7 @@ class Step4AugmentationModal:
         rain_lens = float(self.rain_lens_var.get() or 0.0)
         # Dla MT to nie jest już "mgiełka przy konturach znaków", tylko
         # siła reakcji deszczu na wykryte krawędzie całej sceny.
-        rain_edge_mist = float(self.rain_edge_mist_var.get() or 0.0)
+        rain_edge_mist = 0.0 if is_plate_dataset else float(self.rain_edge_mist_var.get() or 0.0)
         rain_edge_mist_radius = float(self.rain_edge_mist_radius_var.get() or 0.0)
         tyndall_strength = (
             0.0
@@ -5389,9 +5456,7 @@ class Step4AugmentationModal:
         night_warmth = float(self.night_warmth_var.get() or 0.0)
         traffic_headlight_raw = float(self.traffic_headlight_var.get() or 0.0)
         traffic_headlight = (
-            0.0
-            if is_plate_dataset
-            else (traffic_headlight_raw if self._headlight_effect_enabled(1) else 0.0)
+            traffic_headlight_raw if self._headlight_effect_enabled(1) else 0.0
         )
         traffic_headlight_1_warmth = float(self.traffic_headlight_1_warmth_var.get() or 0.0)
         traffic_headlight_1_r = float(self.traffic_headlight_1_r_var.get() or 0.0)
@@ -5401,9 +5466,7 @@ class Step4AugmentationModal:
         traffic_headlight_1_source_radius = float(self.traffic_headlight_1_source_radius_var.get() or 0.0)
         traffic_headlight_2_raw = float(self.traffic_headlight_2_var.get() or 0.0)
         traffic_headlight_2 = (
-            0.0
-            if is_plate_dataset
-            else (traffic_headlight_2_raw if self._headlight_effect_enabled(2) else 0.0)
+            traffic_headlight_2_raw if self._headlight_effect_enabled(2) else 0.0
         )
         traffic_headlight_2_warmth = float(self.traffic_headlight_2_warmth_var.get() or 0.0)
         traffic_headlight_2_r = float(self.traffic_headlight_2_r_var.get() or 0.0)
@@ -5413,9 +5476,7 @@ class Step4AugmentationModal:
         traffic_headlight_2_source_radius = float(self.traffic_headlight_2_source_radius_var.get() or 0.0)
         traffic_headlight_3_raw = float(self.traffic_headlight_3_var.get() or 0.0)
         traffic_headlight_3 = (
-            0.0
-            if is_plate_dataset
-            else (traffic_headlight_3_raw if self._headlight_effect_enabled(3) else 0.0)
+            traffic_headlight_3_raw if self._headlight_effect_enabled(3) else 0.0
         )
         traffic_headlight_3_warmth = float(self.traffic_headlight_3_warmth_var.get() or 0.0)
         traffic_headlight_3_r = float(self.traffic_headlight_3_r_var.get() or 0.0)
@@ -5460,7 +5521,14 @@ class Step4AugmentationModal:
         dirt_flow_opacity_max = 0.0 if is_plate_dataset else float(self.dirt_flow_opacity_max_var.get() or 0.0)
         has_visible_effect = any(
             [
+                not is_plate_dataset and (self.mz_work_area_mode_var.get()=='custom' or
+                    (self.mz_work_area_mode_var.get()=='auto' and float(self.mz_work_area_margin_var.get() or 0)>0)),
                 abs(float(self.rotation_var.get() or 0.0)) > 0.001,
+                float(self.geometry_scale_var.get())!=1.,
+                float(self.geometry_translate_x_var.get())!=0. or float(self.geometry_translate_y_var.get())!=0.,
+                float(self.perspective_horizontal_var.get())!=0.,
+                float(self.perspective_vertical_var.get())!=0.,
+                float(self.detail_scale_var.get())!=1.,
                 float(self.brightness_var.get() or 0.0) > 0.001,
                 float(self.contrast_var.get() or 0.0) > 0.001,
                 abs(float(self.saturation_var.get() if self.saturation_var.get() is not None else 1.0) - 1.0) > 0.001,
@@ -5553,11 +5621,25 @@ class Step4AugmentationModal:
         )
         return AugmentationProfile(
             enabled=enabled,
+            train_composition=self.initial_profile.train_composition,
             sample_size=sample_size,
             extra_count=extra_count,
             rotation_limit=float(self.rotation_var.get() or 0.0),
             translate_limit=0.0,
             scale_limit=0.0,
+            geometry_scale=float(self.geometry_scale_var.get()),
+            mz_work_area_mode=self.mz_work_area_mode_var.get(),
+            mz_work_area_policy=self.mz_work_area_policy_var.get(),
+            mz_work_area_margin_px=self.mz_work_area_margin_var.get(),
+            mz_work_area_width=self.mz_work_area_width_var.get(),
+            mz_work_area_height=self.mz_work_area_height_var.get(),
+            geometry_translate_x=float(self.geometry_translate_x_var.get()),
+            geometry_translate_y=float(self.geometry_translate_y_var.get()),
+            geometry_border=self.geometry_border_var.get(),
+            perspective_horizontal=float(self.perspective_horizontal_var.get()),
+            perspective_vertical=float(self.perspective_vertical_var.get()),
+            detail_scale=float(self.detail_scale_var.get()),
+            mz_geometry_on_crop=bool(self.mz_geometry_on_crop_var.get()),
             brightness_limit=float(self.brightness_var.get() or 0.0),
             contrast_limit=float(self.contrast_var.get() or 0.0),
             saturation_limit=float(self.saturation_var.get() or 0.0),
@@ -5584,7 +5666,7 @@ class Step4AugmentationModal:
             night_iso_noise_strength=night_iso_noise,
             night_light_warmth=night_warmth,
             scene_plate_width=1.0,
-            scene_plate_height=0.24,
+            scene_plate_height=self._scene_plate_size()[1],
             scene_camera_x=0.0,
             scene_camera_y=0.0,
             scene_camera_z=camera_z,
@@ -5699,11 +5781,19 @@ class Step4AugmentationModal:
         ).normalized()
 
     def _reset_all_parameters(self):
+        self._finish_interrupted_preview_edit()
+        self._fullscreen_show_original = False
         self.sample_var.set(min(32, int(getattr(self, "sample_pool_limit", 32) or 32)))
         self.extra_var.set(0)
         self.randomness_mode_var.set(self._randomness_mode_to_label("realistic"))
         self._manual_randomness = default_manual_randomness_config(self.target)
         self.rotation_var.set(0.0)
+        self.geometry_scale_var.set(1.)
+        self.geometry_translate_x_var.set(0.);self.geometry_translate_y_var.set(0.);self.geometry_border_var.set("constant_black")
+        self.perspective_horizontal_var.set(0.)
+        self.perspective_vertical_var.set(0.)
+        self.detail_scale_var.set(1.)
+        self.mz_geometry_on_crop_var.set(False)
         self.brightness_var.set(0.0)
         self.contrast_var.set(0.0)
         self.saturation_var.set(1.0)
@@ -5731,7 +5821,7 @@ class Step4AugmentationModal:
         self.night_iso_noise_var.set(0.0)
         self.night_warmth_var.set(0.35)
         self.scene_plate_width_var.set(1.0)
-        self.scene_plate_height_var.set(0.24)
+        self.scene_plate_height_var.set(self._scene_plate_size()[1])
         self.scene_camera_x_var.set(0.0)
         self.scene_camera_y_var.set(0.0)
         self.scene_camera_z_var.set(1.65)
@@ -5746,7 +5836,7 @@ class Step4AugmentationModal:
         self._scene_view_zoom = 1.0
         self._scene_pan_drag = None
         self._apply_scene_view_preset("xy")
-        self.scene_plate_texture_var.set(self.target != "plate")
+        self.scene_plate_texture_var.set(True)
         self.traffic_headlight_var.set(0.0)
         self.traffic_headlight_count_var.set(1)
         self.traffic_headlight_1_warmth_var.set(0.35)
@@ -5894,6 +5984,14 @@ class Step4AugmentationModal:
     def _bind_realtime_preview(self):
         watched_vars = (
             self.rotation_var,
+            self.geometry_scale_var,
+            self.mz_work_area_mode_var,self.mz_work_area_margin_var,self.mz_work_area_width_var,self.mz_work_area_height_var,
+            self.geometry_translate_x_var,self.geometry_translate_y_var,self.geometry_border_var,
+            self.perspective_horizontal_var,
+            self.perspective_vertical_var,
+            self.detail_scale_var,
+            self.mz_geometry_on_crop_var,
+            self.geometry_annotations_var,
             self.brightness_var,
             self.contrast_var,
             self.saturation_var,
@@ -6002,9 +6100,11 @@ class Step4AugmentationModal:
             self.plate_reflect_curve_var,
             self.blur_strength_var,
         )
+        self._preview_watched_values = {}
         for var in watched_vars:
             try:
-                var.trace_add("write", lambda *_args: self._schedule_preview_refresh())
+                self._preview_watched_values[str(var)] = var.get()
+                var.trace_add('write', lambda *_args, variable=var: self._on_effect_parameter_changed(variable))
             except Exception:
                 pass
         for index, var in (
@@ -6086,6 +6186,67 @@ class Step4AugmentationModal:
         except Exception:
             pass
 
+    def _on_effect_parameter_changed(self, variable):
+        try:
+            value = variable.get()
+        except tk.TclError:
+            return  # An incomplete numeric edit is not a new render request.
+        key = str(variable)
+        previous = self._preview_watched_values.get(key)
+        self._preview_watched_values[key] = value
+        if value == previous:return
+        if variable is self.geometry_annotations_var:
+            self._refresh_preview(redraw_only=True)
+            return
+        # Tab is a comparison view. Editing an effect must show the effect,
+        # not keep rendering new results behind an unchanged original.
+        self._fullscreen_show_original = False
+        self._schedule_preview_refresh()
+
+    def _finish_interrupted_preview_edit(self):
+        active = self._preview_live_edit_active() or bool(getattr(self,'_preview_refresh_suspended',False))
+        if not active:return False
+        for name in ('_canvas_slider_drag','_wind_panel_drag','_headlight_drag','_headlight_radius_drag',
+                     '_scene_projection_drag','_scene_view_drag','_scene_pan_drag','_relief_profile_drag_index'):
+            setattr(self,name,None)
+        self._inspector_scale_drag_active = False
+        try:
+            owner = self.window.grab_current()
+            if owner is not None and owner is not self.window and owner.winfo_toplevel() is self.window:
+                owner.grab_release()
+                self.window.grab_set()
+        except tk.TclError:
+            pass
+        self._end_canvas_live_edit(delay_ms=80)
+        return True
+
+    def _on_preview_focus_out(self, _event=None):
+        if not self._preview_live_edit_active():return
+        def finish_if_outside():
+            try:
+                focused = self.window.focus_get()
+                if focused is None or focused.winfo_toplevel() is not self.window:
+                    self._finish_interrupted_preview_edit()
+            except tk.TclError:pass
+        self.window.after_idle(finish_if_outside)
+
+    def _on_preview_unmap(self, event):
+        if event.widget is self.window:self._finish_interrupted_preview_edit()
+
+    def _restore_crop_geometry(self):
+        """Explicit recovery, preserving lights, weather, colour and detail loss."""
+        self._finish_interrupted_preview_edit()
+        self._fullscreen_show_original = False
+        self.geometry_scale_var.set(1.)
+        for variable in (self.rotation_var,self.geometry_translate_x_var,self.geometry_translate_y_var,
+                         self.perspective_horizontal_var,self.perspective_vertical_var,self.plate_reflect_curve_var):
+            variable.set(0.)
+        self._schedule_preview_refresh(delay_ms=40)
+
+    def _rejected_preview(self):
+        payload = getattr(self,'_last_original_preview_payload',{})
+        return payload if payload.get('source') == str(getattr(self,'_current_sample','')) else {}
+
     def _schedule_preview_refresh(self, delay_ms: int = 260):
         self._refresh_scene_summary()
         if bool(getattr(self, "_preview_refresh_suspended", False)):
@@ -6111,6 +6272,8 @@ class Step4AugmentationModal:
             or bool(getattr(self, "_inspector_scale_drag_active", False))
             or getattr(self, "_relief_profile_drag_index", None) is not None
             or getattr(self, "_headlight_drag", None) is not None
+            or getattr(self, "_headlight_radius_drag", None) is not None
+            or getattr(self, "_wind_panel_drag", None) is not None
             or getattr(self, "_scene_projection_drag", None) is not None
             or getattr(self, "_scene_view_drag", None) is not None
             or getattr(self, "_scene_pan_drag", None) is not None
@@ -6298,49 +6461,49 @@ class Step4AugmentationModal:
         self._effect_seed = self._ui_random.randint(1, 2_147_483_647)
         self._refresh_preview()
 
+    def _receive_resources(self, snapshot):
+        self._memory_snapshot=dict(snapshot,available='ram_available_mib' in snapshot,
+            system_percent=snapshot.get('ram_percent',0))
+        canvas=getattr(self,'augmented_canvas',None)
+        if canvas is not None:
+            try:
+                canvas.delete('memory_overlay')
+                self._draw_memory_overlay(canvas,canvas.winfo_width(),canvas.winfo_height())
+            except tk.TclError:pass
+
     def _capture_memory_snapshot(self, stage: str = "") -> dict:
-        snapshot = {"available": False, "stage": stage}
-        if psutil is None:
-            self._memory_snapshot = snapshot
-            return snapshot
-        try:
-            process = self._process_handle
-            if process is None:
-                process = psutil.Process()
-                self._process_handle = process
-            memory_info = process.memory_info()
-            rss = float(memory_info.rss)
-            peak_wset = float(getattr(memory_info, "peak_wset", rss) or rss)
-            virtual = psutil.virtual_memory()
-            snapshot = {
-                "available": True,
-                "stage": stage,
-                "process_mb": rss / (1024.0 * 1024.0),
-                "process_peak_mb": peak_wset / (1024.0 * 1024.0),
-                "system_total_gb": float(virtual.total) / (1024.0 ** 3),
-                "system_used_gb": float(virtual.total - virtual.available) / (1024.0 ** 3),
-                "system_free_gb": float(virtual.available) / (1024.0 ** 3),
-                "system_percent": float(virtual.percent),
-            }
-        except Exception:
-            snapshot = {"available": False, "stage": stage}
-        self._memory_snapshot = snapshot
-        return snapshot
+        # Same snapshot as the main status bar. No process/system query per render.
+        self._receive_resources(self._shared_resources.snapshot)
+        return self._memory_snapshot
 
     def _format_memory_snapshot(self) -> str:
-        snapshot = getattr(self, "_memory_snapshot", {}) or self._capture_memory_snapshot()
-        stage = str(snapshot.get("stage") or "")
-        prefix = f"{stage}: " if stage else ""
-        if not snapshot.get("available"):
-            return f"{prefix}RAM: brak danych"
-        return (
-            f"{prefix}RAM procesu {snapshot.get('process_mb', 0.0):.0f} MB | "
-            f"peak {snapshot.get('process_peak_mb', 0.0):.0f} MB | "
-            f"system {snapshot.get('system_used_gb', 0.0):.1f}/"
-            f"{snapshot.get('system_total_gb', 0.0):.1f} GB "
-            f"({snapshot.get('system_percent', 0.0):.0f}%) | "
-            f"wolne {snapshot.get('system_free_gb', 0.0):.1f} GB"
-        )
+        from ..training.resource_monitor import format_desktop_resources
+        return format_desktop_resources(getattr(self,'_memory_snapshot',{}))
+
+    def _refresh_geometry_inspector(self):
+        if self._normalize_toolbox_key(getattr(self,'_active_toolbox',''))!='geometry':return
+        try:
+            if not self.window.winfo_exists():return
+            self._pending_inspector_scroll_anchor='__top__'
+            self._render_active_toolbox()
+        except tk.TclError:pass
+
+    def _disable_source_geometry(self):
+        from ..training.augmentation_ranges import RangeDraft,SPEC_BY_KEY
+        draft=RangeDraft(self._profile_from_vars())
+        for key in ('geometry_scale','perspective_horizontal','perspective_vertical'):
+            draft.set(SPEC_BY_KEY[key],False,0)
+        self._preview_refresh_suspended=True
+        try:
+            self.geometry_scale_var.set(1.)
+            self.perspective_horizontal_var.set(0.)
+            self.perspective_vertical_var.set(0.)
+            self._manual_randomness=draft.export()
+        finally:
+            self._preview_refresh_suspended=False
+            self._preview_refresh_dirty=False
+        self._refresh_geometry_inspector()
+        self._refresh_preview()
 
     def _request_effect_preview(self) -> None:
         """Renderuj efekt poza wątkiem Tk i zachowuj tylko najnowsze żądanie."""
@@ -6351,6 +6514,22 @@ class Step4AugmentationModal:
         try:
             profile = self._profile_from_vars()
         except Exception as exc:
+            # A half-entered/invalid output size is still the latest user state.
+            # Do not let an older in-flight render become its accepted result.
+            self._effect_preview_request_id += 1
+            self._effect_preview_pending=False
+            self._effect_preview_pending_job=None
+            previous=getattr(self,'_last_preview_payload',{}) or self._rejected_preview()
+            if hasattr(self,'_last_preview_payload'):del self._last_preview_payload
+            if previous.get('original_rgb') is not None:
+                original={key:previous.get(key) for key in ('source','original_rgb','original_annotations','full_raster_size','preview_size')}
+                original.update(preview_state='original_only',variant_valid=False,geometry_error=str(exc))
+                self._last_original_preview_payload=original
+                self._draw_original_only_preview(original)
+            else:
+                self._draw_canvas_message(self.augmented_canvas,f'Popraw ustawienia obszaru: {exc}')
+            if hasattr(self,'mz_work_area_size_var'):
+                self.mz_work_area_size_var.set('Nie zaakceptowano wyniku.\nPopraw wymiary lub margines obszaru.')
             try:
                 self.preview_status_lbl.configure(
                     text=f"Nie udało się odczytać ustawień podglądu: {exc}"
@@ -6401,7 +6580,7 @@ class Step4AugmentationModal:
 
         def _worker():
             try:
-                ok, msg, payload = preview_augmentation_image(sample_path, profile, include_contours=include_contours)
+                ok, msg, payload = preview_augmentation_image(sample_path, profile, include_contours=include_contours,annotation_source=self.annotation_source)
             except Exception as exc:
                 ok, msg, payload = False, f"Błąd renderu podglądu: {exc}", {}
 
@@ -6446,14 +6625,26 @@ class Step4AugmentationModal:
         latest = int(getattr(self, "_effect_preview_request_id", 0) or 0)
 
         if current == Path(sample_path) and int(request_id) == latest:
+            if getattr(self,'target',None)=='char' and hasattr(self,'mz_work_area_size_var'):
+                source_size=payload.get('full_raster_size',[]);output_size=payload.get('full_output_size',[])
+                text=('Źródło: '+'×'.join(map(str,source_size))+' px\n') if source_size else ''
+                text+=('Wynik: '+'×'.join(map(str,output_size))+' px\nPojedyncza próbka.\nSeria ma osobny plan.' if ok and output_size else 'Wariant odrzucony. Popraw obszar lub geometrię.')
+                self.mz_work_area_size_var.set(text)
+            source_status=payload.get('source_geometry_status')
+            if isinstance(source_status,dict):
+                changed=source_status!=self._geometry_source_status
+                self._geometry_source_status=dict(source_status)
+                self._geometry_source_path=str(sample_path)
+                if changed:self._refresh_geometry_inspector()
             try:
                 self.preview_status_lbl.configure(
-                    text=f"{Path(sample_path).name} | {msg}"
+                    text=f"{Path(sample_path).name} | {msg}" if ok else f'Oryginał — {msg}'
                 )
             except Exception:
                 pass
 
             if ok:
+                if hasattr(self,'_last_original_preview_payload'):del self._last_original_preview_payload
                 self._last_preview_payload = payload
                 self._draw_preview_images(payload)
                 try:
@@ -6462,10 +6653,19 @@ class Step4AugmentationModal:
                 except Exception:
                     pass
             else:
-                original_canvas = getattr(self, "original_canvas", None)
-                if original_canvas is not None:
-                    self._draw_canvas_message(original_canvas, Path(sample_path).name)
-                self._draw_canvas_message(self.augmented_canvas, msg)
+                # A rejected geometric variant must not reappear as an old
+                # successful image on resize/overlay redraw.
+                if hasattr(self,'_last_preview_payload'):
+                    del self._last_preview_payload
+                if hasattr(self,'_last_original_preview_payload'):del self._last_original_preview_payload
+                if payload.get('preview_state')=='original_only' and payload.get('original_rgb') is not None:
+                    self._last_original_preview_payload=payload
+                    self._draw_original_only_preview(payload)
+                else:
+                    original_canvas = getattr(self, "original_canvas", None)
+                    if original_canvas is not None:
+                        self._draw_canvas_message(original_canvas, Path(sample_path).name)
+                    self._draw_canvas_message(self.augmented_canvas, msg)
 
         if bool(getattr(self, "_effect_preview_pending", False)) or getattr(
             self, "_effect_preview_pending_job", None
@@ -6493,11 +6693,12 @@ class Step4AugmentationModal:
             self._draw_canvas_message(self.augmented_canvas, "Brak obrazu")
             return
 
+        original_only=getattr(self,'_last_original_preview_payload',{})
+        if redraw_only and original_only.get('source')==str(self._current_sample):
+            self._draw_original_only_preview(original_only)
+            return
         if redraw_only and hasattr(self, "_last_preview_payload"):
             payload = getattr(self, "_last_preview_payload", {})
-            if bool(self.rain_edge_debug_var.get()) and isinstance(payload, dict) and payload.get("rain_edge_debug_mask") is None:
-                self._refresh_preview(redraw_only=False)
-                return
             self._draw_preview_images(payload)
             return
 
@@ -6505,26 +6706,109 @@ class Step4AugmentationModal:
             self._draw_vector_overlay()
         except Exception:
             pass
-        self._request_effect_preview()
+        if not redraw_only:
+            # A resize before the first result must not supersede that result.
+            # Parameter edits (including enabling contour data) request renders
+            # explicitly through the existing latest-request worker.
+            self._request_effect_preview()
+
+    def _draw_original_only_preview(self,payload):
+        original=payload['original_rgb']
+        for canvas in (getattr(self,'original_canvas',None),getattr(self,'augmented_canvas',None)):
+            if canvas is None:continue
+            self._draw_array(canvas,original)
+            self._draw_geometry_annotations(canvas,payload.get('original_annotations',[]))
+            self._draw_rejected_preview_notice(canvas,payload)
+
+    def _recover_work_area(self, action):
+        failure=getattr(self,'_work_area_failure',{})
+        if action not in failure.get('actions',[]):return
+        self._preview_refresh_suspended=True
+        try:
+            if action=='fit':
+                width,height=failure['fitted_size']
+                self.mz_work_area_width_var.set(str(width))
+                self.mz_work_area_height_var.set(str(height))
+            elif action=='auto':self.mz_work_area_mode_var.set('auto')
+        finally:self._preview_refresh_suspended=False
+        self._refresh_preview(redraw_only=False)
+
+    def _draw_rejected_preview_notice(self,canvas,payload):
+        canvas.delete('source_preview_state')
+        failure=payload.get('geometry_failure',{})
+        self._work_area_failure=failure
+        headings={'WORK_AREA_TOO_SMALL':'Za mały obszar roboczy.',
+                  'SOURCE_ANNOTATION_INVALID':'Błąd źródłowej anotacji.',
+                  'TRANSFORM_INVALID':'Transformacja niepoprawna.',
+                  'RESOURCE_LIMIT':'Brak zasobów do przygotowania obrazu.',
+                  'OUTPUT_CLIPPED':'Geometria wykracza poza granice źródła.'}
+        heading=headings.get(failure.get('code'),'Wariant nie został utworzony.')
+        reason=failure.get('message',payload.get('geometry_error',''))
+        text=heading+' Pokazuję oryginał.\n'+reason
+        if failure.get('required_size'):text+='\nMinimum dotyczy tej próbki, nie całej serii.'
+        label=canvas.create_text(18,64,anchor='nw',text=text,fill='#ffffff',font=('Segoe UI',9),
+            width=max(120,min(620,canvas.winfo_width()-48)),tags=('source_preview_state',))
+        bounds=canvas.bbox(label)
+        if not bounds:return
+        actions=[(a,{'fit':'Dopasuj obszar','auto':'Użyj obszaru automatycznego'}[a]) for a in failure.get('actions',[])]
+        actions.append(('restore_geometry','Przywróć geometrię'))
+        x1,y1,x2,y2=bounds
+        box=canvas.create_rectangle(x1-6,y1-5,max(x2+6,x1+260),y2+len(actions)*34+9,
+            fill='#303438',outline='#b58c40',tags=('source_preview_state',))
+        canvas.tag_lower(box,label)
+        if canvas is self.augmented_canvas:
+            self._canvas_overlay_regions=[r for r in self._canvas_overlay_regions if r.get('kind') not in {'restore_geometry','area_fit','area_auto'}]
+        for index,(action,title) in enumerate(actions):
+            button=(x1,y2+7+index*34,x1+252,y2+35+index*34)
+            canvas.create_rectangle(*button,fill='#155f3b',outline='#8bc598',tags=('source_preview_state',))
+            canvas.create_text((button[0]+button[2])/2,(button[1]+button[3])/2,text=title,
+                fill='#ffffff',font=('Segoe UI',9,'bold'),tags=('source_preview_state',))
+            if canvas is self.augmented_canvas:
+                self._register_canvas_overlay_region(action if action=='restore_geometry' else 'area_'+action,button)
 
     def _draw_preview_images(self, payload: dict):
         original = payload.get("original_rgb")
         augmented = payload.get("augmented_rgb")
         debug_mask = payload.get("rain_edge_debug_mask")
+        original_debug_mask = payload.get('original_rain_edge_debug_mask')
         debug_edges = bool(self.rain_edge_debug_var.get())
         original_canvas = getattr(self, "original_canvas", None)
         if original_canvas is not None and original is not None:
-            original_display = self._compose_rain_edge_debug_preview(original, debug_mask) if debug_edges else original
+            original_display = self._compose_rain_edge_debug_preview(original, original_debug_mask) if debug_edges else original
             self._draw_array(original_canvas, original_display)
+            self._draw_geometry_annotations(original_canvas,payload.get('original_annotations',[]))
         if augmented is not None:
-            augmented_display = self._compose_rain_edge_debug_preview(augmented, debug_mask) if debug_edges else augmented
+            augmented_display = self._compose_rain_edge_debug_preview(augmented, debug_mask, payload.get('surface_coverage')) if debug_edges else augmented
             if bool(getattr(self, "_fullscreen_show_original", False)) and original is not None:
-                display = self._compose_rain_edge_debug_preview(original, debug_mask) if debug_edges else original
+                display = self._compose_rain_edge_debug_preview(original, original_debug_mask) if debug_edges else original
             else:
                 display = augmented_display
             self._draw_array(self.augmented_canvas, display)
+            annotations=payload.get('original_annotations' if bool(getattr(self,'_fullscreen_show_original',False)) else 'augmented_annotations',[])
+            self._draw_geometry_annotations(self.augmented_canvas,annotations)
 
-    def _compose_rain_edge_debug_preview(self, array, mask):
+    def _draw_geometry_annotations(self,canvas,annotations):
+        canvas.delete('annotation_overlay')
+        if not bool(self.geometry_annotations_var.get()):return
+        mapping=self._preview_canvas_mappings.get(id(canvas),{})
+        if not mapping:return
+        scene = (canvas is self.augmented_canvas and bool(getattr(self,'_scene_viewport_visible',False))
+                 and self._normalize_toolbox_key(getattr(self,'_active_toolbox',''))!='geometry')
+        context = self._scene_3d_projection_context(canvas.winfo_width(),canvas.winfo_height()) if scene else None
+        def point(x,y):
+            if context:
+                return context['project'](self._scene_raster_world_point(x,y))
+            return (mapping['display_left']-mapping['crop_left']+x*mapping['resized_w'],
+                    mapping['display_top']-mapping['crop_top']+y*mapping['resized_h'])
+        for item in annotations:
+            if item.get('keypoints'):
+                q=item['keypoints']
+            else:
+                x,y,w,h=item['bbox'];q=[(x-w/2,y-h/2),(x+w/2,y-h/2),(x+w/2,y+h/2),(x-w/2,y+h/2)]
+            coordinates=[v for p in [*q,q[0]] for v in point(*p)]
+            canvas.create_line(*coordinates,fill='#22c8bf',width=2,tags=('annotation_overlay',))
+
+    def _compose_rain_edge_debug_preview(self, array, mask, coverage=None):
         if np is None:
             return array
         try:
@@ -6534,28 +6818,10 @@ class Step4AugmentationModal:
                 if mask is None:
                     return array
             else:
-                try:
-                    from ..training.dataset_augmentation import build_contour_profile_debug_overlay
-
-                    profile_overlay = build_contour_profile_debug_overlay(array, self._profile_from_vars())
-                    if profile_overlay is not None:
-                        profile_overlay = np.asarray(profile_overlay)
-                        if profile_overlay.shape[:2] == array.shape[:2]:
-                            try:
-                                diff = float(
-                                    np.mean(
-                                        np.abs(
-                                            profile_overlay.astype("float32")
-                                            - np.asarray(array).astype("float32")
-                                        )
-                                    )
-                                )
-                            except Exception:
-                                diff = 1.0
-                            if diff > 0.003:
-                                return np.clip(profile_overlay, 0, 255).astype("uint8")
-                except Exception:
-                    pass
+                # Use the projected diagnostic of the rectified surface. Never
+                # discover relief on the lit raster or its technical padding.
+                if mask is None:
+                    return array
             if mask is None:
                 try:
                     from ..training.dataset_augmentation import build_rain_edge_debug_mask
@@ -6574,26 +6840,7 @@ class Step4AugmentationModal:
             edge_max = float(edge_mask.max() or 0.0)
             edge_scale = edge_peak if edge_peak > 0.0001 else edge_max
             if edge_scale <= 0.0001:
-                if self.target == "plate":
-                    return array
-                try:
-                    from ..training.dataset_augmentation import build_rain_edge_debug_mask
-
-                    fallback_mask = build_rain_edge_debug_mask(array, self._profile_from_vars())
-                    if fallback_mask is None:
-                        return array
-                    edge_mask = np.clip(fallback_mask.astype("float32"), 0.0, 1.0)
-                    if edge_mask.shape[:2] != array.shape[:2] and PIL_AVAILABLE:
-                        mask_image = Image.fromarray(np.clip(edge_mask * 255.0, 0, 255).astype("uint8"))
-                        mask_image = mask_image.resize((int(array.shape[1]), int(array.shape[0])))
-                        edge_mask = np.asarray(mask_image).astype("float32") / 255.0
-                    edge_peak = float(np.percentile(edge_mask, 99.2) or 0.0)
-                    edge_max = float(edge_mask.max() or 0.0)
-                    edge_scale = edge_peak if edge_peak > 0.0001 else edge_max
-                    if edge_scale <= 0.0001:
-                        return array
-                except Exception:
-                    return array
+                return array
             edge_mask = np.clip(edge_mask / edge_scale, 0.0, 1.0)
             edge_core = edge_mask
             try:
@@ -6603,6 +6850,11 @@ class Step4AugmentationModal:
             except Exception:
                 edge_halo = edge_core
             edge_alpha = np.clip(np.maximum(edge_core * 0.96, edge_halo * 0.42), 0.0, 0.96)
+            if coverage is not None:
+                valid=np.clip(np.asarray(coverage,dtype='float32'),0.,1.)
+                if valid.shape!=edge_alpha.shape:valid=cv2.resize(valid,(edge_alpha.shape[1],edge_alpha.shape[0]))
+                edge_alpha*=valid
+                edge_halo*=valid
             base = array.astype("float32")
             color = np.array([255.0, 70.0, 35.0], dtype="float32")
             glow = np.clip(edge_halo * 0.34, 0.0, 0.34)
@@ -7030,14 +7282,20 @@ class Step4AugmentationModal:
                         tags=("aug_overlay",),
                     )
                 row_y += section_h + 6
-            elif ftype == "check":
+            elif ftype in ("check", "inline_check"):
                 self._draw_canvas_check(canvas, x + 10, row_y - 4, str(field["label"]), field["var"])
                 row_y += item_h
             elif ftype in ("range", "range_slider"):
                 self._draw_canvas_range_slider(canvas, x + 10, row_y, slider_w, str(field["label"]), field["min_var"], field["max_var"], field["from"], field["to"], field["step"])
                 row_y += item_h
+            elif ftype=='choice':
+                canvas.create_text(x+10,row_y,text=field['label']+': '+dict(field['choices']).get(field['var'].get(),''),anchor=tk.W,fill='#c8d7cf',font=('Segoe UI',7),tags=('aug_overlay',))
+                row_y+=item_h
             elif "var" not in field:
                 row_y += item_h
+            elif not field.get('enabled',True):
+                canvas.create_text(x+10,row_y,text=field['label']+' — niedostępne',anchor=tk.W,fill='#98a3a8',font=('Segoe UI',8),tags=('aug_overlay',))
+                row_y+=item_h
             else:
                 self._draw_canvas_slider(canvas, x + 10, row_y, slider_w, str(field["label"]), field.get("var"), field["from"], field["to"], field["step"])
                 row_y += item_h
@@ -7093,13 +7351,16 @@ class Step4AugmentationModal:
         try:
             text = self._format_memory_snapshot()
             percent = float((getattr(self, "_memory_snapshot", {}) or {}).get("system_percent", 0.0) or 0.0)
+            if percent < 88:return
+            text=f"Dostępny RAM: {self._memory_snapshot.get('ram_available_mib',0):.0f} MiB — zamknij zbędne podglądy."
             outline = "#58d68d"
             if percent >= 88:
                 outline = "#ff6b6b"
             elif percent >= 76:
                 outline = "#f3c86a"
             max_w = max(80, width - 20)
-            text_w = min(max(228, int(len(text) * 5.7) + 18), max_w)
+            from tkinter import font as tkfont
+            text_w = min(max(228,tkfont.Font(self.window,family='Segoe UI',size=7).measure(text)+18),max_w)
             x1 = max(10, width - text_w - 10)
             y2 = max(74, height - 10)
             y1 = max(52, y2 - 24)
@@ -7135,7 +7396,8 @@ class Step4AugmentationModal:
             self._canvas_overlay_regions = []
             width = max(1, int(canvas.winfo_width() or 1))
             height = max(1, int(canvas.winfo_height() or 1))
-            scene_visible = bool(getattr(self, "_scene_viewport_visible", False))
+            geometry_view=self._normalize_toolbox_key(getattr(self,'_active_toolbox',''))=='geometry'
+            scene_visible = bool(getattr(self, "_scene_viewport_visible", False)) and not geometry_view
             if scene_visible:
                 self._draw_scene_viewport(canvas, width, height)
             x = 10
@@ -7166,7 +7428,7 @@ class Step4AugmentationModal:
             for action, label in actions:
                 self._draw_canvas_action_icon(canvas, action, label, action_x, 10)
                 action_x += 44
-            mode_text = "ORYGINAŁ" if bool(getattr(self, "_fullscreen_show_original", False)) else "EFEKT"
+            mode_text = 'BRAK EFEKTU' if self._rejected_preview() else "ORYGINAŁ" if bool(getattr(self, "_fullscreen_show_original", False)) else "EFEKT"
             pill_w = 102
             pill_x = max(10, actions_left - pill_w - 8)
             pill_y = 10
@@ -7203,7 +7465,7 @@ class Step4AugmentationModal:
                 or self._vector_drag_start is not None
             ):
                 self._draw_memory_overlay(canvas, width, height)
-            if self.target != "plate" and (
+            if not geometry_view and (
                 self._normalize_toolbox_key(getattr(self, "_active_toolbox", "")) == "illumination"
                 or self._headlight_cones_are_visible()
                 or active_headlight is not None
@@ -7223,6 +7485,16 @@ class Step4AugmentationModal:
                 and getattr(self, "_headlight_config_index", None) not in (1, 2, 3)
             ):
                 self._draw_canvas_toolbox_panel(canvas, width, height)
+            payload=getattr(self,'_last_preview_payload',{})
+            if payload:
+                key='original_annotations' if bool(getattr(self,'_fullscreen_show_original',False)) else 'augmented_annotations'
+                self._draw_geometry_annotations(canvas,payload.get(key,[]))
+                canvas.tag_raise('headlight_control')
+                canvas.tag_raise('scene_view_icons')
+            rejected=self._rejected_preview()
+            if rejected:
+                self._draw_geometry_annotations(canvas,rejected.get('original_annotations',[]))
+                self._draw_rejected_preview_notice(canvas,rejected)
         except Exception:
             pass
 
@@ -7687,7 +7959,7 @@ class Step4AugmentationModal:
     def _headlight_norm_to_world_xy(self, norm_x: float, norm_y: float, *, source: bool) -> tuple[float, float]:
         try:
             plate_w = max(0.25, min(3.0, float(self.scene_plate_width_var.get() or 1.0)))
-            plate_h = max(0.08, min(1.2, float(self.scene_plate_height_var.get() or 0.24)))
+            plate_h = self._scene_plate_size()[1]
         except Exception:
             plate_w, plate_h = 1.0, 0.24
         return (float(norm_x) - 0.5) * plate_w, (0.5 - float(norm_y)) * plate_h
@@ -7695,7 +7967,7 @@ class Step4AugmentationModal:
     def _headlight_world_xy_to_norm(self, world_x: float, world_y: float, *, source: bool) -> tuple[float, float]:
         try:
             plate_w = max(0.25, min(3.0, float(self.scene_plate_width_var.get() or 1.0)))
-            plate_h = max(0.08, min(1.2, float(self.scene_plate_height_var.get() or 0.24)))
+            plate_h = self._scene_plate_size()[1]
         except Exception:
             plate_w, plate_h = 1.0, 0.24
         x_norm = float(world_x) / max(0.0001, plate_w) + 0.5
@@ -7707,7 +7979,7 @@ class Step4AugmentationModal:
     def _scene_world_xy_to_canvas_point(self, world_x: float, world_y: float, width: int, height: int) -> tuple[int, int]:
         try:
             plate_w = max(0.25, min(3.0, float(self.scene_plate_width_var.get() or 1.0)))
-            plate_h = max(0.08, min(1.2, float(self.scene_plate_height_var.get() or 0.24)))
+            plate_h = self._scene_plate_size()[1]
         except Exception:
             plate_w, plate_h = 1.0, 0.24
         x_norm = float(world_x) / max(0.0001, plate_w) + 0.5
@@ -7733,7 +8005,7 @@ class Step4AugmentationModal:
             if visible_only and not self._headlight_cones_are_visible(index):
                 continue
             points.append(self._headlight_scene_world_point(index, "source"))
-            points.append(self._headlight_scene_world_point(index, "target"))
+            points.append(self._scene_surface_control_point(self._headlight_scene_world_point(index, "target")))
         return points
 
     def _scene_3d_projection_context(self, width: int, height: int) -> dict | None:
@@ -7745,10 +8017,16 @@ class Step4AugmentationModal:
             camera_z = self._read_float_var(self.scene_camera_z_var, 1.65)
             camera_target_x = self._read_float_var(self.scene_camera_target_x_var, 0.0)
             camera_target_y = self._read_float_var(self.scene_camera_target_y_var, 0.0)
-            plate = [(-0.5, -0.12, 0.0), (0.5, -0.12, 0.0), (0.5, 0.12, 0.0), (-0.5, 0.12, 0.0)]
-            all_points = plate + [(0.0, 0.0, camera_z), (camera_target_x, camera_target_y, 0.0)]
+            plate = self._scene_plate_frame()
+            all_points = plate + [(0.0, 0.0, camera_z), self._scene_surface_control_point((camera_target_x, camera_target_y, 0.0))]
             all_points.extend(self._headlight_scene_world_points(visible_only=True))
-            for segment in self._scene_contour_wireframe_world_segments():
+            segments=self._scene_contour_wireframe_world_segments()
+            context_key=(width,height,tuple(all_points),getattr(self,'_scene_contour_world_cache_key',None),self._scene_view_angles(),
+                         tuple(tuple(row) for row in self._scene_view_matrix()),
+                         getattr(self,'_scene_view_zoom',1.),getattr(self,'_scene_view_pan_x',0.),getattr(self,'_scene_view_pan_y',0.))
+            if context_key==getattr(self,'_scene_projection_context_key',None):
+                return self._scene_projection_context_cache
+            for segment in segments:
                 try:
                     all_points.extend([segment["start"], segment["end"]])
                 except Exception:
@@ -7777,7 +8055,7 @@ class Step4AugmentationModal:
                 rx, _ry, rz = self._scene_view_rotate_point(point)
                 return center_x + (rx - mid_x) * scale, center_y + ((-rz) - mid_y) * scale
 
-            return {
+            context = {
                 "project": project,
                 "scale": float(scale),
                 "body_rect": body_rect,
@@ -7787,6 +8065,9 @@ class Step4AugmentationModal:
                 "mid_y": float(mid_y),
                 "matrix": self._scene_view_matrix(),
             }
+            self._scene_projection_context_key=context_key
+            self._scene_projection_context_cache=context
+            return context
         except Exception:
             return None
 
@@ -7800,7 +8081,7 @@ class Step4AugmentationModal:
         if not context:
             return None
         try:
-            px, py = context["project"](point)
+            px, py = context["project"](self._scene_surface_control_point(point))
             return int(round(px)), int(round(py))
         except Exception:
             return None
@@ -7834,41 +8115,28 @@ class Step4AugmentationModal:
                     return None
                 return (rhs1 * d - b * rhs2) / det, (a * rhs2 - rhs1 * c) / det
 
-            def solve_single(coeff_x: float, coeff_z: float, fixed_z: float, fixed_y: float) -> float:
-                rhs_x = desired_rx - row_x[1] * fixed_y - row_x[2] * (fixed_z - 0.42)
-                rhs_z = desired_rz - row_z[1] * fixed_y - row_z[2] * (fixed_z - 0.42)
-                if abs(coeff_x) >= abs(coeff_z) and abs(coeff_x) > 0.000001:
-                    return rhs_x / coeff_x
-                if abs(coeff_z) > 0.000001:
-                    return rhs_z / coeff_z
-                return current_x
-
             if normalized_handle == "target":
-                if mode == "xz":
-                    next_x = solve_single(row_x[0], row_z[0], 0.0, current_y)
-                    return max(-0.5, min(0.5, next_x)), max(-0.12, min(0.12, current_y)), 0.0
-                if mode == "yz":
-                    rhs_x = desired_rx - row_x[0] * current_x - row_x[2] * -0.42
-                    rhs_z = desired_rz - row_z[0] * current_x - row_z[2] * -0.42
-                    if abs(row_x[1]) >= abs(row_z[1]) and abs(row_x[1]) > 0.000001:
-                        next_y = rhs_x / row_x[1]
-                    elif abs(row_z[1]) > 0.000001:
-                        next_y = rhs_z / row_z[1]
-                    else:
-                        next_y = current_y
-                    return max(-0.5, min(0.5, current_x)), max(-0.12, min(0.12, next_y)), 0.0
-                solved = solve_pair(
-                    row_x[0],
-                    row_x[1],
-                    row_z[0],
-                    row_z[1],
-                    desired_rx - row_x[2] * -0.42,
-                    desired_rz - row_z[2] * -0.42,
-                )
-                if solved is None:
-                    return None
-                next_x, next_y = solved
-                return max(-0.5, min(0.5, next_x)), max(-0.12, min(0.12, next_y)), 0.0
+                if mode in ('xz','yz'):
+                    axis=0 if mode=='xz' else 1
+                    bound=.5 if axis==0 else self._scene_plate_half_height()
+                    def at(value):
+                        point=[current_x,current_y,0.];point[axis]=value
+                        return context['project'](self._scene_surface_control_point(point))
+                    first,last=at(-bound),at(bound)
+                    screen_axis=0 if abs(last[0]-first[0])>=abs(last[1]-first[1]) else 1
+                    desired=(x,y)[screen_axis];increasing=last[screen_axis]>=first[screen_axis]
+                    low,high=-bound,bound
+                    for _ in range(35):
+                        mid=(low+high)/2
+                        if (at(mid)[screen_axis]<desired)==increasing:low=mid
+                        else:high=mid
+                    point=[current_x,current_y,0.];point[axis]=(low+high)/2
+                    return tuple(point)
+                solved=solve_pair(row_x[0],row_x[1],row_z[0],row_z[1],
+                    desired_rx-row_x[2]*-.42,desired_rz-row_z[2]*-.42)
+                if solved is None:return None
+                next_x,next_y,_=self._scene_surface_control_point((*solved,0.),inverse=True)
+                return max(-.5,min(.5,next_x)),max(-self._scene_plate_half_height(),min(self._scene_plate_half_height(),next_y)),0.
 
             if mode == "xz":
                 solved = solve_pair(
@@ -7922,7 +8190,7 @@ class Step4AugmentationModal:
     ) -> tuple[float, float]:
         try:
             plate_w = max(0.25, min(3.0, float(self.scene_plate_width_var.get() or 1.0)))
-            plate_h = max(0.08, min(1.2, float(self.scene_plate_height_var.get() or 0.24)))
+            plate_h = self._scene_plate_size()[1]
         except Exception:
             plate_w, plate_h = 1.0, 0.24
         norm_x, norm_y = self._image_norm_from_canvas_point_unclamped(x, y, width, height)
@@ -8632,7 +8900,7 @@ class Step4AugmentationModal:
         if not context:
             return False
         try:
-            project = context["project"]
+            project = lambda point: context["project"](self._scene_surface_control_point(point))
             scale = max(0.0001, float(context.get("scale", 1.0) or 1.0))
             radius_world = max(0.001, float(radius_px) / scale)
             target_x, target_y, _target_z = self._headlight_scene_world_point(index, "target")
@@ -8679,7 +8947,7 @@ class Step4AugmentationModal:
         if not context:
             return False
         try:
-            project = context["project"]
+            project = lambda point: context["project"](self._scene_surface_control_point(point))
             scale = max(0.0001, float(context.get("scale", 1.0) or 1.0))
             source_radius_world = max(0.0, float(source_radius_px) / scale)
             target_radius_world = max(0.001, float(target_radius_px) / scale)
@@ -9305,7 +9573,7 @@ class Step4AugmentationModal:
         if not hits:
             return None
         for region in hits:
-            if region.get("kind") in {"scene_viewport_mode", "scene_plate_texture_toggle"}:
+            if region.get("kind") in {"restore_geometry", "area_fit", "area_auto", "scene_viewport_mode", "scene_plate_texture_toggle"}:
                 return region
         first = hits[0]
         if first.get("kind") != "headlight":
@@ -9616,7 +9884,8 @@ class Step4AugmentationModal:
                 return None
         except Exception:
             pass
-        self._fullscreen_show_original = not bool(getattr(self, "_fullscreen_show_original", False))
+        self._finish_interrupted_preview_edit()
+        self._fullscreen_show_original = False if self._rejected_preview() else not bool(getattr(self, "_fullscreen_show_original", False))
         try:
             self._scene_plate_texture_cache_key = None
             self._scene_plate_texture_photo_ref = None
@@ -9701,7 +9970,7 @@ class Step4AugmentationModal:
                 axis = 1 if keysym in {"Up", "Down"} else 0
             else:
                 variables = self._headlight_world_var_triplet(index, "target")
-                ranges = ((-0.5, 0.5), (-0.12, 0.12), (0.0, 0.0))
+                ranges = ((-0.5, 0.5), (-self._scene_plate_half_height(), self._scene_plate_half_height()), (0.0, 0.0))
                 axis = 1 if keysym in {"Up", "Down"} else 0
             if keysym in {"Left", "Down", "Next"}:
                 delta = -delta
@@ -10036,6 +10305,12 @@ class Step4AugmentationModal:
         if not region:
             return False
         kind = region.get("kind")
+        if kind in {'area_fit','area_auto'}:
+            self._recover_work_area(kind[5:])
+            return True
+        if kind == 'restore_geometry':
+            self._restore_crop_geometry()
+            return True
         if kind == "wind_panel_guard":
             return True
         if kind == "vector_tool":
@@ -10665,6 +10940,8 @@ class Step4AugmentationModal:
             return
         self.result = profile
         self._unbind_fullscreen_preview_tab_toggle()
+        from ..training.augmentation_compute import clear_light_cache
+        clear_light_cache()
         self.window.destroy()
 
     def _cancel(self):
@@ -10684,6 +10961,8 @@ class Step4AugmentationModal:
         self._cancel_pending_preview()
         self.result = None
         self._unbind_fullscreen_preview_tab_toggle()
+        from ..training.augmentation_compute import clear_light_cache
+        clear_light_cache()
         self.window.destroy()
 
     def _unbind_fullscreen_preview_tab_toggle(self):
@@ -10722,6 +11001,7 @@ def ask_step4_augmentation_profile(
     target: str,
     profile: AugmentationProfile,
     sample_images: list[Path] | None = None,
+    annotation_source=None,
     sample_pool_limit: int | None = None,
     install_callback=None,
 ) -> AugmentationProfile | None:
@@ -10730,6 +11010,7 @@ def ask_step4_augmentation_profile(
         target=target,
         profile=profile,
         sample_images=sample_images,
+        annotation_source=annotation_source,
         sample_pool_limit=sample_pool_limit,
         install_callback=install_callback,
     ).show()

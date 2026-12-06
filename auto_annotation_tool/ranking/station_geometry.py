@@ -142,6 +142,225 @@ def metric_tv_matrix(tv_mm,board_size=(1920,1080)):
     return [[w/bw,0,-w/2],[0,h/bh,-h/2],[0,0,1]]
 
 
+def camera_pose_from_markers(measured,layout,metadata,tv):
+    """Metric pose is optional; never promote an assumed focal length or AF range.
+
+    Camera2 intrinsics use pixel centres x+.5 in the pre-correction array.
+    ArUco/OpenCV use integer-centred pixels. The native SDK transform maps
+    sensor coordinates through crop/scale/rotation to the actual CameraX bitmap.
+    """
+    import cv2
+    unavailable=lambda reason:dict(status='N/A',reason=reason,distance_mm=None,orientation=None,
+        method='SOLVEPNP_IPPE_REFINE_LM_ALL_16_CORNERS',reference_distance_used=False)
+    try:
+        evidence=metadata.get('camera_metrology') or {}
+        phot=metadata.get('photometry') or {};capture=phot.get('observed') or {}
+        caps=phot.get('camera_calibration') or {}
+        timestamp=metadata.get('source_timestamp_nanos')
+        if (evidence.get('status')!='MAPPED' or phot.get('status')!='MATCHED_SENSOR_TIMESTAMP'
+                or not timestamp or capture.get('sensor_timestamp_ns')!=timestamp
+                or evidence.get('source_timestamp_nanos')!=timestamp):
+            return unavailable('Brak parametrów sensora i transformacji przypisanych do tej samej klatki.')
+        camera=metadata.get('source_geometry') or {}
+        if evidence.get('camera_id')!=camera.get('camera_id') or evidence.get('mirrored'):
+            return unavailable('Niepotwierdzona tożsamość lub odbicie kamery.')
+        if evidence.get('source_size_px')!=[metadata.get('width'),metadata.get('height')]:
+            return unavailable('Parametry aparatu dotyczą innego rastra CameraX.')
+        for observed,available in (('video_stabilization_mode','video_stabilization_modes'),('optical_stabilization_mode','optical_stabilization_modes')):
+            actual=capture.get(observed)
+            if actual!=0 and not (actual is None and caps.get(available)==[0]):
+                return unavailable('Nie potwierdzono wyłączenia stabilizacji zmieniającej projekcję kamery.')
+        values=capture.get('intrinsic_calibration')
+        intrinsic_source='Camera2 CaptureResult.LENS_INTRINSIC_CALIBRATION'
+        if values is None:
+            values=caps.get('intrinsic_calibration');intrinsic_source=caps.get('intrinsic_source','Camera2 CameraCharacteristics.LENS_INTRINSIC_CALIBRATION')
+        if values is None or len(values)!=5:return unavailable('Aparat nie udostępnia wiarygodnej macierzy wewnętrznej. Można użyć jednorazowej kalibracji aparatu.')
+        fx,fy,cx,cy,skew=map(float,values)
+        if not np.isfinite(values).all() or min(fx,fy)<=0:return unavailable('Nieprawidłowe parametry wewnętrzne aparatu.')
+        K=np.array([[fx,skew,cx],[0,fy,cy],[0,0,1.]])
+        distortion=capture.get('lens_distortion')
+        distortion_source='Camera2 CaptureResult.LENS_DISTORTION'
+        if distortion is None:distortion=caps.get('lens_distortion');distortion_source=caps.get('distortion_source','Camera2 CameraCharacteristics.LENS_DISTORTION')
+        if distortion is None or len(distortion)!=5:return unavailable('Brak potwierdzonych współczynników dystorsji; nie zastąpiono ich zerami.')
+        if not np.isfinite(distortion).all():return unavailable('Nieprawidłowe współczynniki dystorsji.')
+        active=caps.get('active_array_rect_px');pre=caps.get('pre_correction_active_array_rect_px')
+        if active is None or pre is None:return unavailable('Brak aktywnego obszaru sensora.')
+        if np.any(np.asarray(distortion)!=0) and capture.get('distortion_correction_mode')!=0 and not caps.get('processed_camerax_model'):
+            return unavailable('Nie potwierdzono mapowania korekcji dystorsji do CameraX. Wymagana kalibracja rzeczywistego strumienia.')
+        transform=matrix(np.asarray(evidence['sensor_to_bitmap_matrix']).reshape(3,3))
+        # K origin is the top-left of preCorrectionActiveArray, while the
+        # native sensor transform uses the sensor array coordinates.
+        transform=transform@np.array([[1,0,pre[0]],[0,1,pre[1]],[0,0,1.]])
+        pixels=np.asarray(measured['marker_corners_camera'],dtype=float).reshape(16,2)
+        board=np.vstack([markers.rect_points(a['rect'],pixel_corners=True) for a in sorted(layout['aruco'],key=lambda a:a['id'])])
+        if board.shape!=(16,2) or not np.isfinite(pixels).all():return unavailable('Wymagane są wszystkie 16 narożników czterech znaczników.')
+        width,height=[positive(n,'wymiary czynnego ekranu') for n in tv['active_size_mm']]
+        metric=(board+.5)*[width/layout['width'],height/layout['height']]-[width/2,height/2]
+        objects=np.c_[metric,np.zeros(16)]
+        sensor=project(pixels+.5,np.linalg.inv(transform))
+        normalized=project(sensor,np.linalg.inv(K))
+        # Android [k1,k2,k3,p1,p2] -> OpenCV [k1,k2,p1,p2,k3].
+        D=np.asarray(distortion,dtype=float)[[0,1,3,4,2]]
+        undistorted=cv2.undistortPoints(normalized.reshape(-1,1,2),np.eye(3),D).reshape(-1,2)
+        solutions=cv2.solvePnPGeneric(objects,undistorted,np.eye(3),None,flags=cv2.SOLVEPNP_IPPE)
+        candidates=[];qualified=[]
+        for rv,tv_vector in zip(solutions[1],solutions[2]):
+            initial_r=rv.copy();initial_t=tv_vector.copy()
+            rv,tv_vector=cv2.solvePnPRefineLM(objects,undistorted,np.eye(3),None,rv,tv_vector)
+            R=cv2.Rodrigues(rv)[0];centre=(-R.T@tv_vector).reshape(3)
+            projected=cv2.projectPoints(objects,rv,tv_vector,np.eye(3),D)[0].reshape(-1,2)
+            predicted=project(project(projected,K),transform)-.5
+            errors=np.linalg.norm(predicted-pixels,axis=1)
+            positive_depth=bool(np.all((R@objects.T+tv_vector)[2]>0))
+            record=dict(initial_rvec=initial_r.reshape(3).tolist(),initial_tvec_mm=initial_t.reshape(3).tolist(),
+                rvec=rv.reshape(3).tolist(),tvec_mm=tv_vector.reshape(3).tolist(),camera_centre_tv_mm=centre.tolist(),
+                distance_to_plane_mm=abs(float(centre[2])),rotation_camera_to_tv=R.T.tolist(),
+                viewing_angle_to_normal_deg=float(np.degrees(np.arccos(np.clip(abs(R[2,2]),0,1)))),
+                reprojection_rms_px=float(np.sqrt(np.mean(errors**2))),reprojection_max_px=float(errors.max()),
+                positive_depth=positive_depth,qualified=positive_depth and float(errors.max())<=markers.GEOMETRY_POLICY['max_reprojection_px'])
+            candidates.append(record)
+            if record['qualified'] and not any(np.linalg.norm(centre-np.asarray(q['camera_centre_tv_mm']))<1e-3
+                    and np.linalg.norm(R.T-np.asarray(q['rotation_camera_to_tv']))<1e-6 for q in qualified):qualified.append(record)
+        common=dict(method='SOLVEPNP_IPPE_REFINE_LM_ALL_16_CORNERS',point_count=16,candidates=candidates,
+            intrinsic_source=intrinsic_source,distortion_source=distortion_source,K_sensor=K.tolist(),
+            distortion_android=list(distortion),sensor_to_bitmap_matrix=transform.tolist(),
+            tv_active_mm=[width,height],tv_dimensions_source=tv.get('dimensions_source'),
+            focus_distance_diopters=capture.get('focus_distance_diopters'),focus_used_for_distance=False,
+            reference_distance_used=False,accuracy='Niepewność kalibracji aparatu i pomiaru wymiarów TV nie została wyznaczona.',
+            coordinate_convention='TV centre: x right, y down, z normal; camera centre = -R.T @ t; distance = abs(centre.z)')
+        if len(qualified)!=1:
+            return dict(common,status='N/A',distance_mm=None,orientation=None,
+                reason='Niejednoznaczna poza płaszczyzny.' if qualified else 'Błąd odwzorowania parametrów kamery przekracza istniejący próg.',
+                possible_distances_mm=[q['distance_to_plane_mm'] for q in qualified])
+        best=qualified[0]
+        return dict(common,status='ESTIMATED',distance_mm=best['distance_to_plane_mm'],orientation=best['rotation_camera_to_tv'],
+            camera_centre_tv_mm=best['camera_centre_tv_mm'],viewing_angle_to_normal_deg=best['viewing_angle_to_normal_deg'],
+            reprojection_rms_px=best['reprojection_rms_px'],reprojection_max_px=best['reprojection_max_px'])
+    except (ValueError,TypeError,KeyError,IndexError,cv2.error) as exc:
+        return unavailable('Nie można potwierdzić metrycznej geometrii: '+str(exc))
+
+
+def automatic_geometry(frames,layout,profile,*,existing_roi=None):
+    """Reuse the existing all-marker solver and acceptance bounds; no GT/inference."""
+    if len(frames)<POLICY['min_consistent_frames']:raise StationNotReady('Potrzebne są trzy rzeczywiste klatki pomiarowe.')
+    measured=[];identities=set();poses=[]
+    for metadata,image in frames:
+        key=(metadata.get('connection_id'),metadata.get('frame_id'),metadata.get('source_sequence'))
+        if not all(key) or key in identities:raise StationNotReady('Powtórzona lub niepotwierdzona klatka pomiarowa.')
+        identities.add(key)
+        g=markers.geometry(image,layout)
+        if g.get('status')!='PASS':raise StationNotReady('Nie rozpoznano poprawnie czterech znaczników: '+str(g.get('reason')))
+        size=[image.width,image.height];source=camera_identity(metadata['source_geometry'])
+        if size!=[source['source_image_width'],source['source_image_height']]:raise StationNotReady('Raster klatki nie odpowiada metadanym kamery.')
+        if measured and source!=measured[0]['camera']:raise StationNotReady('Kamera, obrót, crop lub zoom zmieniły się podczas pomiaru.')
+        h=g['matrix_tv_to_camera'];tv_quad=project(markers.rect_points([0,0,layout['width'],layout['height']]),h)
+        safe=safe_rectangle(size,profile['optimization']['margin_fraction'])
+        if not all(safe[0]<=x<=safe[2] and safe[1]<=y<=safe[3] for x,y in tv_quad):raise StationNotReady('Cały ekran nie mieści się w wymaganych marginesach kamery.')
+        photo_quad=project(markers.rect_points(layout['photo_rect']),h)
+        measured.append(dict(camera=source,geometry=g,tv_quad_camera=tv_quad.tolist(),photo_quad_camera=photo_quad.tolist(),
+            source_frame_id=metadata['frame_id'],source_timestamp_nanos=metadata['source_timestamp_nanos']))
+        poses.append(camera_pose_with_profile(g,layout,metadata,profile['tv'],profile.get('camera_intrinsics')))
+    corners=np.asarray([m['geometry']['marker_corners_camera'] for m in measured])
+    stability=max(float(np.linalg.norm(a-b,axis=1).max()) for a in corners for b in corners)
+    if stability>POLICY['stability_max_corner_displacement_px']:raise StationNotReady('Położenie znaczników zmieniło się podczas pomiaru. Pozostaw telefon i TV nieruchome.')
+    photo_points=np.asarray([m['photo_quad_camera'] for m in measured]).reshape(-1,2)
+    minimum=np.floor(photo_points.min(axis=0)).astype(int);maximum=np.ceil(photo_points.max(axis=0)).astype(int)
+    candidate=[int(minimum[0]),int(minimum[1]),int(maximum[0]),int(maximum[1])]
+    def valid(box):
+        return (box is not None and len(box)==4 and box[0]<=candidate[0]<candidate[2]<=box[2]
+            and box[1]<=candidate[1]<candidate[3]<=box[3]
+            and all(markers.input_exclusion(m['geometry'],layout,box)['status']=='PASS' for m in measured))
+    applied=list(existing_roi) if valid(existing_roi) else candidate
+    if not valid(applied):raise StationNotReady('Znaczniki wchodzą do prostokątnego obszaru analizy; nie zmieniono ustawień telefonu.')
+    pose_ok=all(p['status']=='ESTIMATED' for p in poses)
+    distance=dict(status='ESTIMATED' if pose_ok else 'N/A',distance_mm=float(np.median([p['distance_mm'] for p in poses])) if pose_ok else None,
+        observed_range_mm=[min(p['distance_mm'] for p in poses),max(p['distance_mm'] for p in poses)] if pose_ok else None,
+        range_meaning='Rozrzut oszacowań tych klatek, nie dokładność metrologiczna.',frames=poses,
+        reason='' if pose_ok else next(p.get('reason','Brak parametrów.') for p in poses if p['status']!='ESTIMATED'))
+    return dict(schema='alpr.station_auto_geometry.v1',status='MEASURED',frames=measured,stability_px=stability,
+        representative=measured[-1],calculated_roi_camera_xy=candidate,applied_roi_camera_xy=applied,
+        roi_selection='REUSED_EXISTING_VERIFIED_BOUNDS' if applied==existing_roi else 'AUTOMATIC_OUTWARD_ROUNDING',
+        distance=distance,policy=deepcopy(POLICY),physical_distance_measurement=None)
+
+
+def camera_pose_with_profile(measured,layout,metadata,tv,calibrated=None):
+    if not calibrated:return camera_pose_from_markers(measured,layout,metadata,tv)
+    try:
+        check_seal(calibrated)
+        if calibrated.get('schema')!='alpr.camerax_intrinsics.v1' or calibrated.get('status')!='CALIBRATED_WITH_HELDOUT_VIEWS':raise ValueError('Niepotwierdzony model aparatu.')
+        if calibrated['camera']!=camera_identity(metadata['source_geometry']):raise ValueError('Parametry aparatu dotyczą innej kamery, orientacji, rozdzielczości lub zoomu.')
+        focus=(metadata.get('photometry') or {}).get('observed',{}).get('focus_distance_diopters')
+        if focus is None or focus!=calibrated['focus_distance_diopters']:raise ValueError('Zmieniono ostrość od jednorazowej kalibracji aparatu.')
+        K=matrix(calibrated['camera_matrix']);dist=np.asarray(calibrated['distortion_opencv'],dtype=float).reshape(5)
+        value=deepcopy(metadata);source=value['source_geometry'];w,h=source['source_image_width'],source['source_image_height']
+        value['camera_metrology']=dict(status='MAPPED',source_timestamp_nanos=metadata['source_timestamp_nanos'],camera_id=source['camera_id'],
+            source_size_px=[w,h],mirrored=False,sensor_to_bitmap_matrix=[1,0,.5,0,1,.5,0,0,1],
+            source='CALIBRATED_CAMERAX_PIXEL_CENTRES; no sensor transform inferred')
+        actual=value['photometry']['observed'];actual.pop('intrinsic_calibration',None);actual.pop('lens_distortion',None)
+        original_caps=(metadata.get('photometry') or {}).get('camera_calibration') or {}
+        value['photometry']['camera_calibration']=dict(intrinsic_calibration=[K[0,0],K[1,1],K[0,2],K[1,2],K[0,1]],
+            lens_distortion=dist[[0,1,4,2,3]].tolist(),active_array_rect_px=[0,0,w,h],pre_correction_active_array_rect_px=[0,0,w,h],
+            intrinsic_source='ONE_TIME_CAMERAX_CALIBRATION:'+calibrated['sha256'],distortion_source='ONE_TIME_CAMERAX_CALIBRATION:'+calibrated['sha256'],
+            processed_camerax_model=True,
+            optical_stabilization_modes=original_caps.get('optical_stabilization_modes'),video_stabilization_modes=original_caps.get('video_stabilization_modes'))
+        out=camera_pose_from_markers(measured,layout,value,tv)
+        out['intrinsic_profile_sha256']=calibrated['sha256'];out['camera_model_domain']='ACTUAL_CAMERAX_PROCESSED_BITMAP'
+        if 'K_sensor' in out:out['K_camerax']=out.pop('K_sensor')
+        if 'sensor_to_bitmap_matrix' in out:out['intrinsics_to_bitmap_matrix']=out.pop('sensor_to_bitmap_matrix')
+        return out
+    except (ValueError,TypeError,KeyError) as exc:return dict(status='N/A',reason=str(exc),distance_mm=None,reference_distance_used=False)
+
+
+def calibrate_camera_intrinsics(frames,layout,tv):
+    """Optional one-time calibration using technical views and held-out poses.
+
+    A stack of one plane orientation cannot identify intrinsics. Neither a
+    manual distance nor recognition results participate in this calculation.
+    """
+    import cv2
+    if not 8<=len(frames)<=24:raise ValueError('Wybierz od 8 do 24 zapisanych klatek planszy z różnych położeń, przy stałej ostrości.')
+    board=np.vstack([markers.rect_points(a['rect'],pixel_corners=True) for a in sorted(layout['aruco'],key=lambda a:a['id'])])
+    width,height=map(float,tv['active_size_mm']);obj=np.c_[(board+.5)*[width/layout['width'],height/layout['height']]-[width/2,height/2],np.zeros(16)].astype(np.float32)
+    observations=[];homographies=[];identity=None;focus=None;sources=[]
+    for metadata,image in frames:
+        if metadata.get('purpose')!='TECHNICAL_PREVIEW_NOT_RESEARCH':raise ValueError('Kalibracja aparatu wymaga osobnych klatek technicznych.')
+        phot=metadata.get('photometry') or {};capture=phot.get('observed') or {};caps=phot.get('camera_calibration') or {}
+        if phot.get('status')!='MATCHED_SENSOR_TIMESTAMP' or capture.get('sensor_timestamp_ns')!=metadata.get('source_timestamp_nanos'):
+            raise ValueError('Brak parametrów aparatu przypisanych do tej samej klatki kalibracyjnej.')
+        for observed,available in (('video_stabilization_mode','video_stabilization_modes'),('optical_stabilization_mode','optical_stabilization_modes')):
+            if capture.get(observed)!=0 and not (capture.get(observed) is None and caps.get(available)==[0]):
+                raise ValueError('Nie potwierdzono wyłączenia stabilizacji w klatkach kalibracyjnych.')
+        current=camera_identity(metadata['source_geometry']);f=(metadata.get('photometry') or {}).get('observed',{}).get('focus_distance_diopters')
+        if f is None or not math.isfinite(f):raise ValueError('Brak zapisu stałej ostrości aparatu.')
+        if identity is None:identity=current;focus=f
+        if current!=identity or f!=focus:raise ValueError('Kamera, crop, obrót, zoom lub ostrość różnią się między klatkami.')
+        g=markers.geometry(image,layout)
+        if g['status']!='PASS':raise ValueError('Nie odczytano wszystkich markerów jednej z klatek.')
+        observations.append(np.asarray(g['marker_corners_camera'],np.float32));homographies.append(matrix(g['matrix_tv_to_camera']))
+        sources.append({k:metadata.get(k) for k in ('frame_id','png_sha256','source_timestamp_nanos')})
+    if len({s['frame_id'] for s in sources})!=len(sources):raise ValueError('Powtórzone klatki kalibracyjne.')
+    def v(h,i,j):return [h[0,i]*h[0,j],h[0,i]*h[1,j]+h[1,i]*h[0,j],h[1,i]*h[1,j],h[2,i]*h[0,j]+h[0,i]*h[2,j],h[2,i]*h[1,j]+h[1,i]*h[2,j],h[2,i]*h[2,j]]
+    constraints=np.asarray([row for h in homographies[:-2] for row in (v(h,0,1),np.asarray(v(h,0,0))-v(h,1,1))])
+    norms=np.linalg.norm(constraints,axis=0);norms[norms==0]=1
+    singular=np.linalg.svd(constraints/norms,compute_uv=False)
+    if len(singular)<5 or singular[-2]<=singular[0]*1e-6:raise ValueError('Klatki nie zawierają wystarczająco różnych pochyleń planszy. Nie wyznaczono pozornej kalibracji.')
+    size=(identity['source_image_width'],identity['source_image_height'])
+    rms,K,D,rotations,translations=cv2.calibrateCamera([obj]*(len(frames)-2),observations[:-2],size,None,None)
+    D=D.reshape(-1)
+    if len(D)!=5 or not np.isfinite(K).all() or min(K[0,0],K[1,1])<=0:raise ValueError('Nie uzyskano poprawnych parametrów aparatu.')
+    errors=[]
+    for points in observations[-2:]:
+        ok,rv,tv_pose=cv2.solvePnP(obj,points,K,D,flags=cv2.SOLVEPNP_ITERATIVE)
+        if not ok:raise ValueError('Nie można ocenić niezależnej klatki kontrolnej.')
+        predicted=cv2.projectPoints(obj,rv,tv_pose,K,D)[0].reshape(-1,2);errors.append(float(np.linalg.norm(predicted-points,axis=1).max()))
+    if max(errors)>markers.GEOMETRY_POLICY['max_reprojection_px']:raise ValueError('Parametry aparatu nie przechodzą kontroli na odłożonych klatkach.')
+    return seal(dict(schema='alpr.camerax_intrinsics.v1',status='CALIBRATED_WITH_HELDOUT_VIEWS',camera=identity,
+        focus_distance_diopters=focus,camera_matrix=K.tolist(),distortion_opencv=D.tolist(),
+        method='OpenCV calibrateCamera; 16 F3 corners per frame; final two views withheld',fit_rms_px=float(rms),
+        heldout_max_errors_px=errors,fit_frames=len(frames)-2,heldout_frames=2,source_frames=sources,
+        tv=deepcopy(tv),manual_distance_used=False,accuracy='Projection validated on held-out views; metric accuracy still requires independent physical comparison.'))
+
+
 def _prediction(transform,frame_size,distance_mm,ratio,axis,*,method,focus_mm=None,assumptions=()):
     board=presentation.DEFAULT_BOARD;photo=project(markers.rect_points(board['photo_rect']),transform)
     return dict(status='CALCULATED',method=method,distance_mm=distance_mm,
@@ -435,6 +654,21 @@ def confirm_measurement(doc,capture,monitor,*,overscan_checked,focus_checked,pos
         # retain both identities, never substitute one digest for the other.
         value['actual_measurement']['native_roi_sha256']=recorded['digest_sha256']
         value['actual_measurement']['session_roi_sha256']=archived['digest_sha256']
+    revalidated=capture.get('native_roi_revalidation')
+    if revalidated:
+        from .mobile_tv_bbox_evidence import digest as native_digest
+        raw=Path(revalidated['source_path']).read_bytes()
+        if hashlib.sha256(raw).hexdigest()!=revalidated['source_sha256']:raise ValueError('Zmieniono dowód odczytu automatycznego ROI.')
+        current=json.loads(json.loads(raw)['photo_roi_record']);archived=capture.get('photo_roi') or {}
+        keys=('schema','coordinate_space','source_width_px','source_height_px','corners_norm','photo_roi_camera_xy')
+        if (any(k not in current or k not in archived for k in keys)
+                or current.get('digest_sha256')!=native_digest(current)
+                or archived.get('digest_sha256')!=native_digest(archived)):
+            raise ValueError('Niepotwierdzona integralność zapisanej konfiguracji ROI.')
+        if any(current[k]!=archived[k] for k in keys):raise ValueError('Nowe ROI zmienia wejście MT; potrzebna jest nowa próba techniczna.')
+        value['actual_measurement']['native_roi_sha256']=current['digest_sha256']
+        value['actual_measurement']['session_roi_sha256']=archived['digest_sha256']
+        value['actual_measurement']['native_roi_revalidation']=deepcopy(revalidated)
     value['verification_scope']='STATION_GEOMETRY_AND_OPERATOR_OBSERVATION'
     value['recording_readiness']=deepcopy(capture.get('recording_readiness',dict(status='NOT_VERIFIED')))
     value['limitations']=['Kalibracja dotyczy wskazanego ustawienia. Ruch telefonu/TV wymaga nowej próby.',

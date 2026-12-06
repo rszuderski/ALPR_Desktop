@@ -44,7 +44,7 @@ def prepare(window,monkeypatch,tmp_path):
     meta=dict(frame_id='SYNTHETIC_LIVE_PREVIEW',source_timestamp_nanos=123,
         png_sha256=hashlib.sha256(png.getvalue()).hexdigest(),rgb_sha256=hashlib.sha256(image.tobytes()).hexdigest())
     p.active=True;p.preview_ready=True;p.scene={'profile':deepcopy(s.doc)}
-    p.last={'status':'MEASURED','qr':{'pair_verified':True},'chart_content':{'status':'PASS'}}
+    p.last={'status':'MEASURED','qr':{'pair_verified':True},'chart_content':{'status':'PASS'},'profile_geometry_verified':True}
     p._display_frame(image,meta,live=True)
     monkeypatch.setattr(app,'_select_monitor',monitor)
     return root,app,s,p,capture
@@ -121,6 +121,7 @@ def test_archive_is_readonly_and_cannot_replace_latest_failed_measurement(window
 
 def test_geometry_reference_does_not_change_usb_scene_identity(window,monkeypatch,tmp_path):
     root,app,s,p,capture=prepare(window,monkeypatch,tmp_path)
+    p.owner.controller.channel=Mock(connection_id='HOST_ONLY');p.owner.controller.state['connected']=True
     try:
         acquisition=p.scene;reference=dict(acquisition,profile={'sha256':'NEW_REFERENCE_ONLY'})
         request=Mock(return_value=({'frame_id':'HOST_FRAME'},b'host-bytes',Image.new('RGB',(16,16))))
@@ -131,7 +132,7 @@ def test_geometry_reference_does_not_change_usb_scene_identity(window,monkeypatc
         assert len(rows)==3 and request.call_count==3 and measure.call_count==3
         assert all(call.args[1] is acquisition for call in request.call_args_list)
         assert all(call.args[2] is reference for call in measure.call_args_list)
-    finally:p.active=False;p.busy=False
+    finally:p.active=False;p.busy=False;p.owner.controller.channel=None;p.owner.controller.state['connected']=False
 
 
 @pytest.mark.parametrize('outcome',['ok','newer_recording','roi_failure','archive_changed','view_changed'])
@@ -178,5 +179,7 @@ def test_one_click_acceptance_rechecks_native_source_and_current_frames(window,m
             assert len(final['geometry_current_view_verification']['measurements'])==3
             assert checks['operator_acceptance']['displayed_frame']['frame_id']=='SYNTHETIC_LIVE_PREVIEW'
         else:save.assert_not_called();assert s.doc==before
+        with patch.object(p,'refresh_preview'),patch.object(p,'_schedule_preview'):
+            p.idle()  # production releases controls only after the worker's idle callback
         assert not s.geometry_accepting and not s.board_button.instate(['disabled'])
     finally:p.active=False;p.busy=False

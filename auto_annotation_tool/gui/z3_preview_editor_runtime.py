@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import tkinter as tk
 import time
 from pathlib import Path
@@ -643,7 +645,7 @@ def _edit_preview_source_filename(self, event=None):
     try:
         from ..campaign_manager import CAMPAIGN
 
-        in_campaign = bool(CAMPAIGN.get_active_project_name())
+        in_campaign = bool(resolve_work_context(self).project)
     except Exception:
         in_campaign = False
 

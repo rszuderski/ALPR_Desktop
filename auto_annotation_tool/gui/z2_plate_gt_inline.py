@@ -65,6 +65,10 @@ def uppercase_registration_input(value) -> str:
 
 
 def format_plate_info(host, det, ann) -> str:
+    attrs=getattr(det,'attributes',{}) or {}
+    origin=str(attrs.get('annotation_origin') or getattr(det,'_cvat_source','')).lower()
+    if origin=='manual' or (attrs.get('manual_source') and not attrs.get('auto_source') and origin!='auto'):
+        return 'Ręczna anotacja · sprawdź geometrię' if geometry_warning(det) else 'Ręczna anotacja'
     try:
         confidence = float(getattr(det, "confidence", 0.0) or 0.0)
     except Exception:

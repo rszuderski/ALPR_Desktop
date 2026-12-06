@@ -1,5 +1,6 @@
 """Operator wording only. Machine statuses and evidence remain unchanged."""
 import re
+import tkinter as tk
 from collections import Counter
 
 
@@ -41,7 +42,31 @@ def operator_text(value):
         'ROI':'obszar analizy obrazu',
     }
     for old,new in phrases.items():text=text.replace(old,new)
+    words={'CameraX':'obraz kamery telefonu','MT':'wykrywanie tablic','MZ':'rozpoznawanie znaków',
+        'CaptureResult':'nastawy aparatu dla klatki','AF':'ostrość','AWB':'balans bieli','AE':'ekspozycja',
+        'SHA':'suma kontrolna','GT':'oznaczenia referencyjne','N/A':'brak danych do oceny',
+        'TEST_ONLY':'próba techniczna','STALE':'wymaga ponownego sprawdzenia','VERIFIED':'zweryfikowana',
+        'NO_GO':'nie można rozpocząć eksperymentu','PARTIAL':'nie zapisano wszystkich wymaganych danych',
+        'COMPLETED':'zakończono'}
+    for word,label in words.items():text=re.sub(r'(?<![\w-])'+re.escape(word)+r'(?![\w-])',label,text)
     return text
+
+
+class OperatorText(tk.StringVar):
+    """Only GUI status text; never changes stored data or protocol identifiers."""
+    def set(self,value):super().set(operator_text(value))
+
+
+def television_note(photometry):
+    values=photometry.get('tv_settings') or {}
+    if not values:return photometry.get('tv_operator_note','')
+    labels={'picture_mode':'Tryb','backlight':'Podświetlenie','contrast':'Kontrast','brightness':'Jasność',
+        'sharpness':'Ostrość','color':'Kolor','tint':'Odcień','color_temperature':'Temperatura barw',
+        'black_level':'Poziom czerni','gamma':'Gamma','aspect':'Format','dynamic_contrast':'Kontrast dynamiczny',
+        'dynamic_color':'Kolor dynamiczny','clear_white':'Korekta bieli','noise_reduction':'Redukcja szumu',
+        'digital_noise_reduction':'Cyfrowa redukcja szumu','eye_protection':'Ochrona wzroku','windows_signal_refresh_hz':'Sygnał [Hz]'}
+    shown={'KINO_USER':'Kino (użytkownika)','HIGH':'Wysoki','LOW':'Niski','MEDIUM':'Średnia','OFF':'Wył.','ON':'Wł.','1:1_PIXEL':'1:1'}
+    return '; '.join(label+': '+str(shown.get(str(values[key]),values[key])) for key,label in labels.items() if key in values)
 
 
 def problem(value):
@@ -93,10 +118,40 @@ def calibration(doc,measurement=None):
     if not doc.get('actual_measurement'):
         return prefix+'brak pomiaru ekranu i obszaru analizy. W widoku „Geometria” kliknij „Wykonaj pomiar geometrii”. Podgląd kamery pozostaje dostępny.'
     if doc.get('status')!='VERIFIED':
-        return prefix+'nowy pomiar nie został zatwierdzony. W widoku „Geometria” sprawdź bieżący obraz i kliknij „Zatwierdź kalibrację”. Podgląd kamery pozostaje dostępny.'
+        return prefix+'nowy pomiar nie został zatwierdzony. W widoku „Geometria” sprawdź bieżący obraz i kliknij „Zatwierdź geometrię”. Podgląd kamery pozostaje dostępny.'
     if measurement and measurement.get('profile_geometry_verified') is True:
-        return prefix+'położenie znaczników zgadza się z profilem. „Zatwierdź kalibrację” akceptuje widoczny obraz i uruchamia trzy pomiary weryfikacyjne.'
+        return prefix+'położenie znaczników zgadza się z profilem. Możesz zatwierdzić bieżący etap; program sprawdzi trzy nowe klatki.'
     return prefix+'profil jest zapisany; nie porównano go jeszcze z bieżącą klatką. Otwórz „Obraz i optyka” i odśwież podgląd.'
+
+
+def calibration_summary(doc,measurement=None):
+    """Current operator decision; counts and residuals remain in calibration()."""
+    if not measurement:return 'Czekam na bieżący obraz, aby sprawdzić zapisaną kalibrację.'
+    if not measurement.get('qr',{}).get('pair_verified'):
+        return 'Nie rozpoznano bieżącej planszy. Odsłoń ekran TV i odśwież obraz.'
+    if measurement.get('camera_matches_frozen_profile') is False:
+        return 'Ustawienia kadru różnią się od zapisu. Wykonaj pomiar geometrii.'
+    if measurement.get('profile_geometry_verified') is False:
+        return 'Położenie ekranu nie zgadza się z kalibracją. Wykonaj pomiar geometrii.'
+    if measurement.get('chart_content',{}).get('status')!='PASS':
+        return 'Plansza jest zasłonięta lub nierozpoznana. Zamknij menu TV i odśwież obraz.'
+    if doc.get('status')!='VERIFIED':return 'Nowy pomiar oczekuje zatwierdzenia. Sprawdź obraz i zatwierdź geometrię.'
+    return 'Bieżący obraz jest zgodny z zapisaną geometrią.'
+
+
+def recording_summary(doc):
+    selected=next((c for c in doc.get('captures',[]) if c.get('capture_id')==doc.get('selected_capture')), {})
+    r=doc.get('recording_readiness') or selected.get('recording_readiness') or {}
+    if r.get('status')=='NO_GO':
+        if r.get('mt_stopped_before_final_result_count'):
+            return 'Nie można rozpocząć eksperymentu: w ostatniej próbie zabrakło końcowego wyniku analizy. Po poprawce kończenia sesji potrzebna jest próba techniczna.'
+        if r.get('mt_final_result_missing_count'):
+            return 'Nie można rozpocząć eksperymentu: w sesji telefonu brakuje końcowych wyników wykrywania tablic. Sprawdź zapis próby w szczegółach.'
+        if r.get('dropped_sample_count') or r.get('display_pixels_missing'):
+            return 'Nie można rozpocząć eksperymentu: telefon nie zapisał wszystkich wymaganych obrazów. Sprawdź zapis próby w szczegółach.'
+        return 'Nie można rozpocząć eksperymentu: zapis próby telefonu nie został potwierdzony. Sprawdź sesję w szczegółach.'
+    if r.get('status')=='NO_LOSSES_RECORDED':return ''
+    return 'Nie sprawdzono jeszcze zapisu sesji telefonu. Przed eksperymentem potrzebna jest próba techniczna.'
 
 
 def recording(doc,*,details=False):

@@ -7,6 +7,8 @@ The owning class delegates to them, which physically reduces tab_annotation.py
 without changing the state model or the public method names used by callbacks.
 """
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import datetime
@@ -230,7 +232,7 @@ def _sync_t06_approved_run_before_restore_filter(self, run_dir: Path | None, app
     if not normalized_approved:
         return
     try:
-        project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        project_name = str(resolve_work_context(self).project or "").strip()
     except Exception:
         project_name = ""
     try:
@@ -753,7 +755,7 @@ def _apply_campaign_project_snapshot(self, session_state: dict | None = None, re
     try:
         from ..campaign_manager import CAMPAIGN
 
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
         current_iteration = int(CAMPAIGN.get_current_iteration_num() or 1)
     except Exception:
         return False
@@ -1275,7 +1277,7 @@ def _apply_annotation_run_restore_payload(
         try:
             project_name = ""
             try:
-                active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+                active_project = str(resolve_work_context(self).project or "").strip()
             except Exception:
                 active_project = ""
             if active_project:

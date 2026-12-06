@@ -233,6 +233,66 @@ def score_frame(exposure, state, frame, *, policy=ref.POLICY):
     return result
 
 
+def project_reference_frame(frame,exposure,state,manifest,material,*,configuration_status='PASS'):
+    """The existing F6 projection, shared by FIRST and saved-trial diagnostics."""
+    if frame is None:return None
+    frame=deepcopy(frame)
+    if configuration_status!='PASS':frame.update(geometry_status='N/A',geometry_reason='CONFIGURATION_MISMATCH')
+    if frame['geometry_status']=='PASS':
+        projected=[];size=[material.images[exposure['image_id']][k] for k in ('width','height')]
+        photo_quad,photo_chain=markers.transform_gt([[0,0],[size[0],0],size,[0,size[1]]],size,manifest['layout'],frame['marker_decoding'])
+        frame['photo_camera_quad']=photo_quad
+        if not _inside(_bbox(photo_quad),frame['input_region']):
+            frame.update(geometry_status='N/A',geometry_reason='PHOTOGRAPH_NOT_FULLY_COVERED_BY_MODEL_INPUT')
+        for obj in state['objects']:
+            if obj['quad'] is None:frame.update(geometry_status='N/A',geometry_reason='REFERENCE_GEOMETRY_UNRESOLVED');break
+            q,chain=markers.transform_gt(obj['quad'],size,manifest['layout'],frame['marker_decoding'])
+            projected.append(dict(plate_id=obj['object_id'],quad=q,bbox=_bbox(q),chain=chain))
+        frame['projected_gt']=projected
+    return frame
+
+
+def saved_trial_views(session,evaluation_path,expected_sha256):
+    """Read frozen FIRST; diagnose other saved inputs using the same native scorer.
+
+    No QR decoding, image inference, FIRST reselection or write to the old report.
+    """
+    path=Path(evaluation_path)
+    if photo.digest(path)!=expected_sha256:raise ValueError('SAVED_F6_REPORT_CHANGED')
+    report=photo.read_json(path)
+    if (report.get('schema') not in ('alpr.final.evaluation.v1','alpr.final.evaluation.v2')
+        or report.get('source_archive_sha256')!=session.bundle.source_archive_sha256
+        or report.get('session_id')!=session.session_id or not session.f6_evidence.get('available')):
+        raise ValueError('SAVED_F6_SESSION_BINDING_MISMATCH')
+    prepared=Path(report['prepared_path'])
+    if photo.digest(prepared/'manifest.json')!=report['manifest_sha256']:raise ValueError('SAVED_F6_MANIFEST_CHANGED')
+    manifest,material,reference=ref.load(prepared)
+    reference_sha=photo.digest(prepared/'reference.json')
+    if reference_sha!=(report.get('analysis_reference_sha256') or report.get('reference_sha256')):
+        raise ValueError('SAVED_F6_REFERENCE_MISMATCH')
+    if report['policy']!=manifest['policy']:raise ValueError('SAVED_F6_POLICY_MISMATCH')
+    exposures={e['exposure_id']:e for e in manifest['exposures']}
+    if len(report['rows'])!=len(exposures) or {r['exposure_id'] for r in report['rows']}!=set(exposures):raise ValueError('SAVED_FIRST_EXPOSURE_COVERAGE')
+    frames={f['frame_key']:f for f in session.tv_bbox_evidence.get('rows',[])}
+    states={eid:reference.state(e['image_id']) for eid,e in exposures.items()};diagnostics={}
+    requested=set(report.get('pc_requested_exposures',[]));seen=set()
+    for frame in report['frames']:
+        key=frame['frame_key'];source=frames.get(key)
+        if key in seen or source is None or frame.get('source_stamp')!=source.get('source_stamp') or frame.get('source_image',{}).get('sha256')!=source.get('source_image',{}).get('sha256'):
+            raise ValueError('SAVED_F6_FRAME_BINDING_MISMATCH')
+        seen.add(key)
+        eid=frame.get('exposure_id')
+        if frame.get('identity_status')!='PASS' or eid not in exposures or eid not in requested:continue
+        projected=project_reference_frame(frame,exposures[eid],states[eid],manifest,material,configuration_status=report['configuration']['status'])
+        score=score_frame(exposures[eid],states[eid],projected,policy=manifest['policy'])
+        diagnostics[key]=dict(score,diagnostic_only=True,scope='ALL_BOUND_INPUTS_NOT_OFFICIAL_FIRST')
+    if photo.digest(path)!=expected_sha256 or photo.digest(prepared/'reference.json')!=reference_sha:
+        raise ValueError('SAVED_F6_SOURCES_CHANGED_DURING_READ')
+    return dict(official=report,diagnostics=diagnostics,states=states,manifest=manifest,
+                reference_path=str(prepared/'reference.json'),reference_sha256=reference_sha,
+                evaluation_path=str(path),evaluation_sha256=expected_sha256)
+
+
 def _readout(session, candidate):
     from .mobile_canvas_review import _prediction
     aid=candidate['attempt_id'];attempt=session.attempts[aid]
@@ -458,20 +518,7 @@ def analyze_archive(prepared, archive_path, run_path, *, progress=None,reference
             pc=pc_by_id[exposure['exposure_id']]
             if pc['status']=='NOT_SHOWN':frame,reason=None,'NOT_SHOWN'
             elif frame is not None and risk['status']!='PASS':frame,reason=None,'EARLIER_MT_INPUT_MAY_BE_UNLOCATED'
-            if frame:
-                frame=deepcopy(frame)
-                if config['status']!='PASS':frame.update(geometry_status='N/A',geometry_reason='CONFIGURATION_MISMATCH')
-                if frame['geometry_status']=='PASS':
-                    projected=[];size=[material.images[exposure['image_id']][k] for k in ('width','height')]
-                    photo_quad,photo_chain=markers.transform_gt([[0,0],[size[0],0],size,[0,size[1]]],size,manifest['layout'],frame['marker_decoding'])
-                    frame['photo_camera_quad']=photo_quad
-                    if not _inside(_bbox(photo_quad),frame['input_region']):
-                        frame.update(geometry_status='N/A',geometry_reason='PHOTOGRAPH_NOT_FULLY_COVERED_BY_MODEL_INPUT')
-                    for obj in state['objects']:
-                        if obj['quad'] is None:frame.update(geometry_status='N/A',geometry_reason='REFERENCE_GEOMETRY_UNRESOLVED');break
-                        q,chain=markers.transform_gt(obj['quad'],size,manifest['layout'],frame['marker_decoding'])
-                        projected.append(dict(plate_id=obj['object_id'],quad=q,bbox=_bbox(q),chain=chain))
-                    frame['projected_gt']=projected
+            frame=project_reference_frame(frame,exposure,state,manifest,material,configuration_status=config['status'])
             result=score_frame(exposure,state,frame)
             result['presentation']=pc
             result['first_mt_risk']=risk
@@ -490,6 +537,14 @@ def analyze_archive(prepared, archive_path, run_path, *, progress=None,reference
             go='NO_GO',go_reasons=['A12_TV_ACCEPTANCE_NOT_VERIFIED','F6_MARKER_SOURCE_CHAIN_NOT_VERIFIED_ON_DEVICE']+
                 (['CONFIGURATION_PINS_NOT_FROZEN'] if config['pins_status']!='FROZEN' else [])+manifest['input_errors']+gaps+config['errors'],
             interpretation='SELECTED_SOURCE_FRAME_PROCESSING_NOT_FINAL_HUD',original_sources_readonly=True)
+        from .final180_display import evaluate_display, native_associations
+        display=evaluate_display(session.f6_display_evidence,frames,manifest,
+            {e['exposure_id']:state_for(e) for e in manifest['exposures']},pc_rows=pc_rows,
+            association_resolver=lambda e,s,f:native_associations(e,s,f,material,manifest))
+        report['display_evidence']=display
+        if session.f6_display_evidence.get('available'):
+            by_exposure={r['exposure_id']:r for r in display['rows']}
+            for r in report['rows']:r['display_result']=by_exposure[r['exposure_id']]
         session.verify_source()
         if manifest['layout'].get('layout_version')==markers.F3_LAYOUT:
             report['readability_preflight']=readability_preflight(report,manifest)
@@ -779,6 +834,13 @@ def export_report(report, root):
             geometry_status=f.get('geometry_status'),reason=f.get('geometry_reason'),mt_invocation_ids=f.get('mt_invocation_ids'),
             qr_a=((f.get('marker_decoding') or {}).get('qr_codes') or [{}])[0].get('status'),
             qr_b=(((f.get('marker_decoding') or {}).get('qr_codes') or [])+[{},{}])[1].get('status')) for f in report['frames']])
+    if report.get('display_evidence'):
+        display=report['display_evidence']
+        _atomic_write_json(target/'display_evidence.json',display)
+        export_csv(target/'display_exposures.csv',display['rows'])
+        export_csv(target/'display_plates.csv',[dict(exposure_id=r['exposure_id'],**p) for r in display['rows'] for p in r['plates']])
+        export_csv(target/'display_draws.csv',display['draws'])
+        export_csv(target/'display_contexts.csv',display['contexts'])
     if report.get('readability_preflight'):
         diagnostic=report['readability_preflight']
         _atomic_write_json(target/'readability_preflight.json',diagnostic)

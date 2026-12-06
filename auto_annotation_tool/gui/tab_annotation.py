@@ -5,6 +5,8 @@ Zakładka: Autoanotacja - główne przetwarzanie YOLO (pojazdy + tablice)
 Układ 3-kolumnowy z interaktywną przeglądarką na Canvasie.
 """
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import json
@@ -578,7 +580,7 @@ class AnnotationTab:
         try:
             from ..campaign_manager import CAMPAIGN
 
-            skip_free_mode_snapshot = bool(CAMPAIGN.get_active_project_name()) and not bool(
+            skip_free_mode_snapshot = bool(resolve_work_context(self).project) and not bool(
                 getattr(self.app, "campaign_free_mode", False)
             )
         except Exception:

@@ -268,6 +268,7 @@ class MobileReviewSession:
         from .mobile_tv_bbox_evidence import absent as tv_absent
         self.tv_bbox_evidence = copy.deepcopy(getattr(bundle, 'tv_bbox_evidence', None) or tv_absent())
         self.f6_evidence = getattr(bundle, 'f6_evidence', {}) or {}
+        self.f6_display_evidence = getattr(bundle, 'f6_display_evidence', {}) or {}
         self.verify_source()
         self.sidecar_path = Path(sidecar_path) if sidecar_path else (
             CONFIG.DIR_7_RANKINGS_MOBILE_PACKAGES / "human_reviews" / f"{bundle.source_archive_sha256}.review.json")

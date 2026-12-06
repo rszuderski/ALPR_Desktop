@@ -291,7 +291,8 @@ def _build_preview_dock_fallback_gate(owner) -> dict:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not bool(CAMPAIGN.get_active_project_name()):
+        from ..workflow_context import in_campaign_context
+        if not in_campaign_context(owner):
             return {}
         iteration_target = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
         current_iteration_num = int(CAMPAIGN.get_current_iteration_num() or 0)

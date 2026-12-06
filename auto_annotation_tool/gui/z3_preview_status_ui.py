@@ -1,4 +1,6 @@
 from __future__ import annotations
+
+from ..workflow_context import resolve_work_context
 from .z3_gt_box_policy import working_characters
 
 import tkinter as tk
@@ -768,7 +770,7 @@ def get_preview_repair_progress_snapshot(host, counts: dict | None = None) -> di
             )
         except Exception:
             exportable_char_count = 0
-        min_required_perfect = 10 if bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name()) else 1
+        min_required_perfect = 10 if bool(getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project) else 1
         export_ready = bool(exportable_plate_count >= int(min_required_perfect) and exportable_char_count > 0)
     progress_value = (float(perfect) / float(total) * 100.0) if total > 0 else 0.0
 
@@ -780,7 +782,7 @@ def get_preview_repair_progress_snapshot(host, counts: dict | None = None) -> di
     test_pct = 0.0
     split_ready = bool(export_ready)
     missing_for_split = max(0, int(min_required_perfect) - int(exportable_plate_count or 0))
-    in_campaign = bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+    in_campaign = bool(getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project)
     if total <= 0:
         tone = "muted"
         summary = "Warunek eksportu PZ3: czekam na tablice."
@@ -805,7 +807,7 @@ def get_preview_repair_progress_snapshot(host, counts: dict | None = None) -> di
     else:
         ready_target = (
             "Materiał spełnia warunek E3."
-            if getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name()
+            if getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project
             else "Materiał jest gotowy do eksportu źródłowego datasetu."
         )
         ratio = (float(perfect) / float(total)) if total > 0 else 0.0
@@ -915,7 +917,7 @@ def update_preview_repair_progress_ui(host, counts: dict | None = None):
     detail = str(snapshot.get("details") or "").strip()
     host._set_preview_repair_progress_status(detail, tone=tone)
     try:
-        if bool(getattr(host, "_step3_linear_mode", False)) and CAMPAIGN.get_active_project_name():
+        if bool(getattr(host, "_step3_linear_mode", False)) and resolve_work_context(host).project:
             host.frame.after_idle(lambda: host._place_preview_overlay_dock(force_render=False))
     except Exception:
         pass

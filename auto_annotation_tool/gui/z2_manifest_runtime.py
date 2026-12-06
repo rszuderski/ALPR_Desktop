@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Z2 annotation-run manifest and dataset-source helpers extracted from tab_annotation.py."""
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import json
@@ -462,7 +464,7 @@ def _get_campaign_hidden_project_approved_filenames_runtime(self) -> set[str]:
         from ..campaign_manager import CAMPAIGN
 
         if not project_name:
-            project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+            project_name = str(resolve_work_context(self).project or "").strip()
     except Exception:
         pass
 
@@ -687,7 +689,7 @@ def _filter_campaign_project_approved_annotations(
                 except Exception:
                     project_name = ""
             if not project_name:
-                project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+                project_name = str(resolve_work_context(self).project or "").strip()
             approved_entries = list(CAMPAIGN.list_plate_approved_entries(project_name or None) or [])
         except Exception:
             approved_entries = []
@@ -954,7 +956,7 @@ def _restore_campaign_step2_generated_from_run(
     except Exception:
         return False
 
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return False
 
     try:
@@ -1068,7 +1070,7 @@ def _remember_campaign_manual_plate_source(
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return
     except Exception:
         return
@@ -1157,7 +1159,7 @@ def _write_plate_dataset_source_manifest(
     try:
         from ..campaign_manager import CAMPAIGN
 
-        payload["project"] = str(CAMPAIGN.get_active_project_name() or "").strip()
+        payload["project"] = str(resolve_work_context(self).project or "").strip()
         payload["iteration"] = int(CAMPAIGN.get_current_iteration_num() or 0)
     except Exception:
         pass
@@ -1224,13 +1226,7 @@ def _resolve_campaign_project_name_from_run_dir(run_dir: Path | str | None) -> s
     except Exception:
         return ""
 
-    try:
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
-    except Exception:
-        active_project = ""
-    if active_project:
-        return active_project
-
+    # Historical ownership follows the artifact path, never the active GUI project.
     try:
         safe_run_dir = Path(run_dir).resolve() if run_dir is not None else None
     except Exception:
@@ -1515,7 +1511,7 @@ def _promote_run_to_campaign_plate_approved_set(
         return {"ok": False, "reason": "campaign_unavailable"}
 
     try:
-        active_project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project_name = str(resolve_work_context(self).project or "").strip()
     except Exception:
         active_project_name = ""
     if self._is_free_mode_session_context() and not active_project_name:

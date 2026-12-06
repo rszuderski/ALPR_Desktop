@@ -28,6 +28,7 @@ from pathlib import Path, PurePosixPath
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+from ..workflow_context import resolve_work_context
 from ..campaign_manager import CAMPAIGN
 from ..config import (
     CONFIG,
@@ -274,8 +275,9 @@ def _estimate_step4_creator_split_counts(self, train: float, val: float, test: f
     return {key: max(0, int(value or 0)) for key, value in counts.items()}
 
 
-def _draw_step4_split_preview_bar(self, train: float, val: float, test: float, counts: dict[str, int] | None = None):
-    canvas = getattr(self, "creator_split_bar", None)
+def _draw_step4_split_preview_bar(self, train: float, val: float, test: float, counts: dict[str, int] | None = None, *, canvas=None):
+    if canvas is None:
+        canvas = getattr(self, "creator_split_bar", None)
     if canvas is None:
         return
     try:
@@ -396,6 +398,10 @@ def _update_ratio_labels(self):
             self._style_training_success_label(widget)
     split_counts = _estimate_step4_creator_split_counts(self, train, val, test)
     _draw_step4_split_preview_bar(self, train, val, test, split_counts)
+    char_bar = getattr(self, "split_preview_bar", None)
+    if char_bar is not None:
+        # MZ uses the same proportions and renderer, not the MT image counts.
+        _draw_step4_split_preview_bar(self, train, val, test, canvas=char_bar)
     try:
         self._refresh_step4_augmentation_summary(getattr(self, "_step4_dataset_mode", "plate"))
     except Exception:
@@ -420,6 +426,8 @@ def _refresh_step4_creator_decision_summary(self):
     def _estimate_counts(target: str) -> dict[str, int]:
         normalized = CONFIG.normalize_task_target(target)
         if normalized == "plate":
+            if self._get_creator_source_mode() == "ready":
+                return dict(_resolve_ready_plate_dataset_source(self).get('counts') or {})
             return _estimate_step4_creator_split_counts(self, train, val, test)
         try:
             total_count = int(_get_step4_augmentation_source_count(self, normalized) or 0)
@@ -459,11 +467,17 @@ def _refresh_step4_creator_decision_summary(self):
             extra = 0
         augmentation_enabled = bool(getattr(profile, "enabled", False)) and extra > 0
 
+        only_synthetic = getattr(profile, 'train_composition', 'mixed') == 'synthetic_only'
+        fixed_split = normalized == 'plate' and self._get_creator_source_mode() == 'ready'
+        originals = 0 if only_synthetic else counts.get('train')
+        final_train = extra + originals if originals is not None else None
+        qualifier = 'zapisany podział' if fixed_split else 'po podziale scen'
         values = {
-            "train": f"{train:.0f}%\n{counts.get('train', 0) or '-'} {unit}",
-            "val": f"{val:.0f}%\n{counts.get('val', 0) or '-'} {unit}",
-            "test": f"{test:.0f}%\n{counts.get('test', 0) or '-'} {unit}",
-            "augmentation": f"+{extra}\ntrain" if augmentation_enabled else "0\nwy\u0142.",
+            "train": f"{final_train if final_train is not None else '—'} {unit}\n" +
+                     (f"oryginały {originals} + syntetyki {extra}" if fixed_split or only_synthetic else "orientacyjnie; podział grup scen"),
+            "val": f"{counts.get('val', '—')} {unit}\n{qualifier}",
+            "test": f"{counts.get('test', '—')} {unit}\n{qualifier}",
+            "augmentation": f"{extra}\ntylko train",
         }
         for key, text in values.items():
             value_var = getattr(self, f"{prefix}_decision_{key}_var", None)
@@ -744,59 +758,11 @@ def _find_matching_images_dir_for_cvat_xml(self, xml_image_names: list[str]) -> 
     if not xml_image_names:
         return None
 
-    search_roots = self._get_cvat_image_source_roots()
-    if not search_roots:
-        return None
+    from ..cvat_tools.source_resolver import resolve_xml_images
+    xml_path=Path(self.cvat_xml_var.get())
+    # Package first, then known roots, without a workspace walk.
+    return resolve_xml_images(xml_path,self._get_cvat_image_source_roots())
 
-    sample_names = xml_image_names[: min(24, len(xml_image_names))]
-    sample_by_basename: dict[str, list[str]] = {}
-    for rel_name in sample_names:
-        sample_by_basename.setdefault(PurePosixPath(rel_name).name, []).append(rel_name)
-
-    candidate_hits: dict[str, dict] = {}
-    for search_root in search_roots:
-        try:
-            for file_path in search_root.rglob("*"):
-                if not file_path.is_file():
-                    continue
-                candidate_rel_names = sample_by_basename.get(file_path.name)
-                if not candidate_rel_names:
-                    continue
-                for rel_name in candidate_rel_names:
-                    candidate_root = self._derive_cvat_candidate_root_for_match(file_path, rel_name)
-                    if candidate_root is None:
-                        continue
-                    try:
-                        key = str(candidate_root.resolve())
-                    except Exception:
-                        key = str(candidate_root)
-                    entry = candidate_hits.setdefault(
-                        key,
-                        {"images_dir": candidate_root, "sample_hits": set()},
-                    )
-                    entry["sample_hits"].add(rel_name)
-        except Exception as exc:
-            logger.debug(f"Nie udało się przeskanować {search_root} przy dopasowaniu obrazów do XML: {exc}")
-
-    if not candidate_hits:
-        return None
-
-    ranked_candidates = sorted(
-        candidate_hits.values(),
-        key=lambda item: (len(item["sample_hits"]), -len(str(item["images_dir"]))),
-        reverse=True,
-    )
-
-    best_match = None
-    best_score = None
-    for candidate in ranked_candidates[:8]:
-        stats = self._evaluate_images_dir_for_cvat_xml(candidate["images_dir"], xml_image_names)
-        stats["sample_hits"] = len(candidate["sample_hits"])
-        score = (stats["matched"], -stats["missing_count"], stats["sample_hits"])
-        if best_match is None or score > best_score:
-            best_match = stats
-            best_score = score
-    return best_match
 
 def _finish_auto_bind_cvat_images_dir_from_xml(
     self,
@@ -826,7 +792,7 @@ def _finish_auto_bind_cvat_images_dir_from_xml(
                 self._style_training_success_label(status)
                 self._set_training_widget_text(
                     status,
-                    "Nie znaleziono automatycznie zgodnego katalogu obrazów. Wskaż katalog ręcznie.",
+                    str((best_candidate or {}).get('error') or "Nie znaleziono kompletu fotografii dla XML. Wskaż folder zawierający te fotografie."),
                 )
         except Exception:
             pass
@@ -842,16 +808,7 @@ def _finish_auto_bind_cvat_images_dir_from_xml(
     except Exception:
         display_dir = str(candidate_dir)
 
-    attach = messagebox.askyesno(
-        "Znaleziono zgodny folder obrazów",
-        (
-            "Na podstawie pliku XML znaleziono folder zawierający komplet zgodnych obrazów.\n\n"
-            f"Dopasowanie: {best_candidate['matched']}/{best_candidate['total']} plików z XML\n"
-            f"Folder: {display_dir}\n\n"
-            "Czy podpiąć ten folder jako źródło obrazów dla kreatora PZ1?"
-        ),
-        parent=getattr(self, "frame", None),
-    )
+    attach = True  # A verified complete package is an unambiguous source.
     if not attach:
         try:
             status = getattr(self, "ds_status", None)
@@ -920,8 +877,11 @@ def _auto_bind_cvat_images_dir_from_xml(self, expected_token: int | None = None)
         try:
             current_dir = Path(images_raw)
             if current_dir.exists() and current_dir.is_dir():
-                current_stats = self._evaluate_images_dir_for_cvat_xml(current_dir, xml_image_names)
+                from ..cvat_tools.source_resolver import resolve_xml_images
+                current_stats = resolve_xml_images(xml_path, [current_dir]) or {}
                 if current_stats["matched"] == current_stats["total"]:
+                    self.cvat_images_var.set(str(current_stats['images_dir']))
+                    self._cvat_resolved_source = current_stats
                     return
         except Exception:
             pass
@@ -933,7 +893,7 @@ def _auto_bind_cvat_images_dir_from_xml(self, expected_token: int | None = None)
             best_candidate = self._find_matching_images_dir_for_cvat_xml(xml_image_names)
         except Exception as exc:
             logger.debug(f"Nie udało się dopasować katalogu obrazów do XML w tle: {exc}")
-            best_candidate = None
+            best_candidate = {'error': str(exc)}
 
         frame = getattr(self, "frame", None)
         if frame is None:
@@ -955,81 +915,6 @@ def _auto_bind_cvat_images_dir_from_xml(self, expected_token: int | None = None)
     threading.Thread(target=worker, daemon=True).start()
     return
 
-    try:
-        best_candidate = self._find_matching_images_dir_for_cvat_xml(xml_image_names)
-    finally:
-        _close_cvat_matching_progress_modal(self)
-
-    if not best_candidate or best_candidate.get("matched") != best_candidate.get("total"):
-        try:
-            status = getattr(self, "ds_status", None)
-            if status is not None:
-                self._style_training_success_label(status)
-                self._set_training_widget_text(
-                    status,
-                    "Nie znaleziono automatycznie zgodnego katalogu obrazów. Wskaż katalog ręcznie.",
-                )
-        except Exception:
-            pass
-        return
-
-    try:
-        current_token = int(getattr(self, "_cvat_source_binding_generation", 0) or 0)
-        if expected_token is not None and int(expected_token) != current_token:
-            return
-    except Exception:
-        pass
-
-    # Użytkownik mógł wskazać folder ręcznie w czasie oczekiwania na automatyczne dopasowanie.
-    # Wtedy nie pokazujemy spóźnionego modala, nawet jeśli folder wymaga dalszej walidacji.
-    latest_images_raw = str(getattr(self, "cvat_images_var", tk.StringVar()).get() or "").strip()
-    if latest_images_raw and latest_images_raw != images_raw:
-        return
-
-    candidate_dir = Path(best_candidate["images_dir"])
-    try:
-        display_dir = self._format_workspace_relative_path(candidate_dir)
-    except Exception:
-        display_dir = str(candidate_dir)
-
-    attach = messagebox.askyesno(
-        "Znaleziono zgodny folder obrazów",
-        (
-            "Na podstawie pliku XML znaleziono folder zawierający komplet zgodnych obrazów.\n\n"
-            f"Dopasowanie: {best_candidate['matched']}/{best_candidate['total']} plików z XML\n"
-            f"Folder: {display_dir}\n\n"
-            "Czy podpiąć ten folder jako źródło obrazów dla kreatora PZ1?"
-        ),
-        parent=getattr(self, "frame", None),
-    )
-    if not attach:
-        try:
-            status = getattr(self, "ds_status", None)
-            if status is not None:
-                self._style_training_success_label(status)
-                self._set_training_widget_text(
-                    status,
-                    "Znaleziono zgodny folder obrazów, ale podpięcie anulowano. Wskaż folder ręcznie albo wybierz XML ponownie.",
-                )
-        except Exception:
-            pass
-        return
-
-    try:
-        self.cvat_images_var.set(str(candidate_dir.resolve()))
-    except Exception:
-        self.cvat_images_var.set(str(candidate_dir))
-
-    try:
-        status = getattr(self, "ds_status", None)
-        if status is not None:
-            self._style_training_success_label(status)
-            self._set_training_widget_text(
-                status,
-                f"Podpięto zgodny folder obrazów: {best_candidate['matched']}/{best_candidate['total']} plików z XML w {display_dir}.",
-            )
-    except Exception:
-        pass
 
 def _get_creator_source_mode(self) -> str:
     try:
@@ -1447,9 +1332,49 @@ def _collect_ready_plate_dataset_browser_rows(self) -> list[dict]:
     return rows
 
 
-def _open_ready_plate_dataset_browser(self):
+def _collect_saved_dataset_browser_rows(self):
+    """Use the existing shallow Z4 catalog, never its recursive history audit."""
+    candidates={}
+    bases=[Path(CONFIG.get_datasets_dir(role)) for role in ('plate','char')]
+    current=getattr(self,'_campaign_datasets_dir',None)
+    if current:bases.append(Path(current))
+    for base in bases:
+        for path,target,stamp in self._find_ready_dataset_candidates(base):
+            candidates[str(Path(path).resolve())]=Path(path)
+    for row in getattr(self,'_dataset_variant_choices',[]) or []:
+        raw=row.get('path') or row.get('dataset_path')
+        if raw and (Path(raw)/'data.yaml').is_file():candidates[str(Path(raw).resolve())]=Path(raw)
+    from ..training.train_composition import read_json
+    rows=[]
+    for root in candidates.values():
+        try:
+            cfg=safe_load_yaml(root/'data.yaml') or {}
+            aug=read_json(root/'augmentation_manifest.json');composition=read_json(root/'train_composition.json')
+            split=read_json(root/'scene_split_assignment.json') or read_json(root/'split_assignment_manifest.json')
+            counts=dict(split.get('counts') or {})
+            if composition:counts.update(composition['counts'])
+            elif aug:counts['train']=aug.get('stats',{}).get('train_after')
+            synthetic=len(aug['generated_files']) if isinstance(aug.get('generated_files'),list) else None
+            original=(counts.get('originals_in_train',0)+counts.get('val',0)+counts.get('test',0)) if composition else None
+            if aug and synthetic is not None and all(isinstance(counts.get(k),int) for k in ('train','val','test')):
+                original=sum(counts[k] for k in ('train','val','test'))-synthetic
+            role='MT' if cfg.get('kpt_shape') else 'MZ'
+            title={'mixed':'mieszany','synthetic_only':'tylko syntetyki'}.get(composition.get('policy'), 'mieszany' if aug else '')
+            row=dict(path=str(root),canonical_id=root.name,ui_id='',role=role+(' / '+title if title else ''),
+                     created=aug.get('created_at') or read_json(root/'metadata_manifest.json').get('created_at') or '—',
+                     run_ids=[],models=[],snapshot_ids=[],base_dataset=str(aug.get('source_dataset_dir') or ''),display_path=str(root),
+                     originals=original,synthetic=synthetic,
+                     **{k:counts.get(k,'—') for k in ('train','val','test')})
+            row['search_blob']=(root.name+' '+role+' '+str(root)).lower();rows.append(row)
+        except (OSError,ValueError,TypeError):
+            continue
+    return sorted(rows,key=lambda row:row['path'].casefold())
+
+
+def _open_ready_plate_dataset_browser(self, *, browse_only=False):
     """Otwórz aplikacyjną przeglądarkę gotowych datasetów tablic."""
-    existing = getattr(self, "_ready_plate_dataset_browser", None)
+    window_attr = '_saved_dataset_browser' if browse_only else '_ready_plate_dataset_browser'
+    existing = getattr(self, window_attr, None)
     try:
         if existing is not None and existing.winfo_exists():
             existing.deiconify()
@@ -1459,11 +1384,11 @@ def _open_ready_plate_dataset_browser(self):
     except Exception:
         pass
 
-    rows = _collect_ready_plate_dataset_browser_rows(self)
+    rows = _collect_saved_dataset_browser_rows(self) if browse_only else _collect_ready_plate_dataset_browser_rows(self)
 
     dialog = tk.Toplevel(self.frame)
-    self._ready_plate_dataset_browser = dialog
-    dialog.title("Datasety tablic YOLO Pose")
+    setattr(self, window_attr, dialog)
+    dialog.title("Zapisane datasety MT i MZ" if browse_only else "Datasety tablic YOLO Pose")
     try:
         dialog.wm_transient("")
     except Exception:
@@ -1490,7 +1415,7 @@ def _open_ready_plate_dataset_browser(self):
 
     title = tk.Label(
         shell,
-        text="Wybierz gotowy dataset tablic",
+        text="Przeglądaj zapisane datasety" if browse_only else "Wybierz gotowy dataset tablic",
         font=("Segoe UI Semibold", 12),
         bg=bg,
         fg=fg,
@@ -1500,12 +1425,13 @@ def _open_ready_plate_dataset_browser(self):
 
     subtitle = tk.Label(
         shell,
-        text=(
+        text=("Dane według zapisanych manifestów. Brak zapisu oznaczono kreską. Otwarcie nie zmienia datasetu wybranego do treningu." if browse_only else
+        (
             "Lista pokazuje tylko gotowe datasety YOLO Pose z niepustym train / val / test. "
             "ID historyczne pochodzą z zapisanych runów treningowych, także po przeniesieniu projektu. "
             "`Pokaż w Eksploratorze` służy tylko do inspekcji folderu; wyboru dokonujesz tutaj "
             "przyciskiem `Wybierz dataset`."
-        ),
+        )),
         font=("Segoe UI", 9),
         bg=bg,
         fg=muted,
@@ -1544,9 +1470,11 @@ def _open_ready_plate_dataset_browser(self):
         show="headings",
         selectmode="browse",
     )
+    if browse_only:
+        tree.configure(displaycolumns=('id','role','train','val','test','created','folder'))
     headings = {
         "id": "ID datasetu",
-        "role": "Wariant",
+        "role": "Rodzaj / skład" if browse_only else "Wariant",
         "train": "Train",
         "val": "Val",
         "test": "Test",
@@ -1556,7 +1484,7 @@ def _open_ready_plate_dataset_browser(self):
     }
     widths = {
         "id": 190,
-        "role": 90,
+        "role": 180 if browse_only else 90,
         "train": 70,
         "val": 60,
         "test": 60,
@@ -1610,16 +1538,20 @@ def _open_ready_plate_dataset_browser(self):
         if not row:
             detail_var.set("Zaznacz dataset, aby zobaczyć szczegóły.")
             return
+        if browse_only:
+            detail_var.set(f"{row['display_path']}\nOryginały: {row.get('originals') if row.get('originals') is not None else 'brak danych'} · "
+                           f"Syntetyki: {row.get('synthetic') if row.get('synthetic') is not None else 'brak danych'} · Utworzono: {row['created']}")
+            return
         snapshots = row.get("canonical_id") or "-"
         ui_id = row.get("ui_id") or "-"
         runs_text = ", ".join(row.get("run_ids") or []) or "brak powiązanego runu"
         models_text = ", ".join(row.get("models") or []) or "-"
         base_text = row.get("base_dataset") or "-"
         detail_var.set(
-            f"ID historyczne: {snapshots} | ID UI: {ui_id}\\n"
-            f"Split: train {row['train']} | val {row['val']} | test {row['test']} | razem {row['total']}\\n"
-            f"Runy: {runs_text} | modele startowe: {models_text}\\n"
-            f"Źródło bazowe: {base_text}\\n"
+            f"ID historyczne: {snapshots} | ID UI: {ui_id}\n"
+            f"Split: train {row['train']} | val {row['val']} | test {row['test']} | razem {row['total']}\n"
+            f"Runy: {runs_text} | modele startowe: {models_text}\n"
+            f"Źródło bazowe: {base_text}\n"
             f"Ścieżka: {row['display_path']}"
         )
 
@@ -1664,6 +1596,9 @@ def _open_ready_plate_dataset_browser(self):
             detail_var.set("Brak datasetów pasujących do filtra.")
 
     def _choose(_event=None):
+        if browse_only:
+            _preview()
+            return
         row = _selected_row()
         if not row:
             return
@@ -1691,7 +1626,7 @@ def _open_ready_plate_dataset_browser(self):
         except Exception as exc:
             messagebox.showerror(
                 "Podgląd datasetu",
-                f"Nie udało się otworzyć podglądu:\\n{exc}",
+                f"Nie udało się otworzyć podglądu:\n{exc}",
                 parent=dialog,
             )
 
@@ -1708,17 +1643,19 @@ def _open_ready_plate_dataset_browser(self):
         except Exception as exc:
             messagebox.showerror(
                 "Folder datasetu",
-                f"Nie udało się otworzyć folderu:\\n{exc}",
+                f"Nie udało się otworzyć folderu:\n{exc}",
                 parent=dialog,
             )
 
     button_row = ttk.Frame(shell)
     button_row.pack(fill=tk.X, pady=(6, 0))
-    ttk.Button(
+    preview_button = ttk.Button(
         button_row,
         text="Podgląd",
         command=_preview,
-    ).pack(side=tk.LEFT)
+    )
+    if not browse_only:
+        preview_button.pack(side=tk.LEFT)
     ttk.Button(
         button_row,
         text="Pokaż w Eksploratorze",
@@ -1731,10 +1668,15 @@ def _open_ready_plate_dataset_browser(self):
     ).pack(side=tk.RIGHT)
     ttk.Button(
         button_row,
-        text="Wybierz dataset",
+        text="Otwórz podgląd" if browse_only else "Wybierz dataset",
         command=_choose,
         style="Accent.TButton",
     ).pack(side=tk.RIGHT, padx=(0, 8))
+    if browse_only:
+        def external():
+            selected=filedialog.askdirectory(parent=dialog,title="Wskaż zgodny dataset YOLO")
+            if selected:open_yolo_dataset_preview(self,selected)
+        ttk.Button(button_row,text="Dataset spoza listy…",command=external).pack(side=tk.LEFT,padx=(8,0))
 
     tree.bind("<<TreeviewSelect>>", _update_details, add="+")
     tree.bind("<Double-Button-1>", _choose, add="+")
@@ -1743,14 +1685,15 @@ def _open_ready_plate_dataset_browser(self):
 
     def _cleanup(_event=None):
         try:
-            if getattr(self, "_ready_plate_dataset_browser", None) is dialog:
-                self._ready_plate_dataset_browser = None
+            if getattr(self, window_attr, None) is dialog:
+                setattr(self, window_attr, None)
         except Exception:
             pass
 
     dialog.bind("<Destroy>", _cleanup, add="+")
     dialog.bind("<Escape>", lambda _e: dialog.destroy(), add="+")
     _populate()
+    dialog._dataset_catalog = dict(rows=rows,tree=tree,row_by_iid=row_by_iid,open=_preview,browse_only=browse_only)
     try:
         filter_entry.focus_set()
         dialog.lift()
@@ -1793,6 +1736,8 @@ def _resolve_ready_plate_dataset_source(self) -> dict:
         result["message"] = "Wybrany dataset nie jest datasetem YOLO Pose tablic."
         return result
 
+    selected_root = root
+    selected_counts = dict(self._get_dataset_split_image_counts(root) or {})
     counts = dict(self._get_dataset_split_image_counts(root) or {})
     train_count = int(counts.get("train", 0) or 0)
     val_count = int(counts.get("val", 0) or 0)
@@ -1808,11 +1753,15 @@ def _resolve_ready_plate_dataset_source(self) -> dict:
         {
             "ok": True,
             "dataset_path": root,
+            "selected_dataset_path": selected_root,
+            "selected_counts": selected_counts,
             "counts": counts,
             "message": (
-                "Gotowy split YOLO Pose: "
+                (f"Zapisany wariant: {selected_counts.get('total', '—')} obrazów. Nowy wariant ze źródłowego splitu: "
+                 if selected_root != root else "Gotowy split YOLO Pose: ")
+                +
                 f"train={train_count} | val={val_count} | test={test_count}. "
-                "PZ1 zachowa ten podział; syntetyki trafią wyłącznie do train."
+                "Bez nowych syntetyków przejdziesz do treningu dokładnie tego wariantu."
             ),
         }
     )
@@ -1945,6 +1894,17 @@ def _resolve_dataset_creator_inputs(self) -> dict:
     if not validation.ok:
         return result
 
+    try:
+        from ..cvat_tools.source_resolver import resolve_xml_images
+        resolved = resolve_xml_images(xml_raw, [images_raw])
+        if not resolved or not resolved['total'] or resolved['matched'] != resolved['total']:
+            raise ValueError('Nie znaleziono fotografii wskazanych w XML. Wskaż właściwy katalog obrazów.')
+        validation.raw['images_dir'] = resolved['images_dir']
+        self._cvat_resolved_source = resolved
+    except (OSError, ValueError, ET.ParseError) as exc:
+        result['message'] = str(exc)
+        return result
+
     result.update(
         {
             "ok": True,
@@ -1954,6 +1914,12 @@ def _resolve_dataset_creator_inputs(self) -> dict:
             "training_source": validation.source,
         }
     )
+    classified=resolved.get('scene_classification') or {}
+    reviewed=sum(v=='REVIEWED' for v in classified.get('classification_by_sha256',{}).values())
+    groups={tuple(sorted(v.items())) for v in classified.get('groups_by_sha256',{}).values() if v}
+    classification_text=(f"{reviewed}/{len(classified.get('population_sha256',[]))} opisanych fotografii" if classified else 'nie zapisano')
+    result['message']=(f"Materiał: {resolved['matched']} fotografii · {resolved['object_count']} obiektów. "
+                       f"Klasyfikacja scen: {classification_text} · zapisane grupy scen: {len(groups)}.")
     return result
 
 def _normalize_xml_image_name(image_name: str) -> str:
@@ -2034,7 +2000,7 @@ def _refresh_dataset_creator_cta_state(self):
         return
 
     try:
-        in_campaign = bool(CAMPAIGN.get_active_project_name())
+        in_campaign = bool(resolve_work_context(self).project)
     except Exception:
         in_campaign = False
     if not in_campaign and self._get_creator_source_mode() == "ready":
@@ -2045,12 +2011,14 @@ def _refresh_dataset_creator_cta_state(self):
             busy = False
         profile = self._get_step4_augmentation_profile("plate")
         requested_extra = max(0, int(getattr(profile, "extra_count", 0) or 0))
+        only_synthetic = profile.train_composition == "synthetic_only"
         enabled = bool(info.get("ok")) and not busy
         try:
             btn.configure(
                 state=(tk.NORMAL if enabled else tk.DISABLED),
                 text=(
-                    f"Utwórz wariant z gotowego splitu (+{requested_extra} train)"
+                    (f"Utwórz wariant: {requested_extra} syntetyków train" if only_synthetic else
+                     f"Utwórz wariant z gotowego splitu (+{requested_extra} train)")
                     if requested_extra > 0
                     else "Użyj gotowego splitu bez zmian"
                 ),
@@ -2149,6 +2117,20 @@ def _resolve_dataset_split_inputs(self) -> dict:
     if not validation.ok:
         return result
 
+    # Covers imported YOLO variants without the newer metadata_manifest too.
+    # Split the recorded original pool, never derivatives of an existing train.
+    from ..training.train_composition import read_json, resolve_base_dataset
+    source_root = Path(validation.source.dataset_dir)
+    has_generated = bool(read_json(source_root/'augmentation_manifest.json').get('generated_files'))
+    if has_generated and _step4_profile_requests_augmentation(self._get_step4_augmentation_profile('char')):
+        try:
+            base = resolve_base_dataset(source_root, verify=False)
+            detail = f"Wskaż materiał źródłowy: {base}."
+        except (ValueError, OSError):
+            detail = "Wskaż oryginalny zbiór znaków z PZ3."
+        result['message'] = 'Wybrany wariant zawiera już syntetyki. '+detail
+        return result
+
     result.update(
         {
             "ok": True,
@@ -2157,6 +2139,23 @@ def _resolve_dataset_split_inputs(self) -> dict:
             "training_source": validation.source,
         }
     )
+    result['prepared_split']=(source_root/'images/train').is_dir() and (source_root/'images/val').is_dir()
+    result['has_generated']=has_generated
+    from ..project_cache import PROJECT_CACHE
+    source_root=Path(result['src'])
+    if source_root.is_file():source_root=source_root.parent
+    metadata=PROJECT_CACHE.load_json(source_root/'metadata_manifest.json',default={}) or {}
+    classification=PROJECT_CACHE.load_json(source_root/'scene_classification.json',default={}) or {}
+    count=int(validation.source.stats.total)
+    chars=metadata.get('character_count') if metadata.get('plate_count')==count else None
+    groups={tuple(sorted(v.items())) for v in classification.get('groups_by_sha256',{}).values() if v}
+    reviewed=sum(v=='REVIEWED' for v in classification.get('classification_by_sha256',{}).values())
+    character_text=f"{chars} znaków według manifestu" if chars is not None else 'liczba znaków dostępna w kontroli reprezentacji'
+    classification_text=f"{reviewed}/{len(classification.get('population_sha256',[]))} opisanych" if classification else 'nie zapisano'
+    result['message']=(f"Materiał: {count} wycinków · {character_text}. "
+                       f"Klasyfikacja fotografii: {classification_text} · zapisane grupy scen: {len(groups)}.")
+    if result['prepared_split']:
+        result['message']+=' Zapisany podział zostanie zachowany; bez nowych syntetyków przejdziesz do treningu tego wariantu.'
     return result
 
 def _refresh_dataset_split_cta_state(self):
@@ -2165,14 +2164,32 @@ def _refresh_dataset_split_cta_state(self):
         return
 
     info = self._resolve_dataset_split_inputs()
+    # Existing splits are read unchanged. Do not display unused ratio sliders
+    # as if they could overwrite the selected dataset's protected val/test.
+    ratios = getattr(self, 'split_ratios_frame', None)
+    notice = getattr(self, 'split_ratios_notice', None)
+    if ratios is not None and notice is not None:
+        prepared = bool(info.get('ok') and info.get('prepared_split'))
+        for child in ratios.winfo_children():
+            if child is not notice:
+                child.grid_remove() if prepared else child.grid()
+        notice.grid(row=0 if prepared else 4)
+        notice.configure(text=('Zachowuję zapisany podział. Rzeczywiste liczebności są w podsumowaniu powyżej.'
+            if prepared else 'Podział zostanie zapisany w tworzonym wariancie datasetu.'))
+        ratios.configure(text=' 2. Zapisany podział train / val / test ' if prepared else ' 2. Podział wariantu train / val / test ')
     try:
         busy = bool(self._step4_has_active_operation())
     except Exception:
         busy = False
 
     enabled = bool(info.get("ok")) and not busy
+    profile = self._get_step4_augmentation_profile('char')
+    if profile.train_composition == 'synthetic_only' and profile.extra_count <= 0 and not info.get('prepared_split'):
+        enabled = False
+        info['message'] = 'Tylko syntetyki: podaj liczbę większą od zera. Train nie może być pusty.'
     try:
-        btn.configure(state=(tk.NORMAL if enabled else tk.DISABLED))
+        btn.configure(state=(tk.NORMAL if enabled else tk.DISABLED),
+            text='Użyj gotowego splitu' if info.get('prepared_split') and not _step4_profile_requests_augmentation(profile) else 'Przygotuj wariant do treningu')
     except Exception:
         pass
 
@@ -2202,7 +2219,7 @@ def _refresh_dataset_split_cta_state(self):
         pass
 
 def _can_open_pz2_after_dataset_result(self) -> bool:
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         return bool(getattr(self, "_step4_train_unlocked", False))
     return True
 
@@ -2607,7 +2624,7 @@ def _delete_step4_dataset_variant(self, dataset_path: str | Path | None, *, pare
     except Exception:
         pass
 
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         try:
             iteration_num = int(CAMPAIGN.get_current_iteration_num() or 1)
         except Exception:
@@ -2826,6 +2843,7 @@ def _set_step4_augmentation_profile(self, target: str, profile: AugmentationProf
     for attr_name, value in (
         (f"{prefix}_aug_enabled_var", bool(getattr(saved_profile, "extra_count", 0) or 0)),
         (f"{prefix}_aug_extra_var", int(getattr(saved_profile, "extra_count", 0) or 0)),
+        (f"{prefix}_aug_composition_var", saved_profile.train_composition),
         (f"{prefix}_aug_sample_var", max(1, int(getattr(saved_profile, "sample_size", 1) or 1))),
     ):
         var = getattr(self, attr_name, None)
@@ -2865,6 +2883,11 @@ def _clear_step4_augmentation_profile(self, target: str):
 
 def _format_step4_augmentation_summary(profile: AugmentationProfile, target: str) -> str:
     profile = (profile or _default_step4_augmentation_profile(target)).normalized()
+    if profile.train_composition == "synthetic_only":
+        if profile.extra_count <= 0:
+            return "Tylko syntetyki: podaj liczbę większą od zera. Train nie może być pusty."
+        return (f"Nowy train: {profile.extra_count} syntetyków; 0 nieprzetworzonych oryginałów. "
+                "Źródła pozostają zachowane; val i test pozostają nieaugmentowane.")
     if int(getattr(profile, "extra_count", 0) or 0) <= 0:
         return (
             "Syntetyki: 0. "
@@ -2986,7 +3009,6 @@ def _legacy_step4_augmentation_summary_details(profile: AugmentationProfile, tar
     if CONFIG.normalize_task_target(target) == "plate" and profile.class_name:
         parts.append(f"klasa: {profile.class_name}")
     return "Powi\u0119kszenie syntetyczne train: " + ", ".join(parts)
-    return "Profil syntetycznego zwiększania: " + ", ".join(parts)
 
 def _get_step4_augmentation_source_signature(self, target: str) -> str:
     normalized = CONFIG.normalize_task_target(target)
@@ -3227,10 +3249,14 @@ def _refresh_step4_augmentation_balance(self, target: str, profile: Augmentation
             current_var.set(current_text)
             extra_var.set(extra_text)
             total_var.set(total_text)
+            if profile.train_composition == "synthetic_only":
+                current_var.set(f"Źródła train: {train_count}\nOryginały w train: 0")
+                extra_var.set(str(extra))
+                total_var.set(f"{extra} tablic\nZnaki: po wygenerowaniu")
         else:
-            current_var.set(str(train_count) if train_count > 0 else "-")
-            extra_var.set(f"+{extra}")
-            total_var.set(str(train_count + extra) if train_count > 0 else "-")
+            current_var.set((f"Źródła: {train_count}; w train: 0" if profile.train_composition == "synthetic_only" else str(train_count)) if train_count > 0 else "-")
+            extra_var.set(str(extra) if profile.train_composition == "synthetic_only" else f"+{extra}")
+            total_var.set(str((0 if profile.train_composition == "synthetic_only" else train_count) + extra) if train_count > 0 else "-")
     except Exception:
         pass
 
@@ -3258,6 +3284,10 @@ def _refresh_step4_augmentation_summary(self, target: str | None = None):
                     state=(tk.NORMAL if extra_count > 0 else tk.DISABLED)
                 )
             self._refresh_step4_creator_decision_summary()
+            if normalized == "plate":
+                self._refresh_dataset_creator_cta_state()
+            else:
+                self._refresh_dataset_split_cta_state()
         except Exception:
             pass
 
@@ -3279,6 +3309,8 @@ def _get_step4_augmentation_preview_images(self, target: str) -> list[Path]:
                     ready_root = Path(ready_raw)
                     if ready_root.is_file() and ready_root.name.lower() == "data.yaml":
                         ready_root = ready_root.parent
+                    from ..training.train_composition import resolve_base_dataset
+                    ready_root = resolve_base_dataset(ready_root, verify=False)
                     train_root = ready_root / "images" / "train"
                     ready_images = list(get_image_files(train_root))
                     source_count = len(ready_images)
@@ -3441,6 +3473,7 @@ def _open_step4_augmentation_modal(self, target: str):
         target=normalized,
         profile=profile,
         sample_images=sample_images,
+        annotation_source=({'xml_path':self.cvat_xml_var.get(),'images_dir':self.cvat_images_var.get()} if normalized=='plate' and self._get_creator_source_mode()=='xml' else None),
         sample_pool_limit=(pool_limit if pool_limit > 0 else None),
         install_callback=lambda: self._install_step4_albumentations_dependency(normalized),
     )
@@ -3592,6 +3625,7 @@ def _get_step4_augmentation_profile(self, target: str) -> AugmentationProfile:
         return replace(
             profile,
             enabled=extra_count > 0,
+            train_composition=str(_read_step4_var(self, f"{prefix}_aug_composition_var", profile.train_composition)),
             sample_size=as_int(f"{prefix}_aug_sample_var", int(getattr(profile, "sample_size", 1) or 1)),
             extra_count=extra_count,
             class_name=(class_name if normalized_target == "plate" else str(getattr(profile, "class_name", "") or "")),
@@ -3601,6 +3635,7 @@ def _get_step4_augmentation_profile(self, target: str) -> AugmentationProfile:
     extra_count = as_int(f"{prefix}_aug_extra_var", 0)
     return AugmentationProfile(
         enabled=extra_count > 0,
+        train_composition=str(_read_step4_var(self, f"{prefix}_aug_composition_var", "mixed")),
         sample_size=as_int(f"{prefix}_aug_sample_var", 1),
         extra_count=extra_count,
         rotation_limit=as_float(f"{prefix}_aug_rotation_var", 0.0),
@@ -3696,6 +3731,8 @@ def _build_step4_augmented_dataset_dir(
     extra_count = max(0, int(getattr(profile, "extra_count", 0) or 0))
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     suffix = f"Aug_plus{extra_count}_{timestamp}" if extra_count > 0 else f"Aug_{timestamp}"
+    if profile.train_composition == "synthetic_only":
+        suffix = f"SynOnly_{extra_count}_{timestamp}"
     base_name = f"{source_dir.name}_{suffix}"
     candidate = destination_root / base_name
     index = 2
@@ -3730,6 +3767,11 @@ def _write_step4_augmentation_scope_manifest(
         "base_total": int(base_total or 0),
         "augmented_total": int(augmented_total or 0),
     }
+    composition_path = Path(augmented_dataset_dir) / "train_composition.json"
+    if composition_path.is_file():
+        composition = json.loads(composition_path.read_text('utf-8'))
+        payload.update(train_composition=composition['policy'], train_counts=composition['counts'],
+                       variant_fingerprint_sha256=composition['variant_fingerprint_sha256'])
     try:
         Path(augmented_dataset_dir, "augmentation_scope.json").write_text(
             json.dumps(payload, ensure_ascii=False, indent=2),
@@ -4175,10 +4217,26 @@ def _create_step4_augmented_dataset_variant(
     pending_real_sources_override: dict | None = None,
     augmentation_mode: str | None = None,
 ) -> dict:
+    from ..training.train_composition import resolve_base_dataset, split_inventory, finalize_train_composition
     source_dir = Path(source_dataset_path)
     profile = (profile or AugmentationProfile()).normalized()
     normalized_target = CONFIG.normalize_task_target(target)
-    auto_representation_mode = str(augmentation_mode or "").strip() == "mz_auto_representation"
+    only_synthetic = profile.train_composition == "synthetic_only"
+    if only_synthetic and profile.extra_count <= 0:
+        return dict(ok=False, dataset_path=str(source_dir), augmented=False,
+                    message="Tylko syntetyki: podaj liczbę większą od zera, aby train nie był pusty.")
+    source_inventory = []
+    if profile.extra_count > 0:
+        try:
+            base_source = resolve_base_dataset(source_dir)
+            if base_source.resolve() != source_dir.resolve():
+                return dict(ok=False, dataset_path=str(source_dir), augmented=False,
+                    message=f"Wybrano wariant z syntetykami. Aby utworzyć nową serię, wskaż jego bazę: {base_source}. Gotowy wariant można otworzyć w treningu bez nowej produkcji.")
+            source_dir = base_source
+            source_inventory = split_inventory(source_dir)
+        except (OSError, ValueError) as exc:
+            return dict(ok=False, dataset_path=str(source_dir), augmented=False, message=str(exc))
+    auto_representation_mode = str(augmentation_mode or "").strip() == "mz_auto_representation" and not only_synthetic
     balance_plan = None
     pending_real_sources: dict = {}
     used_pending_balance_plan = False
@@ -4384,8 +4442,20 @@ def _create_step4_augmented_dataset_variant(
             "augmentation_stats": {},
             "augmented": False,
         }
+    composition = {}
+    if bool(postprocess.get("ok")):
+        try:
+            composition = finalize_train_composition(augmented_dir, source_dir, profile, source_inventory)
+            if composition["warnings"]:
+                postprocess["message"] = str(postprocess.get("message") or "") + "\n" + "\n".join(composition["warnings"])
+        except (OSError, ValueError) as exc:
+            postprocess["ok"] = False
+            postprocess["message"] = "Nie zatwierdzono składu train: " + str(exc)
     augmented_counts = self._get_dataset_split_image_counts(augmented_dir)
     stats = dict(postprocess.get("augmentation_stats") or {})
+    stats.update(train_composition=profile.train_composition,
+                 originals_in_train=composition.get("counts", {}).get("originals_in_train"),
+                 train_after=augmented_counts.get("train"))
     generated = int(stats.get("generated", 0) or 0)
     base_total = int(base_counts.get("total", 0) or 0)
     augmented_total = int(augmented_counts.get("total", 0) or 0)
@@ -4447,7 +4517,7 @@ def _create_step4_augmented_dataset_variant(
                 after_distribution=after_refs.get("json", {}).get("path", ""),
                 plan=balance_plan,
                 sources={
-                    "real": int(base_counts.get("train", 0) or 0),
+                    "real": 0 if only_synthetic else int(base_counts.get("train", 0) or 0),
                     "added_real": 0,
                     "augmented_real": generated,
                     "synthetic": 0,
@@ -4498,16 +4568,19 @@ def _create_step4_augmented_dataset_variant(
                 + f"\nNie udało się zapisać manifestu wariantu MZ: {exc}"
             ).strip()
     summary_prefix = "Wariant utworzono" if generation_complete else "Wariant nie został ukończony"
+    if not postprocess.get("ok"):
+        summary_prefix = "Wariant nie został zatwierdzony"
+    included_originals = base_total - (int(base_counts.get("train", 0)) if only_synthetic else 0)
     summary = (
         f"{summary_prefix}: "
-        f"oryginalne={base_total}, syntetyczne={generated}/{requested_extra}, razem={augmented_total}.\n"
+        f"oryginalne={included_originals}, syntetyczne={generated}/{requested_extra}, razem={augmented_total}.\n"
         f"Katalog: {augmented_dir.name}"
     )
     process_message = str(postprocess.get("message") or "").strip()
     message = summary if not process_message else f"{summary}\n{process_message}"
     status_message = (
         f"{summary_prefix}: "
-        f"oryginalne={base_total}, syntetyczne={generated}/{requested_extra}, razem={augmented_total}"
+        f"oryginalne={included_originals}, syntetyczne={generated}/{requested_extra}, razem={augmented_total}"
     )
     scope_meta = _write_step4_augmentation_scope_manifest(
         self,
@@ -4538,6 +4611,7 @@ def _create_step4_augmented_dataset_variant(
         "synthetic_images_next_iteration_base": False,
         "augmentation_scope": scope_meta,
         "mz_training_variant_manifest": mz_variant_manifest,
+        "train_composition": composition,
     }
 
 def _apply_step4_dataset_postprocessing(
@@ -4593,7 +4667,11 @@ def _apply_step4_dataset_postprocessing(
 
     self._ui(reset_progress)
 
+    work_area_summary = ''
     def progress(current: int, total: int, name: str):
+        nonlocal work_area_summary
+        if str(name).startswith('Ustalony obszar serii:'):
+            work_area_summary = str(name)
         pct = (float(current) / max(1.0, float(total))) * 100.0
 
         def apply_progress():
@@ -4607,7 +4685,8 @@ def _apply_step4_dataset_postprocessing(
             if status is not None:
                 try:
                     self._style_training_success_label(status)
-                    self._set_training_widget_text(status, f"Krok 2/2: zwiększanie syntetyczne {int(current)}/{int(total)}...")
+                    text=f"Krok 2/2: zwiększanie syntetyczne {int(current)}/{int(total)}..."
+                    self._set_training_widget_text(status, text+(' '+work_area_summary if work_area_summary else ''))
                 except Exception:
                     pass
 
@@ -4717,12 +4796,25 @@ def _handle_step4_dataset_success_result(
     if split_text:
         summary_rows.append(("Split", split_text))
     if augmented:
-        augmentation_text = f"+{generated} syntetycznych obrazów train"
+        composition = result_meta.get('train_composition') or {}
+        only_synthetic = composition.get('policy') == 'synthetic_only'
+        augmentation_text = f"{generated} syntetycznych obrazów train"
         if requested_extra > 0:
-            augmentation_text = f"+{generated}/{requested_extra} syntetycznych obrazów train"
-        if base_total > 0:
+            augmentation_text = f"{generated}/{requested_extra} syntetycznych obrazów train"
+        if base_total > 0 and not composition:
             augmentation_text += f"  |  oryginalnie {base_total}, razem {augmented_total}"
-        summary_rows.append(("Powiększenie", augmentation_text))
+        summary_rows.append(("Syntetyki", augmentation_text))
+        if composition:
+            c = composition['counts']
+            summary_rows.extend([
+                ('Skład train', 'Tylko syntetyki' if only_synthetic else 'Oryginały i syntetyki'),
+                ('Źródła train', str(c['originals_available'])),
+                ('Oryginały train', str(c['originals_in_train'])),
+                ('Sceny', f"{c['unique_sources']} źródłowych / {c['represented_sources']} w train"
+                 if c.get('unique_sources') is not None else 'Brak potwierdzonego pochodzenia części wycinków'),
+            ])
+            if composition.get('warnings'):
+                summary_rows.append(('Uwaga', '\n'.join(composition['warnings'])))
         summary_rows.append(("Zakres syntetyków", "tylko train tego wariantu; nie baza kolejnej iteracji"))
     elif total_count > 0:
         summary_rows.append(("Razem", f"{total_count} obrazów"))
@@ -4740,18 +4832,24 @@ def _handle_step4_dataset_success_result(
         source_only_variant = not representation_required
         source_only_has_warning = bool(deficits_after or diversity_warnings)
 
-        summary_rows.append((
-            "Pokrycie znaków",
-            _format_step4_mz_completion_label(status, deficits_after, diversity_warnings),
-        ))
+        manual_composition = result_meta.get('train_composition') if not result_meta.get('used_pending_character_balance_plan') else None
+        if manual_composition:
+            base_classes = set(manual_composition['original_train_classes'])
+            final_classes = set(manual_composition['final_train_classes'])
+            summary_rows.append(('Klasy w train', f"{len(final_classes)} obecnych; {len(base_classes-final_classes)} klas źródłowych pominiętych"))
+        else:
+            summary_rows.append((
+                "Pokrycie znaków",
+                _format_step4_mz_completion_label(status, deficits_after, diversity_warnings),
+            ))
         if representation_required and target_count > 0:
             summary_rows.append(("Próg pokrycia", f"{target_count} przykładów każdego znaku w train"))
-        if representation_required:
+        if representation_required and not manual_composition:
             summary_rows.append((
                 "Syntetyczne uzupełnienie",
                 f"ustawiono +{planned_images} | wygenerowano +{generated_images}",
             ))
-        else:
+        elif not representation_required:
             summary_rows.append(("Syntetyczne uzupełnienie", "wyłączone (0 obrazów)"))
     if path_text:
         summary_rows.append(("Lokalizacja", path_text))
@@ -4759,7 +4857,7 @@ def _handle_step4_dataset_success_result(
     if augmented and generated > 0:
         hero_text = "WARIANT GOTOWY"
         hero_subtitle = (
-            f"Dodano +{generated} syntetycznych obrazów train. "
+            f"Zapisano {generated} syntetycznych obrazów train. "
             f"Wariant ma teraz {augmented_total or total_count} obrazów i jest gotowy do dalszej pracy. "
             "Syntetyki nie zasilają puli projektu ani kolejnej iteracji."
         )
@@ -4810,7 +4908,7 @@ def _handle_step4_dataset_success_result(
     if result_action == "deleted":
         return
 
-    if CONFIG.normalize_task_target(target) == "plate" and CAMPAIGN.get_active_project_name():
+    if CONFIG.normalize_task_target(target) == "plate" and resolve_work_context(self).project:
         try:
             self._remember_campaign_plate_training_source(dataset_path)
         except Exception:
@@ -4854,9 +4952,10 @@ def _handle_step4_dataset_failure_result(
         self._open_pz2_from_dataset_result()
 
 def _create_dataset_thread(self):
+    profile = self._get_step4_augmentation_profile('plate')
     try:
         ready_mode = (
-            not bool(CAMPAIGN.get_active_project_name())
+            not bool(resolve_work_context(self).project)
             and self._get_selected_training_target() == "plate"
             and self._get_creator_source_mode() == "ready"
         )
@@ -4864,6 +4963,10 @@ def _create_dataset_thread(self):
         ready_mode = False
     if ready_mode:
         return _create_ready_plate_dataset_variant_thread(self)
+
+    if profile.train_composition == 'synthetic_only' and profile.extra_count <= 0:
+        self._handle_step4_dataset_failure_result(message='Tylko syntetyki: podaj liczbę większą od zera.', target='plate')
+        return
 
     source_info = self._resolve_dataset_creator_inputs()
     if not bool(source_info.get("ok")):
@@ -4881,11 +4984,17 @@ def _create_dataset_thread(self):
 
     xml = Path(source_info["xml"])
     images_dir = Path(source_info["images_dir"])
+    from ..cvat_tools.source_resolver import resolve_xml_images
+    try:
+        resolve_xml_images(xml,[images_dir],fresh=True)
+    except (OSError,ValueError) as exc:
+        self._handle_step4_dataset_failure_result(message=str(exc),target='plate',critical=False)
+        return
     stage_source_images_dir = images_dir
     stage_source_image_paths = None
 
     try:
-        if bool(CAMPAIGN.get_active_project_name()) and self._get_selected_training_target() == "plate":
+        if bool(resolve_work_context(self).project) and self._get_selected_training_target() == "plate":
             campaign_iter_raw = CAMPAIGN.get_iteration_image_source_dir() or CAMPAIGN.get_iteration_raw_dir()
             if campaign_iter_raw is not None and Path(campaign_iter_raw).exists():
                 stage_source_images_dir = Path(campaign_iter_raw)
@@ -4964,7 +5073,7 @@ def _create_dataset_thread(self):
     def worker():
         try:
             stage_result = {
-                "enabled": bool(CAMPAIGN.get_active_project_name()) and self._get_selected_training_target() == "plate",
+                "enabled": bool(resolve_work_context(self).project) and self._get_selected_training_target() == "plate",
                 "ok": False,
                 "message": "",
                 "pending_count": 0,
@@ -5130,7 +5239,35 @@ def _create_dataset_thread(self):
 
     threading.Thread(target=worker, daemon=True).start()
 
+def _use_existing_char_split(self, source, profile):
+    if not self._begin_step4_operation('z4.dataset.split','Z4: użycie gotowego splitu znaków'):
+        return
+    self.dataset_split_is_running=True
+    def worker():
+        try:
+            if _step4_profile_requests_augmentation(profile):
+                result=self._create_step4_augmented_dataset_variant(source_dataset_path=source,target='char',
+                    profile=profile,progress_var_name='split_progress_var',status_attr_name='split_status')
+                if not result.get('ok',True):raise ValueError(result.get('message'))
+            else:
+                result=dict(dataset_path=str(source),counts=self._get_dataset_split_image_counts(source),
+                    message='Wybrano gotowy split znaków. Obrazy, etykiety i podział pozostają bez zmian.',reused_existing=True)
+            def finish():
+                self.split_out_var.set(result['dataset_path'])
+                self._handle_step4_dataset_success_result(dataset_path=result['dataset_path'],message=result['message'],
+                    target='char',counts=result.get('counts'),result_meta=result)
+            self._ui(finish)
+        except Exception as exc:
+            self._ui(lambda message=str(exc):self._handle_step4_dataset_failure_result(message=message,target='char',critical=False))
+        finally:
+            self.dataset_split_is_running=False
+            self._end_step4_operation('z4.dataset.split')
+            self._ui(self._refresh_dataset_split_cta_state)
+    threading.Thread(target=worker,daemon=True).start()
+
+
 def _split_dataset_thread(self):
+    profile = self._get_step4_augmentation_profile('char')
     source_info = self._resolve_dataset_split_inputs()
     if not bool(source_info.get("ok")):
         self._refresh_dataset_split_cta_state()
@@ -5147,6 +5284,14 @@ def _split_dataset_thread(self):
         pass
 
     src = Path(source_info["src"])
+
+    # A selected prepared split is an input, not a request to reshuffle holdouts.
+    if (src/'data.yaml').is_file() and (src/'images/train').is_dir() and (src/'images/val').is_dir():
+        _use_existing_char_split(self, src, profile)
+        return
+    if profile.train_composition == 'synthetic_only' and profile.extra_count <= 0:
+        self._handle_step4_dataset_failure_result(message='Tylko syntetyki: podaj liczbę większą od zera.', target='char')
+        return
 
     import datetime
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -5192,7 +5337,8 @@ def _split_dataset_thread(self):
         pending_target_count = 0
     manual_augmentation_requested = bool(
         augmentation_requested
-        and (pending_balance_plan is None or profile_requested_extra != pending_planned_extra)
+        and (augmentation_profile.train_composition == 'synthetic_only'
+             or pending_balance_plan is None or profile_requested_extra != pending_planned_extra)
     )
 
     if not self._begin_step4_operation("z4.dataset.split", "Z4: przygotowanie wariantu treningowego znaków"):
@@ -5343,7 +5489,7 @@ def _split_dataset_thread(self):
                         )
                     return
 
-                if not exact_feasible and exact_planned_images <= 0:
+                if not manual_augmentation_requested and not exact_feasible and exact_planned_images <= 0:
                     try:
                         result_meta = _finalize_step4_mz_representation_variant(
                             self,

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Campaign dashboard UI helpers extracted from tab_campaign.py."""
+from ..workflow_context import resolve_work_context
 
 import json
 import os
@@ -195,7 +196,7 @@ def get_active_campaign_graph_gate_badge_label(self) -> str:
     """Return the currently selected graph gate for the main app badge."""
 
     try:
-        if not (CAMPAIGN.get_active_project_name() or "").strip():
+        if not (resolve_work_context(self).project or "").strip():
             return ""
     except Exception:
         return ""
@@ -517,7 +518,7 @@ def _refresh_wizard_empty_state(self, *, projects_available: bool):
 
 def _build_active_project_dashboard_state(self) -> dict:
     state_started = perf_counter()
-    active_proj = str(CAMPAIGN.get_active_project_name() or "").strip()
+    active_proj = str(resolve_work_context(self).project or "").strip()
     if not active_proj:
         return {}
 
@@ -1359,7 +1360,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
     except Exception:
         current_iteration = 1
     try:
-        active_project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project_name = str(resolve_work_context(self).project or "").strip()
     except Exception:
         active_project_name = ""
 
@@ -3094,7 +3095,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
         except Exception:
             active_project_root = None
         try:
-            active_project_value = str(CAMPAIGN.get_active_project_name() or active_project_name or "").strip()
+            active_project_value = str(resolve_work_context(self).project or active_project_name or "").strip()
         except Exception:
             active_project_value = str(active_project_name or "").strip()
         t06_backfill_reasons = {
@@ -7624,7 +7625,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 promote(
                     Path(run_dir),
                     force_parse_xml=True,
-                    project_name=str(active_project_name or CAMPAIGN.get_active_project_name() or "").strip() or None,
+                    project_name=str(active_project_name or resolve_work_context(self).project or "").strip() or None,
                 )
                 or {}
             )
@@ -9353,7 +9354,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 return False
 
             try:
-                project_name_for_t06 = str(CAMPAIGN.get_active_project_name() or "").strip()
+                project_name_for_t06 = str(resolve_work_context(self).project or "").strip()
                 result = dict(
                     promote(
                         run_dir,
@@ -10186,7 +10187,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         "pending_review_count": 0,
                     }
 
-                    active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+                    active_project = str(resolve_work_context(self).project or "").strip()
                     if not active_project:
                         return state
 
@@ -10415,7 +10416,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         project_id_from_folder_name,
                     )
 
-                    active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+                    active_project = str(resolve_work_context(self).project or "").strip()
                     if not active_project:
                         self.app.themed_error(
                             "Import AZ",
@@ -11495,7 +11496,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                     pass
             if changed_keys:
                 try:
-                    project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+                    project_name = str(resolve_work_context(self).project or "").strip()
                     project_state = CAMPAIGN.state.get("projects", {}).get(project_name, {})
                     for row_key in changed_keys:
                         state_key = CAMPAIGN._project_start_asset_scope_state_key(row_key)
@@ -11921,7 +11922,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 try:
                     summary_matches = (
                         int(fresh_summary.get("iteration", 0) or 0) == int(current_iteration)
-                        and str(fresh_summary.get("project", "") or "").strip() == str(CAMPAIGN.get_active_project_name() or "").strip()
+                        and str(fresh_summary.get("project", "") or "").strip() == str(resolve_work_context(self).project or "").strip()
                     )
                 except Exception:
                     summary_matches = False
@@ -11932,7 +11933,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             try:
                 plan_matches = (
                     int(plan.get("iteration", 0) or 0) == int(current_iteration)
-                    and str(plan.get("project", "") or "").strip() == str(CAMPAIGN.get_active_project_name() or "").strip()
+                    and str(plan.get("project", "") or "").strip() == str(resolve_work_context(self).project or "").strip()
                 )
             except Exception:
                 plan_matches = False
@@ -14472,7 +14473,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             return True
 
         def _active_az_registry_context():
-            active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+            active_project = str(resolve_work_context(self).project or "").strip()
             if not active_project:
                 raise RuntimeError("Brak aktywnego projektu kampanii.")
             project_data = dict(
@@ -22951,7 +22952,7 @@ def _refresh_dashboard(self):
     surface_warning = palette["surface_warning"]
     header_bg = palette["panel"]
 
-    active_proj = CAMPAIGN.get_active_project_name()
+    active_proj = resolve_work_context(self).project
     has_project = bool(active_proj)
     projects_available = bool(CAMPAIGN.get_all_projects())
 

@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Readiness and validation helpers for Z3/PZ3 flows."""
 
+from ..workflow_context import resolve_work_context
+
 from pathlib import Path
 
 from ..campaign_manager import CAMPAIGN
@@ -44,7 +46,7 @@ def get_step3_yolo_export_readiness_snapshot(host, *, selected_strategies=None, 
     sources = set(selected_sources if selected_sources is not None else host._get_selected_gold_export_source_buckets())
     try:
         key = readiness_key(host, strategies, sources, (
-            bool(getattr(host, "_step3_linear_mode", False)), CAMPAIGN.get_active_project_name(),
+            bool(getattr(host, "_step3_linear_mode", False)), resolve_work_context(host).project,
             int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10)),
         ))
     except (OSError, ValueError, TypeError):
@@ -61,7 +63,7 @@ def get_step3_yolo_export_readiness_snapshot(host, *, selected_strategies=None, 
 def _compute_step3_yolo_export_readiness(host, *, selected_strategies=None, selected_sources=None) -> dict:
     self = host
     try:
-        in_campaign = bool(getattr(self, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        in_campaign = bool(getattr(self, "_step3_linear_mode", False) and resolve_work_context(host).project)
     except Exception:
         in_campaign = False
     min_exportable_plate_count = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10) if in_campaign else 1
@@ -78,6 +80,13 @@ def _compute_step3_yolo_export_readiness(host, *, selected_strategies=None, sele
         "missing_exportable_plate_count": int(min_exportable_plate_count),
         "gold_source_contract_schema": "",
         "gold_source_contract_sha256": "",
+        # Display totals come from exactly the candidates qualified below.
+        "strategy_counts": {},
+        "strategy_char_counts": {},
+        "source_counts": {},
+        "source_char_counts": {},
+        "source_untracked_counts": {},
+        "source_untracked_char_counts": {},
     }
 
     if not selected_buckets:
@@ -127,6 +136,16 @@ def _compute_step3_yolo_export_readiness(host, *, selected_strategies=None, sele
             continue
         exportable_plate_count += 1
         exportable_char_count += int(char_count)
+        for prefix, bucket in (("strategy", plate_entry.get("strategy_bucket")),
+                               ("source", plate_entry.get("source_bucket"))):
+            key = str(bucket or "")
+            result[f"{prefix}_counts"][key] = result[f"{prefix}_counts"].get(key, 0) + 1
+            result[f"{prefix}_char_counts"][key] = result[f"{prefix}_char_counts"].get(key, 0) + char_count
+        provenance = plate_entry.get("provenance") or {}
+        if provenance.get("category", z3_dataset_provenance.LEGACY_UNTRACKED) == z3_dataset_provenance.LEGACY_UNTRACKED:
+            key = str(plate_entry.get("source_bucket") or "")
+            result["source_untracked_counts"][key] = result["source_untracked_counts"].get(key, 0) + 1
+            result["source_untracked_char_counts"][key] = result["source_untracked_char_counts"].get(key, 0) + char_count
 
     missing_exportable = max(0, int(min_exportable_plate_count) - int(exportable_plate_count or 0))
     result.update(
@@ -398,7 +417,7 @@ def get_campaign_step3_training_readiness(host) -> dict:
     }
 
     try:
-        in_campaign = bool(getattr(self, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        in_campaign = bool(getattr(self, "_step3_linear_mode", False) and resolve_work_context(host).project)
         if not in_campaign:
             preferred = self._get_preferred_step3_training_dataset_dir()
             if preferred is not None:

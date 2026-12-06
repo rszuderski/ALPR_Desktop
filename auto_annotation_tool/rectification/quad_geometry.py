@@ -214,16 +214,18 @@ def pose_label_identity_confirmation(attributes=None, geometry=None) -> bool:
     return confirmed
 
 
-def format_pose_label(points, image_size, *, class_id=0) -> str:
-    """Serialize already-approved points, validating six-decimal precision too."""
+def format_pose_label(points, image_size, *, class_id=0, precision=6) -> str:
+    """Serialize approved points; legacy callers retain six-decimal precision."""
+    if not isinstance(precision, int) or not 6 <= precision <= 17:
+        raise ValueError('Pose label precision must be between 6 and 17')
     width, height = map(float, image_size)
-    normalized = [(float(f"{x/width:.6f}"), float(f"{y/height:.6f}")) for x, y in points]
+    normalized = [(float(f"{x/width:.{precision}f}"), float(f"{y/height:.{precision}f}")) for x, y in points]
     result = analyze_quad(normalized, (1, 1))
     if result.status != "VALID":
         raise ValueError(f"Etykieta Pose po zaokrągleniu: {result.status}")
     xs, ys = zip(*points)
     box = [((min(xs)+max(xs))/2)/width, ((min(ys)+max(ys))/2)/height,
            (max(xs)-min(xs))/width, (max(ys)-min(ys))/height]
-    if any(float(f"{v:.6f}") <= 0 for v in box[2:]):
+    if any(float(f"{v:.{precision}f}") <= 0 for v in box[2:]):
         raise ValueError("DEGENERATE: bbox Pose zanika po zaokrągleniu")
-    return str(class_id) + " " + " ".join(f"{value:.6f}" for value in box + [v for p in normalized for v in p])
+    return str(class_id) + " " + " ".join(f"{value:.{precision}f}" for value in box + [v for p in normalized for v in p])

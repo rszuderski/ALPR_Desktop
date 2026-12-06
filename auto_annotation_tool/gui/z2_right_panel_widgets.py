@@ -78,6 +78,15 @@ def build_annotation_right_panel(
     )
     right_scroll_shell.pack(fill=tk.BOTH, expand=True)
     self.right_scroll_shell = right_scroll_shell
+    self.training_actions_frame = ttk.Frame(right_frame, padding=(6, 8))
+    self.training_actions_mt = _WrappingStatusButton(self.training_actions_frame,
+        text='Przygotuj dane do treningu modelu tablic (Z4)', command=self._start_plate_dataset_export)
+    self.training_actions_mz = _WrappingStatusButton(self.training_actions_frame,
+        text='Przygotuj dane do treningu modelu znaków (Z3)', command=self._open_step3_from_z2_annotation_source)
+    self.training_actions_xml = _WrappingStatusButton(self.training_actions_frame,
+        text='Eksportuj anotacje XML', command=self._start_plate_annotation_package_export)
+    for button in (self.training_actions_mt,self.training_actions_mz,self.training_actions_xml):
+        button.pack(fill=tk.X,pady=3)
     return_copy = get_campaign_return_to_graph_copy(self)
     # GT edytujemy bezpośrednio nad polygonem na canvasie.
     self.plate_gt_frame = None

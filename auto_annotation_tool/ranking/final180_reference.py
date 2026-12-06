@@ -597,11 +597,12 @@ def relayout(directory,screen,*,root=None,dwell_seconds=None,reference_aware=Fal
     return target
 
 
-def replan(directory,dwell_seconds,*,root=None):
+def replan(directory,dwell_seconds,*,root=None,ordinary_without_countdown=False):
     """Version only the timing manifest; copy the exact frozen material/GT bytes."""
     seconds=parse_dwell(dwell_seconds);directory=Path(directory).resolve(strict=True)
     parent,material,_=load(directory)
-    if seconds==parent['dwell_seconds']:return directory
+    direct=ordinary_without_countdown and parent['countdown_seconds']!=0
+    if seconds==parent['dwell_seconds'] and not direct:return directory
     parent_sha=photo.digest(directory/'manifest.json')
     target_root=Path(root).resolve() if root is not None else directory.parent
     target_root.mkdir(parents=True,exist_ok=True)
@@ -618,6 +619,10 @@ def replan(directory,dwell_seconds,*,root=None):
         planned_photo_seconds=len(parent['exposures'])*seconds,
         parent_plan=dict(path=str(directory),manifest_sha256=parent_sha,manifest_id=parent['manifest_id'],
             change='OPERATOR_DWELL_SECONDS',previous_dwell_seconds=parent['dwell_seconds']))
+    if ordinary_without_countdown:
+        doc['countdown_seconds']=0
+        doc['presentation_scope']='ORDINARY_DISPLAY_NOT_RESEARCH_QUALIFIED'
+        doc['parent_plan'].update(change='ORDINARY_SHOW_WITHOUT_COUNTDOWN',previous_countdown_seconds=parent['countdown_seconds'])
     if photo.digest(directory/'manifest.json')!=parent_sha:raise ValueError('REPLAN_PARENT_CHANGED')
     _write_plan(target,doc)
     load(target)

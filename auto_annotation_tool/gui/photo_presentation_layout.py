@@ -93,10 +93,24 @@ class MaterialPreview:
         self.app=app;self.material=None;self.order=[];self.index=0
         self.generation=0;self.future=None;self.image=None;self.photo=None;self.resize_job=None
         self.message='Wybierz katalog fotografii, aby zobaczyć podgląd.'
-        self.canvas=tk.Canvas(parent,bg='#e7ede9',highlightthickness=0,takefocus=True)
-        self.canvas.grid(row=2,column=0,columnspan=2,sticky='nsew',pady=(12,8))
-        self.canvas.bind('<Configure>',self.resize)
-        self.canvas.bind('<Button-1>',lambda e:self.canvas.focus_set())
+        from .zoomable_canvas import ZoomableCanvas
+        from .station_window_layout import PreviewView,tool,zoom
+        self.tv_image=None;self.view_mode=tk.StringVar(value='Fotografia')
+        self.panes=ttk.Panedwindow(parent,orient='horizontal',style='PhotoShow.TPanedwindow')
+        self.panes.grid(row=2,column=0,columnspan=2,sticky='nsew',pady=(6,6))
+        pane=ttk.Frame(self.panes,style='PhotoShow.Card.TFrame');pane.columnconfigure(0,weight=1);pane.rowconfigure(1,weight=1);self.panes.add(pane,weight=1)
+        bar=ttk.Frame(pane,style='PhotoShow.Content.TFrame');bar.grid(row=0,column=0,sticky='ew')
+        choices=ttk.Combobox(bar,textvariable=self.view_mode,values=('TV','Fotografia'),state='readonly',width=11,style='PhotoShow.TCombobox')
+        choices.pack(side='left');choices.bind('<<ComboboxSelected>>',lambda _:self.paint())
+        self.canvas=ZoomableCanvas(pane,bg='#e7ede9',highlightthickness=0,takefocus=True,width=450,height=400)
+        self.canvas.grid(row=1,column=0,sticky='nsew')
+        self.view=PreviewView(self.canvas,self.describe_scale)
+        tool(bar,'Dopasuj',self.view.fit,'Dopasuj cały obraz')
+        tool(bar,'1:1',lambda:zoom(self.canvas,value=1),'Jeden piksel obrazu na jeden piksel ekranu')
+        tool(bar,'−',lambda:zoom(self.canvas,factor=.8),'Pomniejsz');tool(bar,'+',lambda:zoom(self.canvas,factor=1.25),'Powiększ')
+        tool(bar,'Pełny',self.full_view,'Pełny widok; Escape przywraca kontrolki')
+        self.image_info=tk.StringVar();ellipsis_label(pane,self.image_info).grid(row=2,column=0,sticky='ew')
+        self.canvas.bind('<Button-1>',lambda e:self.canvas.focus_set(),add='+')
         self.canvas.bind('<Left>',lambda e:self.move(-1))
         self.canvas.bind('<Right>',lambda e:self.move(1))
         nav=ttk.Frame(parent,style='PhotoShow.Card.TFrame')
@@ -108,6 +122,27 @@ class MaterialPreview:
         self.caption_label.grid(row=0,column=1,sticky='ew')
         self.next=ttk.Button(nav,text='→',width=4,command=lambda:self.move(1),state='disabled')
         self.next.grid(row=0,column=2,padx=(10,0))
+        app.phone_panel=ttk.Frame(self.panes,style='PhotoShow.Card.TFrame');app.phone_panel.columnconfigure(0,weight=1);app.phone_panel.rowconfigure(1,weight=1)
+        phone_bar=ttk.Frame(app.phone_panel,style='PhotoShow.Content.TFrame');phone_bar.grid(row=0,column=0,sticky='ew')
+        app.phone_canvas=ZoomableCanvas(app.phone_panel,bg='#e7ede9',highlightthickness=0,width=450,height=400)
+        app.phone_canvas.grid(row=1,column=0,sticky='nsew');app.phone_canvas_view=PreviewView(app.phone_canvas,app.describe_phone_canvas)
+        tool(phone_bar,'↻',app.request_photo_camera,'Odśwież obraz bieżącej fotografii z telefonu')
+        from .photo_material_ui import PHONE_REFRESH_CHOICES
+        store=prefs.session()
+        try:refresh_seconds=float(store.get('tv_viewer','phone_refresh_seconds',0)) if store else 0.0
+        except (ValueError,TypeError):refresh_seconds=0.0
+        app.phone_refresh_choice=tk.StringVar(value=next((k for k,v in PHONE_REFRESH_CHOICES.items() if v==refresh_seconds),'Po zmianie'))
+        app.phone_refresh_control=ttk.Combobox(phone_bar,textvariable=app.phone_refresh_choice,
+            values=tuple(PHONE_REFRESH_CHOICES),state='readonly',width=10,style='PhotoShow.TCombobox')
+        app.phone_refresh_control.pack(side='left',padx=(0,4))
+        app.phone_refresh_control.bind('<<ComboboxSelected>>',lambda _:app.phone_refresh_changed())
+        detail_tooltip(app.phone_refresh_control,tk.StringVar(value='Odświeżanie telefonu. Zmiana fotografii zawsze pobiera nową klatkę. Wybrany odstęp jest liczony po zakończeniu poprzedniego pobrania; nie zmienia czasu pokazu na TV.'))
+        tool(phone_bar,'Dopasuj',app.phone_canvas_view.fit,'Dopasuj pełny obraz telefonu')
+        tool(phone_bar,'1:1',lambda:zoom(app.phone_canvas,value=1),'Piksele pełnej klatki w skali 1:1')
+        tool(phone_bar,'−',lambda:zoom(app.phone_canvas,factor=.8),'Pomniejsz');tool(phone_bar,'+',lambda:zoom(app.phone_canvas,factor=1.25),'Powiększ')
+        app.phone_info=tk.StringVar(value='Obraz z telefonu jest opcjonalny.')
+        ellipsis_label(app.phone_panel,app.phone_info).grid(row=2,column=0,sticky='ew')
+        app.phone_canvas_view.empty('Połącz telefon wspólną ikoną. Pokaz fotografii działa również bez telefonu.')
 
     def set_material(self, material):
         identity=getattr(material,'material_id',str(getattr(material,'directory','')))
@@ -126,8 +161,9 @@ class MaterialPreview:
             except (OSError,ValueError,KeyError):pass
         self.select(index,persist=False)
 
-    def select(self,index,*,persist=True):
+    def select(self,index,*,persist=True,presented=False):
         self.generation+=1;generation=self.generation
+        self.app.invalidate_selected_photo(generation)
         if self.future is not None:self.future.cancel()
         if not self.order:
             self.image=None;self.caption.set('Brak wybranych zdjęć');self.paint();self.controls();return
@@ -136,6 +172,7 @@ class MaterialPreview:
         row=material.images[key]
         name=row.get('source_relative_path',row['relative_path'])
         self.caption.set(f'Podgląd {self.index+1} / {len(self.order)}  ·  {name}')
+        if self.tv_image is not None and not presented:self.app.status.set('Wczytuję wybraną fotografię; na TV pozostaje poprzedni obraz.')
         self.image=None;self.message='Wczytuję fotografię…';self.paint();self.controls()
         if persist and getattr(material,'material_id',None):
             _atomic_write_json(material.directory/'view_state.json',dict(schema='alpr.photo_material_view.v1',
@@ -148,6 +185,7 @@ class MaterialPreview:
             image,error=result
             preview.image=image;preview.message=error or '';preview.paint()
             if error:preview.app.status.set('Nie można odczytać fotografii: '+error)
+            elif not presented:preview.app.photo_selected(material,key,generation)
         def work():
             try:result=(material.image(key),'')
             except (OSError,ValueError,KeyError) as exc:result=(None,str(exc))
@@ -173,15 +211,28 @@ class MaterialPreview:
     def paint(self):
         self.resize_job=None
         if self.app is None or self.app.closed or not self.canvas.winfo_exists():return
-        w,h=self.canvas.winfo_width(),self.canvas.winfo_height()
-        if w<4 or h<4:return
-        self.canvas.delete('all')
-        if self.image is None:
-            self.canvas.create_text(w/2,h/2,text=self.message,font=('Segoe UI',11),fill=MUTED,width=max(80,w-60))
+        image=self.tv_image if self.view_mode.get()=='TV' else self.image
+        if image is None:
+            self.view.empty('Na TV nie ma teraz prezentacji.' if self.view_mode.get()=='TV' else self.message or 'Wybierz fotografię.')
+            self.image_info.set('TV: brak prezentacji' if self.view_mode.get()=='TV' else '')
             return
-        image=self.image.copy();image.thumbnail((max(1,w-24),max(1,h-24)),Image.Resampling.LANCZOS)
-        self.photo=ImageTk.PhotoImage(image,master=self.canvas)
-        self.canvas.create_image(w/2,h/2,image=self.photo,anchor='center')
+        self.canvas.set_image_fit_to_view(image);self.view.fit();self.describe_scale()
+
+    def show_tv(self,image):
+        self.tv_image=image
+        if self.view_mode.get()=='TV':self.paint()
+
+    def describe_scale(self):
+        image=self.canvas.original_image
+        if image is not None:self.image_info.set(f'{self.view_mode.get()} · {image.width} × {image.height} px · {self.canvas.get_zoom_level():.0%}')
+
+    def redisplay(self):
+        if self.order:self.app.photo_selected(self.material,self.order[self.index],self.generation)
+
+    def full_view(self):
+        full=bool(self.app.window.attributes('-fullscreen'))
+        self.app.window.attributes('-fullscreen',not full)
+        if not full:self.app.window.bind('<Escape>',lambda _:self.app.window.attributes('-fullscreen',False),add='+')
 
     def dispose(self):
         self.generation+=1
@@ -256,15 +307,15 @@ def local_control_surfaces(window):
 def build(app):
     configure_style(app.window)
     page=getattr(app,'presentation_page',app.window)
-    shell=ttk.Frame(page,padding=20,style='PhotoShow.TFrame')
+    shell=ttk.Frame(page,padding=8,style='PhotoShow.TFrame')
     if hasattr(app,'presentation_page'):
         page.columnconfigure(0,weight=1);page.rowconfigure(1,weight=1)
         shell.grid(row=1,column=0,sticky='nsew')
     else:shell.pack(fill='both',expand=True)
     shell.columnconfigure(0,weight=1);shell.rowconfigure(1,weight=1)
-    heading=ttk.Frame(shell,style='PhotoShow.TFrame');heading.grid(row=0,column=0,sticky='ew',pady=(0,14))
+    heading=ttk.Frame(shell,style='PhotoShow.TFrame');heading.grid(row=0,column=0,sticky='ew',pady=(0,6))
     heading.columnconfigure(0,weight=1)
-    ttk.Label(heading,text='Pokaz fotografii',style='PhotoShow.Title.TLabel').grid(row=0,column=0,sticky='w')
+    ttk.Label(heading,text='Wyświetlarka TV',style='Station.Title.TLabel').grid(row=0,column=0,sticky='w')
     app.choose_set_btn=ttk.Button(heading,text='Zapisane pokazy…',command=app.open_prepared)
     app.choose_set_btn.grid(row=0,column=1,padx=(16,0))
     app.advanced_btn=ttk.Button(heading,text='Zaawansowane',command=app.toggle_advanced)
@@ -272,10 +323,11 @@ def build(app):
     from .phone_connection import owner_for
     phone=owner_for(app.window)
     app.phone_btn=phone.toolbar_icon(heading);app.phone_btn.grid(row=0,column=3,padx=(8,0))
-    body=ttk.Frame(shell,style='PhotoShow.TFrame');body.grid(row=1,column=0,sticky='nsew')
+    app.phone_preview_enabled=tk.BooleanVar(value=bool(prefs.session() and str(prefs.session().get('tv_viewer','phone_preview',False)).lower()=='true'))
+    ttk.Checkbutton(heading,text='Obraz z telefonu',variable=app.phone_preview_enabled,command=app.toggle_phone_preview,style='PhotoShow.TCheckbutton').grid(row=0,column=4,padx=8)
+    body=ttk.Panedwindow(shell,orient='horizontal',style='PhotoShow.TPanedwindow');body.grid(row=1,column=0,sticky='nsew')
     app.material_body=body
-    body.columnconfigure(0,weight=1,minsize=320);body.columnconfigure(1,minsize=310);body.rowconfigure(0,weight=1)
-    left=ttk.Frame(body,padding=16,style='PhotoShow.Card.TFrame');left.grid(row=0,column=0,sticky='nsew',padx=(0,16))
+    left=ttk.Frame(body,padding=8,style='PhotoShow.Card.TFrame');body.add(left,weight=5)
     left.columnconfigure(0,weight=1);left.rowconfigure(2,weight=1)
     app.preview_title=tk.StringVar(value='Twoje fotografie')
     ellipsis_label(left,app.preview_title,style='PhotoShow.Section.TLabel').grid(row=0,column=0,sticky='ew')
@@ -289,11 +341,9 @@ def build(app):
     app.recursive_checkbox.grid(row=4,column=0,columnspan=2,sticky='w',pady=(12,0))
     app.saved_show_info=tk.StringVar()
     ellipsis_label(left,app.saved_show_info).grid(row=5,column=0,columnspan=2,sticky='ew',pady=(8,0))
-    app.sorter_btn=ttk.Button(left,text='Sortownia — wybór fotografii…',command=app.launch_sorter)
-    app.sorter_btn.grid(row=6,column=0,columnspan=2,sticky='w',pady=(8,0))
-    app.sidebar=ScrollPanel(body);app.sidebar.frame.grid(row=0,column=1,sticky='nsew')
+    app.sidebar=ScrollPanel(body);body.add(app.sidebar.frame,weight=0)
     sidebar=app.sidebar.content
-    settings=ttk.Frame(sidebar,padding=16,style='PhotoShow.Card.TFrame');settings.grid(row=0,column=0,sticky='ew',pady=(0,12));settings.columnconfigure(0,weight=1)
+    settings=ttk.Frame(sidebar,padding=8,style='PhotoShow.Card.TFrame');settings.grid(row=0,column=0,sticky='ew',pady=(0,6));settings.columnconfigure(0,weight=1)
     ttk.Label(settings,text='Ustawienia pokazu',style='PhotoShow.Section.TLabel').grid(row=0,column=0,sticky='w',pady=(0,12))
     ttk.Label(settings,text='Ekran wyświetlania',style='PhotoShow.TLabel').grid(row=1,column=0,sticky='w')
     app.monitor_combo=ttk.Combobox(settings,textvariable=app.screen_choice,values=app.monitor_names,state='readonly',width=24,postcommand=app.refresh_monitors)
@@ -309,8 +359,9 @@ def build(app):
     app.friendly_plan=tk.StringVar(value='Wybierz fotografie, aby obliczyć czas.')
     wrapping(ttk.Label(settings,textvariable=app.friendly_plan,style='PhotoShow.Muted.TLabel',width=1)).grid(row=5,column=0,sticky='ew',pady=(10,12))
     app.calibration_btn=ttk.Button(settings,text='Plansza kalibracji',command=app.preview_calibration,state='disabled')
-    app.calibration_btn.grid(row=6,column=0,sticky='ew')
-    app.station_btn=ttk.Button(settings,text='Ustaw stanowisko…',command=app.open_station)
+    # Kept as an unmapped compatibility control; technical charts are available
+    # only from the explicit calibration workflow's existing details menu.
+    app.station_btn=ttk.Button(settings,text='Kalibracja stanowiska',command=app.open_station)
     app.station_btn.grid(row=8,column=0,sticky='ew',pady=(6,0))
     store=prefs.session()
     app.sync_phone=tk.BooleanVar(value=bool(store and str(store.get('usb_preview','sync_experiment','false')).lower()=='true'))
@@ -320,7 +371,9 @@ def build(app):
     app.sync_phone_btn=ttk.Checkbutton(settings,text='Synchronizuj start i zakończenie\nanalizy na telefonie',
         variable=app.sync_phone,command=remember_sync,style='PhotoShow.TCheckbutton')
     app.sync_phone_btn.grid(row=9,column=0,sticky='w',pady=(6,0))
-    refs=ttk.Frame(sidebar,padding=16,style='PhotoShow.Card.TFrame');refs.grid(row=1,column=0,sticky='ew',pady=(0,12));refs.columnconfigure(0,weight=1)
+    from .station_window_layout import Fold
+    refs_outer=ttk.Frame(sidebar,padding=8,style='PhotoShow.Card.TFrame');refs_outer.grid(row=1,column=0,sticky='ew',pady=(0,6))
+    app.reference_fold=Fold(refs_outer,'Oznaczenia i analiza');refs=app.reference_fold.body;refs.columnconfigure(0,weight=1)
     ttk.Label(refs,text='Oznaczenia fotografii',style='PhotoShow.Section.TLabel').grid(row=0,column=0,sticky='w')
     app.reference_caption=tk.StringVar(value='Opcjonalne — pokaz działa także bez oznaczeń.')
     wrapping(ttk.Label(refs,textvariable=app.reference_caption,style='PhotoShow.Muted.TLabel',width=1)).grid(row=1,column=0,sticky='ew',pady=(6,12))
@@ -369,18 +422,21 @@ def build(app):
     app.import_btn=ttk.Button(legacy_actions,text='Wczytaj sesję telefonu…',command=app.import_android);app.import_btn.pack(side='left')
     app.manual_run_btn=ttk.Button(legacy_actions,text='Wskaż zapis pokazu…',command=app.choose_manual_run);app._unmatched_archive=None
     app.advanced.grid_remove()
+    app.sorter_btn=ttk.Button(legacy_actions,text='Otwórz Sortownię',command=app.launch_sorter);app.sorter_btn.pack(side='left',padx=8)
+    ttk.Button(legacy_actions,text='Uruchom badanie FINAL500',command=app.begin_research).pack(side='left',padx=8)
     footer=ttk.Frame(shell,padding=(0,14,0,0),style='PhotoShow.TFrame');footer.grid(row=3,column=0,sticky='ew');footer.columnconfigure(0,weight=1)
     status=tk.Label(footer,textvariable=app.status,bg=BG,fg=MUTED,font=('Segoe UI',10),justify='left',anchor='w',width=1)
     wrapping(status).grid(row=0,column=0,sticky='ew',padx=(0,20))
     app.clock_label=tk.Label(footer,textvariable=app.clock,bg=BG,fg=TEXT,font=('Segoe UI',10,'bold'),anchor='w',width=1)
     wrapping(app.clock_label).grid(row=1,column=0,sticky='ew',padx=(0,20))
-    app.stop_btn=ttk.Button(footer,text='Zatrzymaj',command=app.abort,state='disabled');app.stop_btn.grid(row=0,column=1,rowspan=2,padx=(0,10));app.stop_btn.grid_remove()
+    app.stop_btn=ttk.Button(footer,text='Zatrzymaj pokaz',command=app.abort,state='disabled')
     app.new_show_btn=ttk.Button(footer,text='Nowy pokaz',command=app.begin_countdown)
     app.new_show_btn.grid(row=0,column=1,rowspan=2,padx=(0,10));app.new_show_btn.grid_remove()
     app.start_btn=tk.Button(footer,text='Rozpocznij pokaz',command=app.primary_action,state='disabled',
         bg=ACCENT,fg='white',activebackground='#194e3c',activeforeground='white',disabledforeground='#b7c8bf',
         font=('Segoe UI',11,'bold'),relief='flat',borderwidth=0,padx=22,pady=12,cursor='hand2')
     app.start_btn.grid(row=0,column=2,rowspan=2,sticky='e')
+    app.window.bind('<Escape>',app.escape_show,add='+')
     app.show_state=tk.StringVar(value='Wybierz materiał i ekran')
     ttk.Label(settings,textvariable=app.show_state,style='PhotoShow.Section.TLabel').grid(row=7,column=0,sticky='ew',pady=(12,0))
     def secondary_styles(widget):
@@ -394,3 +450,4 @@ def build(app):
         app.reference_caption.set(app.reference_caption.get()+'Opcjonalne — nie blokują pokazu zdjęć.')
     app.reference_info.trace_add('write',reference_changed)
     reference_changed()
+    if app.phone_preview_enabled.get():app.material_preview.panes.add(app.phone_panel,weight=1)

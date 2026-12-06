@@ -31,20 +31,22 @@ def test_icons_share_controller_and_advanced_is_explicit(tmp_path,monkeypatch):
         connected=[];monkeypatch.setattr(phone,'connect_default',lambda:connected.append(True))
         app.phone_btn.invoke();assert connected==[True] and phone.dialog is None
         phone.controller.state.update(connected=True,phase='WAITING',message='USB bez klatki')
-        pump(root,lambda:app.phone_btn.icon_state=='WAITING_FRAME')
+        pump(root,lambda:app.phone_btn.icon_state=='CONNECTED')
         phone.controller.result=({},b'fixture');phone.controller.state['phase']='READY'
+        phone.controller.frame_seen=time.monotonic();phone.controller.frame_generation=phone.controller.generation
         pump(root,lambda:app.phone_btn.icon_state=='CURRENT_FRAME')
         assert app.phone_btn.cget('text')=='' and app.phone_btn.cget('image')
-        phone.controller.clear();pump(root,lambda:app.phone_btn.icon_state=='WAITING_FRAME')
+        phone.controller.clear();pump(root,lambda:app.phone_btn.icon_state=='CONNECTED')
         app.sync_phone_btn.invoke()
-        assert app.start_btn.cget('text')=='Rozpocznij eksperyment'
+        assert app.start_btn.cget('text')=='Rozpocznij pokaz'
         from auto_annotation_tool.gui import mobile_import_preferences as prefs
         assert prefs.session().get('usb_preview','sync_experiment','')=='true'
         assert not errors
     finally:close_app(root,app)
 
 
-def test_tv_waits_for_ready_blocks_double_start_and_propagates_stop(tmp_path,monkeypatch):
+@pytest.mark.parametrize('finalized',[False,True])
+def test_tv_waits_for_ready_blocks_double_start_and_propagates_stop(tmp_path,monkeypatch,finalized):
     prepared=ref.freeze(material(tmp_path/'fixture'),tmp_path/'prepared',dwell_seconds=5)
     root,app,errors=app_fixture(tmp_path,monkeypatch);phone=owner_for(root)
     try:
@@ -69,10 +71,16 @@ def test_tv_waits_for_ready_blocks_double_start_and_propagates_stop(tmp_path,mon
         app.begin_countdown();assert len(pending)==1
         assert str(app.stop_btn.cget('state'))=='normal'
         assert app._phone_ready({}) and app.mode=='COUNTDOWN'
-        app.abort();assert control.stop_requested.is_set() and app._phone_wait
-        app._phone_finished(None,'TEST_ONLY missing STOP acknowledgement')
-        assert app.mode=='ERROR' and 'niepotwierdzone' in app.status.get() and not app._phone_wait
-        assert app.show_state.get()=='Zakończenie niepotwierdzone'
+        app.start_btn.invoke();assert control.stop_requested.is_set() and app._phone_wait
+        assert app.start_btn.cget('text')=='Kończę zapis na telefonie…' and str(app.start_btn.cget('state'))=='disabled'
+        if finalized:
+            app._phone_finished(dict(phase='FINALIZED',native=dict(finalized=True,recording_complete=True,running=False,finalizing=False)),None)
+            assert app.mode=='STOPPED' and not app._phone_wait and app.material_actions_available()
+            assert app.run.state['status']=='STOPPED' and 'Telefon potwierdził' in app.status.get()
+        else:
+            app._phone_finished(None,'TEST_ONLY missing STOP acknowledgement')
+            assert app.mode=='ERROR' and 'niepotwierdzone' in app.status.get() and not app._phone_wait
+            assert app.show_state.get()=='Zakończenie niepotwierdzone'
         assert not errors
     finally:app._phone_wait=False;app._phone_error=None;close_app(root,app)
 
@@ -81,11 +89,11 @@ def test_no_go_is_checked_before_usb_start(tmp_path,monkeypatch):
     prepared=ref.freeze(material(tmp_path/'fixture'),tmp_path/'prepared',dwell_seconds=5)
     root,app,errors=app_fixture(tmp_path,monkeypatch);phone=owner_for(root)
     try:
-        app.loaded(prepared);app.sync_phone.set(True)
+        app.loaded(prepared);app.sync_phone.set(True);app.research_mode=True
         monkeypatch.setattr(app,'station_start_gate',lambda *_:(_ for _ in ()).throw(ValueError('NO_GO recording')))
         monkeypatch.setattr(phone,'before_experiment',lambda *_:pytest.fail('NO_GO must precede phone operations'))
         monkeypatch.setattr(phone,'start_experiment',lambda *_:pytest.fail('NO_GO bypass'))
-        app.begin_countdown();assert app.run is None and 'NO_GO' in app.status.get()
+        app.begin_countdown();assert app.run is None and 'nie można rozpocząć eksperymentu' in app.status.get()
     finally:close_app(root,app)
 
 
@@ -97,7 +105,7 @@ def test_final_exposure_waits_for_native_finalization_without_rewriting_pc_histo
         clock=NS(value=1000);app.run=tv.PresentationRun(prepared,manifest,clock=lambda:clock.value)
         app.run.present(0,{},lambda:None);clock.value=app.run.deadline
         app.mode='RUNNING';app.cache=NS(close=lambda:None);app._phone_wait=True
-        stop=threading.Event();app._phone_control=NS(request_stop=lambda **_:stop.set())
+        stop=threading.Event();app._phone_control=NS(stop_requested=stop,request_stop=lambda **_:stop.set())
         monkeypatch.setattr(app,'draw',lambda *_:None)
         app._tick()
         assert stop.is_set() and app.mode=='PREPARING' and app.run.status=='COMPLETED'

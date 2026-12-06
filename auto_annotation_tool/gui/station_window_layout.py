@@ -49,6 +49,23 @@ def tool(parent,text,command,tip):
     b.pack(side='left',padx=(0,4));v=tk.StringVar(b,value=tip);detail_tooltip(b,v);return b
 
 
+def distance_diagram(parent):
+    """Measurement endpoints only; this schematic does not measure the station."""
+    scale=parent.winfo_fpixels('1i')/96
+    canvas=tk.Canvas(parent,height=76*scale,width=240,background=CARD,highlightthickness=0)
+    def draw(_=None):
+        canvas.delete('all');w=max(180,canvas.winfo_width());left=22*scale;right=w-38*scale;y=38*scale
+        canvas.create_line(left,20*scale,left,60*scale,fill=ACCENT,width=3*scale)
+        canvas.create_rectangle(right+7*scale,23*scale,right+22*scale,59*scale,outline=MUTED,width=2*scale)
+        canvas.create_oval(right,33*scale,right+8*scale,43*scale,outline=ACCENT,width=2*scale)
+        canvas.create_line(left+3*scale,y,right-3*scale,y,arrow='both',fill=ACCENT,width=1.5*scale)
+        canvas.create_text(left,10*scale,text='Ekran TV',anchor='w',fill=TEXT,font=('Segoe UI',8))
+        canvas.create_text(w-8*scale,10*scale,text='Obiektyw',anchor='e',fill=TEXT,font=('Segoe UI',8))
+        canvas.create_text((left+right)/2,58*scale,text='odległość',fill=MUTED,font=('Segoe UI',8))
+    detail_tooltip(canvas,tk.StringVar(canvas,value='Schemat miejsc pomiaru: od powierzchni ekranu TV do przedniej powierzchni obiektywu. Program nie mierzy tej odległości.'))
+    canvas.bind('<Configure>',draw,add='+');return canvas
+
+
 def zoom(canvas,value=None,factor=None):
     controller=getattr(canvas,'_station_view',None)
     if controller:controller.manual()

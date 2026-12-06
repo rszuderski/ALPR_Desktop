@@ -44,6 +44,9 @@ def test_primary_controls_fit_small_normal_and_large_windows(gui):
         for widget in (app.start_btn,app.choose_material_btn,app.choose_set_btn,app.advanced_btn,
                 app.monitor_combo,app.dwell_entry,app.edit_reference_btn,app.reference_menu_btn,
                 app.material_preview.canvas,app.material_preview.previous,app.material_preview.next):
+            if str(widget).startswith(str(app.sidebar.content)):
+                widget.event_generate('<FocusIn>');root.update()
+                inside(app.sidebar.canvas,widget)
             inside(app.window,widget)
         for widget in (app.start_btn,app.choose_material_btn,app.choose_set_btn,app.edit_reference_btn,app.reference_menu_btn):
             assert widget.winfo_width()>=widget.winfo_reqwidth(),widget.cget('text')
@@ -81,12 +84,12 @@ def test_stop_returns_to_editable_material_actions(gui,selected,monkeypatch):
     assert not errors
 
 
-def test_calibration_prepares_material_without_starting_a_run(gui,selected,monkeypatch):
+def test_calibration_does_not_prepare_material_or_start_a_run(gui,selected,monkeypatch):
     root,app,errors=gui;called=[]
     monkeypatch.setattr(app,'toggle_calibration',lambda:called.append(True))
     app.preview_calibration()
     pump(root,lambda:bool(called))
-    assert app.prepared is not None and app.run is None
+    assert app.prepared is None and app.run is None
     assert not selected.default_output.exists() and not list(selected.directory.glob('presentations/*/runs/*/run.json'))
     assert not errors
 

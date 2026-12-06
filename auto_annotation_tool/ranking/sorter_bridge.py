@@ -132,6 +132,54 @@ def inspect_project(path):
 def default_checkout():return Path(__file__).resolve().parents[3]/'menadzer_obrazow'
 
 
+def training_material_for_z2(manifest_path):
+    """Explicit import of the approved copies only, joined by SHA, not names."""
+    from .scene_classification import from_sorter
+    path=Path(manifest_path).resolve(strict=True);raw=path.read_bytes();data=json.loads(raw)
+    if data.get('material_purpose')!='training' or data.get('copy_status')!='completed' or data.get('pending_copy'):
+        raise ValueError('Najpierw zapisz gotowy materiał treningowy w Sortowni.')
+    state_raw=(path.parent/'sorting_session.json').read_bytes()
+    draft_raw=(path.parent/'sorting_draft.json').read_bytes()
+    state,draft=json.loads(state_raw),json.loads(draft_raw)
+    if (draft.get('session_sha256')!=hashlib.sha256(state_raw).hexdigest()
+            or not state.get('session_id')==draft.get('session_id')==data.get('session_id')):
+        raise ValueError('Manifest, skan i szkic nie należą do tej samej sesji Sortowni.')
+    if draft.get('copy_status')!='completed' or set(draft['labels'])!=set(draft['exports']):
+        raise ValueError('Wybór zmienił się po eksporcie. Zapisz zbiór ponownie w Sortowni.')
+    selected=set(data.get('selected_image_sha256',[]));images={}
+    expected={}
+    for key,label in draft['labels'].items():
+        row=state['records'][int(key)];sha=row['candidate_sha256'];export=draft['exports'][key]
+        tags=draft.get('tags',{}).get(key,[])
+        status='REVIEWED' if tags or draft.get('classification_reviewed',{}).get(key) else 'UNCLASSIFIED'
+        if (export['bucket']!=label or set(tags)!=set(data.get('tags_by_sha256',{}).get(sha,[]))
+                or status!=data.get('classification_by_sha256',{}).get(sha,'UNCLASSIFIED')
+                or draft.get('groups',{}).get(key,{})!=data.get('groups_by_sha256',{}).get(sha,{})):
+            raise ValueError('Cechy lub grupy fotografii zmieniły się po eksporcie. Zapisz zbiór ponownie.')
+        expected[sha]=(path.parent/export['relative']).resolve()
+    if selected!=set(expected):raise ValueError('Manifest nie zawiera aktualnego wyboru fotografii.')
+    if not selected or (path.parent/'.sorter-copy.json').exists():raise ValueError('Zapis fotografii nie został zakończony.')
+    for row in data.get('records',[]):
+        sha=row.get('candidate_sha256')
+        if sha not in selected or not row.get('output_path'):continue
+        image=Path(row['output_path']).resolve(strict=True)
+        if image!=expected[sha]:raise ValueError('Ścieżka fotografii nie odpowiada zatwierdzonej kopii.')
+        if not image.is_relative_to(path.parent) or image.is_symlink():raise ValueError('Fotografia leży poza zapisanym zbiorem.')
+        if hashlib.sha256(image.read_bytes()).hexdigest()!=sha:raise ValueError('Zapisana fotografia zmieniła się: '+image.name)
+        if sha in images:raise ValueError('Powtórzona fotografia w zapisanym zbiorze.')
+        images[sha]=image
+    if set(images)!=selected:raise ValueError('W zapisanym zbiorze brakuje wybranych fotografii.')
+    directories={p.parent for p in images.values()}
+    if len(directories)!=1:raise ValueError('Przekazanie do Z2 wymaga jednego katalogu fotografii.')
+    classification=from_sorter(path,selected)
+    if path.read_bytes()!=raw:raise ValueError('Zapis Sortowni zmienił się podczas przekazywania.')
+    if (path.parent/'sorting_draft.json').read_bytes()!=draft_raw or (path.parent/'sorting_session.json').read_bytes()!=state_raw:
+        raise ValueError('Wybór Sortowni zmienił się podczas przekazywania. Ponów po zakończeniu zapisu.')
+    return dict(manifest_path=str(path),manifest_sha256=hashlib.sha256(raw).hexdigest(),
+                images_dir=str(next(iter(directories))),images={s:str(p) for s,p in images.items()},
+                classification=classification)
+
+
 def launch(project_path=None,station_path=None,*,checkout=None):
     global _running_process
     if _closing:raise ValueError('Desktop kończy pracę. Poczekaj na zapis i zamknięcie Sortowni.')

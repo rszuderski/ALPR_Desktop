@@ -21,6 +21,7 @@ class PreviewBridge:
         self.controller=controller;self.open_dialog=open_dialog;self.token=secrets.token_hex(32)
         self.action=action
         self.station_selected=station_selected
+        self.material_received=None
         self.upload=threading.Lock();self.slots=threading.BoundedSemaphore(4);owner=self
         class Server(ThreadingHTTPServer):
             daemon_threads=True
@@ -65,6 +66,12 @@ class PreviewBridge:
                         binding=json.loads(raw)
                         if owner.station_selected:owner.station_selected(binding).result(timeout=7)
                         self.reply(200,{'ok':True})
+                    elif self.path=='/material-z2' and owner.material_received:
+                        if len(raw)>16384:raise ValueError('Opis materiału jest za duży.')
+                        from .sorter_bridge import training_material_for_z2
+                        payload=training_material_for_z2(json.loads(raw)['manifest_path'])
+                        owner.material_received(payload).result(timeout=7)
+                        self.reply(200,{'ok':True,'photographs':len(payload['images'])})
                     elif self.path=='/clear':self.reply(200,{'ok':owner.controller.clear(client,generation)})
                     elif self.path=='/source':
                         if len(raw)<4:raise ValueError('Brak opisu fotografii.')

@@ -13,7 +13,67 @@ from .polygon_validator import PolygonValidator
 
 
 class PlateRectifier:
+    MZ_PREPARATION_PROFILE = "mz_rectified_v2"
     INTERPOLATIONS = {"nearest": 0, "linear": 1, "cubic": 2, "lanczos4": 4}
+
+    @classmethod
+    def mz_geometry(cls, points, image_size, *, layout_gt=""):
+        """One new-crop contract; GT selects layout, never repairs geometry.
+
+        Android without GT uses the same edge lengths and aspect threshold.
+        Coordinates describe the decoded full source, not a preliminary crop.
+        """
+        from ..plate_ground_truth import normalize_plate_layout_gt, PLATE_LAYOUT_TWO_ROW
+        from .quad_geometry import analyze_quad
+
+        width, height = image_size
+        raw = np.asarray(points, dtype=np.float64)
+        if raw.shape != (4, 2) or not np.isfinite(raw).all():
+            raise ValueError("Rektyfikacja MZ wymaga czterech skończonych narożników.")
+        validation = analyze_quad(raw.tolist())
+        if not validation.is_geometrically_valid:
+            raise ValueError("Nieprawidłowa geometria tablicy: " + validation.status)
+        if (raw[:, 0] < 0).any() or (raw[:, 1] < 0).any() or (raw[:, 0] > width).any() or (raw[:, 1] > height).any():
+            raise ValueError("Narożniki tablicy wychodzą poza fotografię; popraw anotację.")
+        ordered = cls.android_order_quad_points(raw.tolist())
+        edge_w, edge_h = cls.polygon_wh_px(ordered)
+        aspect = float(edge_w) / max(1.0, float(edge_h))
+        explicit = normalize_plate_layout_gt(layout_gt, default="")
+        if layout_gt and not explicit:
+            raise ValueError("Nieznany jawny układ tablicy w GT.")
+        two_row = explicit == PLATE_LAYOUT_TWO_ROW if explicit else aspect < 2.5
+        out_w, out_h = 256, (128 if two_row else 64)
+        destination = np.float32([[0, 0], [out_w-1, 0], [out_w-1, out_h-1], [0, out_h-1]])
+        matrix = cv2.getPerspectiveTransform(ordered, destination)
+        if not np.isfinite(matrix).all() or np.linalg.matrix_rank(matrix) != 3:
+            raise ValueError("Nie można wyznaczyć odwracalnej homografii tablicy.")
+        return dict(profile=cls.MZ_PREPARATION_PROFILE, source_quad=ordered.tolist(),
+            raw_source_quad=raw.tolist(), raw_quad_status=validation.status,
+            corner_order="android_x_pairs", corner_permutation=[int(np.argmin(np.sum((raw-p)**2,axis=1))) for p in ordered],
+            output_size=[out_w, out_h], source_to_crop=matrix.tolist(),
+            plate_layout_gt=explicit or None, layout="two_row" if two_row else "single_row",
+            layout_source="z2_ground_truth" if explicit else "plate_aspect",
+            observed_aspect_ratio=aspect, layout_heuristic_threshold=2.5,
+            layout_gt_overrides_heuristic=bool(explicit and two_row != (aspect < 2.5)))
+
+    @staticmethod
+    def mz_model_input_evidence(contract, crop_size):
+        """Only a caller-supplied model contract can describe a future tensor."""
+        if contract is None:
+            return dict(model_input_size=None, model_input_contract_status="NOT_BOUND")
+        size = contract.get("input_size")
+        if not isinstance(size, (list, tuple)) or len(size) != 2 or any(
+                isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in size):
+            raise ValueError("Kontrakt modelu MZ wymaga input_size=[szerokość, wysokość].")
+        if not str(contract.get("source") or "").strip():
+            raise ValueError("Brak źródła kontraktu wejścia modelu MZ.")
+        w, h = crop_size
+        scale = min(size[0] / w, size[1] / h)
+        return dict(model_input_size=size[0] if size[0] == size[1] else None,
+            model_input_contract_status="BOUND", model_input_contract=dict(contract),
+            model_letterbox_expected=dict(size=list(size), scale=scale,
+                padding_xy=[(size[0]-w*scale)/2, (size[1]-h*scale)/2],
+                padding_rgb=[114,114,114], interpolation="bilinear"))
 
     @staticmethod
     def predicted_quad_geometry(raw_points, image_size):
@@ -111,6 +171,16 @@ class PlateRectifier:
             raise ValueError("Do rektyfikacji wymagany jest wypukły, niesamoprzecinający czworokąt.")
         return np.array(ordered, dtype="float32")
 
+    @staticmethod
+    def android_order_quad_points(pts):
+        """GeometryUtils.orderQuad contract; opt-in for new mobile MZ crops."""
+        if len(pts)!=4:raise ValueError('Wymagane są cztery narożniki.')
+        by_x=sorted(pts,key=lambda p:p[0])
+        left=sorted(by_x[:2],key=lambda p:p[1]);right=sorted(by_x[2:],key=lambda p:p[1])
+        ordered=[left[0],right[0],right[1],left[1]]
+        if not PolygonValidator.is_valid_quad(ordered):raise ValueError('Nieprawidłowy obwód narożników.')
+        return np.array(ordered,dtype='float32')
+
     @classmethod
     def deskew(cls, image_bgr: np.ndarray) -> np.ndarray:
         """
@@ -180,11 +250,12 @@ class PlateRectifier:
         enhance_contrast: bool = False,
         do_deskew: bool = False,
         manual_angle: float = 0.0,
+        corner_order: str = "desktop",
     ):
         if not CV2_AVAILABLE:
             return image_bgr
 
-        rect_pts = cls.order_quad_points(pts)
+        rect_pts = cls.android_order_quad_points(pts) if corner_order=='android_x_pairs' else cls.order_quad_points(pts)
         dst = np.array(
             [[0, 0], [out_w_px - 1, 0], [out_w_px - 1, out_h_px - 1], [0, out_h_px - 1]],
             dtype="float32",

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk, messagebox
@@ -17,7 +19,7 @@ if TYPE_CHECKING:
 
 def _is_step3_campaign_runtime(host: "CharacterAnnotationTab") -> bool:
     try:
-        return bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        return bool(getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project)
     except Exception:
         return False
 
@@ -1226,62 +1228,6 @@ def refresh_detection_pipeline_model_row(host, compiled: dict | None = None) -> 
         pass
     return
 
-    compiled = compiled if isinstance(compiled, dict) else {}
-    requires_yolo = bool(compiled.get("requires_yolo"))
-    try:
-        if requires_yolo:
-            frame.grid()
-        elif str(frame.winfo_manager()):
-            frame.grid_remove()
-    except Exception:
-        pass
-
-    if not requires_yolo:
-        return
-
-    project_mode = _is_step3_campaign_runtime(host)
-    model_path = str(host._get_effective_yolo_model_path() or "").strip()
-    yolo_ready = bool(model_path and Path(model_path).exists())
-
-    if yolo_ready:
-        model_name = Path(model_path).name
-        version, size = host._infer_yolo_arch_from_model_path(model_path)
-        if version and size:
-            model_name = f"{model_name} (YOLOv{version}{size})"
-        text = (
-            f"Model detekcji znaków z projektu: {model_name}"
-            if project_mode
-            else f"Model detekcji znaków dla tego pipeline: {model_name}"
-        )
-        tone = "neutral"
-    elif project_mode:
-        text = "Projekt nie ma przypiętego modelu detekcji znaków. Wskaż wytrenowany .pt dla PZ2."
-        tone = "warning"
-    else:
-        text = "Ten pipeline używa YOLO do detekcji. Wybierz wytrenowany model znaków .pt."
-        tone = "warning"
-
-    if status_lbl is not None:
-        if not host._set_inline_status_label_state(status_lbl, text=text, tone=tone, emphasis=False):
-            host._set_themed_label_state(status_lbl, text=text, tone=tone, emphasis=False)
-
-    if browse_btn is not None:
-        try:
-            browse_btn.configure(text=("Zmień model detekcji" if yolo_ready else "Wybierz model detekcji"))
-        except Exception:
-            pass
-        try:
-            browse_btn.grid()
-        except Exception:
-            pass
-        host._set_widget_state(browse_btn, "normal")
-
-    if details_btn is not None:
-        try:
-            details_btn.grid()
-        except Exception:
-            pass
-        host._set_widget_state(details_btn, "normal" if yolo_ready else "disabled")
 
 
 def refresh_detection_pipeline_builder_property_panel(host):

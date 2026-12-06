@@ -59,7 +59,7 @@ def test_stale_h_does_not_hide_tv_identity_but_dpi_and_missing_tv_still_rejected
     dict(status='MEASURED',qr={'pair_verified':True},profile_geometry_verified=False,profile_residual_max_px=28),
 ])
 def test_valid_camera_image_is_shown_even_when_markers_or_calibration_fail(result):
-    p,jobs=panel();p.station=NS(update_warnings=Mock(),update_accept=Mock())
+    p,jobs=panel();p.station=NS(doc={},update_warnings=Mock(),update_accept=Mock())
     image=Image.new('RGB',(90,120));metadata={'source_timestamp_nanos':123}
     with patch.object(phot,'request_frame',return_value=(metadata,b'png',image)),patch.object(phot,'measure',return_value=result):
         p.refresh_preview();jobs.pop()()

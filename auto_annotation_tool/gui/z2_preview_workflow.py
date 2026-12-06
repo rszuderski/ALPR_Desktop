@@ -7,6 +7,11 @@ The owning class delegates to them, which physically reduces tab_annotation.py
 without changing the state model or the public method names used by callbacks.
 """
 
+def _has_processing_problem(ann):
+    from .z2_preview_state import annotation_has_processing_problem
+    return annotation_has_processing_problem(ann)
+
+
 import copy
 import csv
 import datetime
@@ -260,13 +265,7 @@ def _build_t06_rows_from_campaign_state(required_plates: int) -> list[tuple[str,
 
 
 def _resolve_t06_project_name_from_run_dir(run_dir: Path | str | None) -> str:
-    try:
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
-    except Exception:
-        active_project = ""
-    if active_project:
-        return active_project
-
+    # Historical ownership follows the artifact path, never the active GUI project.
     try:
         safe_run_dir = Path(run_dir).resolve() if run_dir is not None else None
     except Exception:
@@ -1106,6 +1105,8 @@ def _apply_preview_approval_fast(
     approval_state_changed = bool(changed > 0 or cleaned_without_plate > 0)
     if approval_state_changed:
         self._preview_approval_version = int(getattr(self, "_preview_approval_version", 0) or 0) + 1
+        from .z2_gt_review import schedule_annotation_state_refresh
+        schedule_annotation_state_refresh(self)
         cache = getattr(self, "_preview_list_summary_cache", None)
         if isinstance(cache, dict):
             cache["approved"] = max(0, int(cache.get("approved", 0) or 0) + int(approved_images_delta))
@@ -1407,6 +1408,8 @@ def _set_selected_preview_images_approved(
         self._campaign_auto_manual_overlay_bundle = campaign_overlay_bundle
     if changed > 0 or cleaned_without_plate > 0:
         self._preview_approval_version = int(getattr(self, "_preview_approval_version", 0) or 0) + 1
+        from .z2_gt_review import schedule_annotation_state_refresh
+        schedule_annotation_state_refresh(self)
     try:
         self._append_z2_trace(
             "approved-mark",
@@ -2778,7 +2781,7 @@ def _refresh_preview_list_summary(self, *, lightweight: bool = False):
                 manual_images += 1
             elif origin_tag == "auto" or origin_tag == "A":
                 auto_images += 1
-            else:
+            elif _has_processing_problem(ann):
                 problem_images += 1
 
             if self._preview_annotation_is_explicitly_approved(ann, approved_names):
@@ -2837,7 +2840,7 @@ def _refresh_preview_list_summary(self, *, lightweight: bool = False):
                 visible_manual += 1
             elif is_auto:
                 visible_auto += 1
-            elif not is_approved:
+            elif not is_approved and _has_processing_problem(ann):
                 visible_problem += 1
             if is_approved:
                 visible_approved += 1

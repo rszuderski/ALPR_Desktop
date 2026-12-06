@@ -597,15 +597,14 @@ def _stabilize_preview_layout_after_resize(
     if attempt >= 8 or next_stable >= 2:
         self._restore_preview_layout_view_after_resize()
         try:
-            if bool(getattr(self, "_preview_fullscreen_active", False)):
-                setattr(self, "_preview_fullscreen_overlay_ready", True)
-                setattr(self, "_preview_fullscreen_transition_active", False)
-                setattr(self, "_preview_controls_legend_current_width", 0.0)
-                setattr(self, "_preview_controls_legend_current_height", 0.0)
-                setattr(self, "_preview_controls_legend_render_key", None)
-                self._place_preview_legend_overlay(refresh=True)
-                self._place_preview_overlay_dock(force_render=True)
-                self._place_preview_campaign_gate_overlay(force_render=True)
+            setattr(self, "_preview_fullscreen_overlay_ready", True)
+            setattr(self, "_preview_fullscreen_transition_active", False)
+            setattr(self, "_preview_controls_legend_current_width", 0.0)
+            setattr(self, "_preview_controls_legend_current_height", 0.0)
+            setattr(self, "_preview_controls_legend_render_key", None)
+            self._place_preview_legend_overlay(refresh=True)
+            self._place_preview_overlay_dock(force_render=True)
+            self._place_preview_campaign_gate_overlay(force_render=True)
         except Exception:
             pass
         self._cancel_preview_layout_restore_jobs()
@@ -1575,9 +1574,6 @@ def _place_preview_legend_overlay(
         return
 
     fullscreen = bool(getattr(self, "_preview_fullscreen_active", False))
-    if not fullscreen:
-        self._hide_preview_controls_legend_overlay()
-        return
     if width_override is not None:
         overlay_width = float(width_override or 0.0)
     elif fullscreen and self._is_preview_controls_legend_expanded():
@@ -1823,7 +1819,7 @@ def _set_preview_fullscreen(self, active: bool):
         self._preview_force_fit_after_resize = True
         self._preview_polygon_focus_restore_state = None
         self._preview_focus_target = None
-        self._preview_controls_legend_fullscreen_expanded = False
+        self._preview_controls_legend_fullscreen_expanded = bool(getattr(self,'_preview_controls_legend_inline_expanded',False))
         self._preview_controls_legend_current_width = 0.0
         self._preview_controls_legend_current_height = 0.0
     else:
@@ -1852,6 +1848,7 @@ def _set_preview_fullscreen(self, active: bool):
         self._preview_force_fit_after_resize = True
         # Return the same panels to their saved column widths after sliding in.
         self._preview_fullscreen_active = False
+        self._preview_controls_legend_inline_expanded = bool(getattr(self,'_preview_controls_legend_fullscreen_expanded',False))
         self._set_annotation_process_log_visibility(bool(getattr(self, "_preview_fullscreen_restore_log_visible", False)))
         self._preview_controls_legend_current_width = 0.0
         self._preview_controls_legend_current_height = 0.0

@@ -13,7 +13,7 @@ def test_parse_pz3_export_summary_into_table_and_footer():
         "Strategie: OCR exact, Manual / inne perfect\n"
         "Źródła: Auto z runu, Ręczne poprawki lokalne\n"
         "Split: źródło bez splitu (images/labels)\n"
-        "Ścieżka: C:\\Example\\dataset\n"
+        "Ścieżka: C:\\Users\\48572\\dataset\n"
         "Dalej: przejdź do Z4, aby przygotować wariant treningowy i split."
     )
 
@@ -23,7 +23,7 @@ def test_parse_pz3_export_summary_into_table_and_footer():
     assert ("Wyeksportowane tablice", "10") in rows
     assert ("Wyeksportowane znaki", "70") in rows
     assert ("Układ tablic", "1R*: 10") in rows
-    assert ("Ścieżka", r"C:\Example\dataset") in rows
+    assert ("Ścieżka", r"C:\Users\48572\dataset") in rows
     assert footer == "przejdź do Z4, aby przygotować wariant treningowy i split."
 
 

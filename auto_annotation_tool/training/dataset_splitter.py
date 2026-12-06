@@ -15,6 +15,7 @@ from typing import Dict, List, Tuple, Optional, Callable
 from ..config import CONFIG, logger
 from ..utils import safe_load_yaml
 from ..dataset_split_assignment import build_group_assignment, validate_group_assignment
+from ..ranking.scene_classification import carry_training, bind_source_groups, FILENAME
 
 
 class DatasetSplitter:
@@ -35,7 +36,8 @@ class DatasetSplitter:
                       source_dir: Path,
                       output_dir: Path,
                       ratios: Dict[str, float],
-                      progress_callback: Optional[Callable[[int, int, str], None]] = None
+                      progress_callback: Optional[Callable[[int, int, str], None]] = None,
+                      *, allow_new_experiment_split: bool = False
                       ) -> Tuple[bool, str, Dict]:
         """
         Dzieli dataset według podanych proporcji.
@@ -57,11 +59,27 @@ class DatasetSplitter:
         source_dir = Path(source_dir)
         output_dir = Path(output_dir)
 
+        augmentation_path=source_dir/'augmentation_manifest.json'
+        if augmentation_path.is_file():
+            try:generated=json.loads(augmentation_path.read_text(encoding='utf-8-sig')).get('generated_files')
+            except (OSError,ValueError,TypeError) as exc:return False,f'Nie można sprawdzić pochodzenia wariantu: {exc}',{}
+            if generated:
+                return False,'Ten wariant zawiera już syntetyki. Użyj go bezpośrednio w treningu albo świadomie wybierz jego oryginalną bazę do nowego eksperymentu.',{}
+
+        prepared=(source_dir/'data.yaml').is_file() and (source_dir/'images/train').is_dir() and (source_dir/'images/val').is_dir()
+        if prepared and not allow_new_experiment_split:
+            return False, 'Ten dataset ma już zapisany podział. Użyj gotowego splitu; zmiana podziału wymaga osobnego eksperymentu na uprawnionej puli.', {}
+
         manifest_path = source_dir / "metadata_manifest.json"
         if manifest_path.is_file():
             try:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+                if prepared and manifest.get('split_frozen') and manifest.get('external_reference'):
+                    return False, 'Zewnętrzna baza zawiera zamrożony podział i chroniony test. Nie można dzielić jej ponownie.', {}
                 if manifest.get("dataset_type") == "char_yolo_detect":
+                    augmentation=source_dir/'augmentation_manifest.json'
+                    if augmentation.is_file() and json.loads(augmentation.read_text(encoding='utf-8-sig')).get('generated_files'):
+                        return False,'Ten wariant zawiera już syntetyki. Podziel zbiór źródłowy, potem wygeneruj syntetyki tylko dla nowego train.',{}
                     return self._split_character_groups(source_dir, output_dir, ratios, manifest, progress_callback)
             except (ValueError, OSError, TypeError, KeyError) as exc:
                 return False, f"Niepoprawny manifest źródłowy: {exc}", {}
@@ -94,7 +112,7 @@ class DatasetSplitter:
         if not all_images:
             return False, "Nie znaleziono obrazów z etykietami", {}
         
-        from .scene_split import (assign_scene_splits, dataset_scene_hashes,
+        from .scene_split import (assign_scene_splits, dataset_scene_hashes, scene_groups,
                                   check_new_split_destination, save_scene_assignment)
         try:
             check_new_split_destination(source_dir, output_dir)
@@ -102,7 +120,7 @@ class DatasetSplitter:
             role = "character" if len((cfg or {}).get("names") or []) == 36 and not (cfg or {}).get("kpt_shape") else "plate"
             source_hashes = dataset_scene_hashes(source_dir, [row["image"] for row in all_images], role=role)
             splits_data, assignment = assign_scene_splits(
-                all_images, ratios, seed=self.random_seed, source_hashes=source_hashes)
+                all_images, ratios, seed=self.random_seed, source_hashes=source_hashes, source_groups=scene_groups(source_dir))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return False, str(exc), {}
         n_total = len(all_images)
@@ -137,6 +155,7 @@ class DatasetSplitter:
         # Kopiuj/utwórz data.yaml
         self._create_data_yaml(source_dir, output_dir, list(ratios.keys()))
         save_scene_assignment(output_dir, assignment)
+        carry_training(output_dir,[source_dir])
         
         return True, f"Podzielono {stats['total']} obrazów", stats
     
@@ -147,6 +166,8 @@ class DatasetSplitter:
         if output_dir.exists() and any(output_dir.iterdir()):
             raise ValueError("Split output must be empty")
         source_sha = hashlib.sha256((source_dir / "metadata_manifest.json").read_bytes()).hexdigest()
+        manifest=copy.deepcopy(manifest)
+        if (source_dir/FILENAME).is_file():bind_source_groups(manifest['items'],source_dir/FILENAME)
         assignment = build_group_assignment(manifest, source_dataset_id=str(manifest.get("dataset_id") or source_dir.name),
             source_manifest_sha256=source_sha, ratios=ratios, seed=self.random_seed)
         for row in assignment["items"]:
@@ -178,6 +199,7 @@ class DatasetSplitter:
                 image_path=row["image_path"], label_path=row["label_path"])
         for name, payload in [("metadata_manifest.json", derived), ("split_assignment_manifest.json", assignment)]:
             (output_dir / name).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        carry_training(output_dir,[source_dir])
         validation = validate_group_assignment(assignment, source_manifest=manifest)
         if not validation["ok"]:
             raise ValueError("Source-group leakage or incomplete assignment")
@@ -203,6 +225,8 @@ class DatasetSplitter:
         """
         output_dir = Path(output_dir)
         stats = {"total": 0, "sources": len(source_dirs)}
+        from .scene_split import check_new_split_destination
+        for source in source_dirs:check_new_split_destination(Path(source),output_dir)
         
         # Zbierz wszystkie pliki
         all_files = []
@@ -223,6 +247,7 @@ class DatasetSplitter:
                         
                         if lbl_path.exists():
                             all_files.append({
+                                "source_root": src_dir,
                                 "image": img_path,
                                 "label": lbl_path,
                                 "split": split,
@@ -231,6 +256,34 @@ class DatasetSplitter:
         
         if not all_files:
             return False, "Nie znaleziono plików", stats
+
+        # Merge preserves the declared split; conflicting scene groups fail
+        # before any image is copied, rather than silently leaking a series.
+        from .scene_split import dataset_scene_hashes, scene_groups
+        group_splits={};source_rows={};sample_origins={};augmentation_parents={}
+        for src in map(Path,source_dirs):
+            from .character_class_distribution import _sample_origins_and_photographs
+            sample_origins[src]=_sample_origins_and_photographs(src)[0]
+            selected=[r for r in all_files if r['source_root']==src]
+            cfg=safe_load_yaml(src/'data.yaml') or {}
+            role='character' if len(cfg.get('names') or [])==36 else 'plate'
+            identities=dataset_scene_hashes(src,[r['image'] for r in selected],role=role)
+            groups=scene_groups(src)
+            meta_path=src/'metadata_manifest.json'
+            if meta_path.is_file():
+                meta=json.loads(meta_path.read_text(encoding='utf-8-sig'))
+                for row in meta.get('items',[]):source_rows[(src/row['image_path']).resolve()]=row
+            augmentation_path=src/'augmentation_manifest.json'
+            if augmentation_path.is_file():
+                for row in json.loads(augmentation_path.read_text(encoding='utf-8-sig')).get('generated_files',[]):
+                    augmentation_parents[(src/row['image']).resolve()]=dict(row)
+            for row in selected:
+                sha=identities.get(row['image'].resolve())
+                row['source_image_sha256']=sha
+                for key in ([sha] if sha else [])+[k+':'+v for k,v in groups.get(sha,{}).items()]:
+                    if key in group_splits and group_splits[key]!=row['split']:
+                        return False,'Nie można scalić: powiązane fotografie występują w różnych splitach.',stats
+                    group_splits[key]=row['split']
         
         # Utwórz strukturę
         for split in ["train", "val", "test"]:
@@ -239,6 +292,7 @@ class DatasetSplitter:
         
         # Kopiuj (z obsługą duplikatów)
         used_names = set()
+        merged_items=[]
         
         for i, item in enumerate(all_files):
             if progress_callback:
@@ -263,11 +317,32 @@ class DatasetSplitter:
             
             shutil.copy2(item["image"], dst_img)
             shutil.copy2(item["label"], dst_lbl)
+            record=copy.deepcopy(source_rows.get(item['image'].resolve(),{}))
+            origin=sample_origins[item['source_root']].get(item['label'].relative_to(item['source_root']).as_posix(),'unknown')
+            parent=augmentation_parents.get(item['image'].resolve())
+            if parent:
+                parent_path=(item['source_root']/parent['source_image']).resolve()
+                record=copy.deepcopy(source_rows.get(parent_path,{}))
+                record.pop('characters',None) # source boxes are not transformed boxes
+                record['augmentation_parent']=dict(parent,source_root=str(item['source_root']),
+                    source_artifact_sha256=hashlib.sha256(parent_path.read_bytes()).hexdigest())
+                record['crop_id']='aug-artifact-'+hashlib.sha256(item['image'].read_bytes()).hexdigest()
+            record.update(pid=Path(name).stem,image_path=dst_img.relative_to(output_dir).as_posix(),
+                label_path=dst_lbl.relative_to(output_dir).as_posix(),split=item['split'],material_origin=origin)
+            if item['source_image_sha256']:
+                record.setdefault('provenance',{})['source_image_id']='img-sha256-'+item['source_image_sha256']
+            merged_items.append(record)
             
             stats["total"] += 1
         
         # Utwórz data.yaml
         self._create_data_yaml(source_dirs[0], output_dir, ["train", "val", "test"])
+        binding=carry_training(output_dir,source_dirs)
+        if binding:bind_source_groups(merged_items,output_dir/FILENAME)
+        cfg=safe_load_yaml(output_dir/'data.yaml') or {}
+        (output_dir/'metadata_manifest.json').write_text(json.dumps(dict(
+            dataset_type='char_yolo_detect' if len(cfg.get('names') or [])==36 else 'plate_yolo_pose',
+            items=merged_items,scene_classification=binding,merged_from=[str(p) for p in source_dirs]),ensure_ascii=False,indent=2),encoding='utf-8')
         
         return True, f"Scalono {stats['total']} obrazów z {stats['sources']} źródeł", stats
     

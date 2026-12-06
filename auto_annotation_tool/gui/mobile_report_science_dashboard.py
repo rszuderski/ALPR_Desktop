@@ -261,6 +261,7 @@ class ScientificDashboard(tk.Frame):
         border = palette.get("border", "#555555")
         accent = palette.get("accent", "#4f8de3")
         super().__init__(master, bg=bg)
+        self._compact = not show_identity
         self._bg, self._accent, self._fg = bg, accent, fg
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -296,18 +297,20 @@ class ScientificDashboard(tk.Frame):
         header = tk.Frame(self.content, bg=bg)
         header.grid(row=0, column=0, sticky="ew", pady=(0, 7))
         header.grid_columnconfigure(0, weight=1)
-        tk.Label(header, text="Weryfikacja operatora", bg=bg, fg=fg,
+        tk.Label(header, text="Ocena wyników", bg=bg, fg=fg,
                  font=("Segoe UI", 12, "bold"), anchor="w").grid(row=0, column=0, sticky="w")
-        tk.Label(header, textvariable=self.status_var, bg=bg, fg=muted, font=("Segoe UI", 9),
-                 anchor="w", justify="left").grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        self.status_label = tk.Label(header, textvariable=self.status_var, bg=bg, fg=muted, font=("Segoe UI", 9),
+                 anchor="w", justify="left", width=1)
+        self.status_label.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        self.status_label.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(100,event.width-4)))
         # One unmistakable main action: verification is not an auxiliary detail.
         # Keep source refresh as a small text link, never as a competing CTA.
         controls = tk.Frame(header, bg=bg)
-        controls.grid(row=0, column=1, rowspan=2, sticky="e", padx=(10, 0))
+        controls.grid(row=2 if self._compact else 0, column=1, rowspan=1 if self._compact else 2, sticky="e", padx=(10, 0))
         tk.Button(controls, text="Odśwież wyniki", command=on_refresh,
                   bg=bg, fg=accent, activebackground=bg, activeforeground=fg,
                   relief=tk.FLAT, bd=0, highlightthickness=0,
-                  font=("Segoe UI", 9, "underline"), cursor="hand2").pack(side="left")
+                  font=("Segoe UI", 9), cursor="hand2").pack(side="left")
         self.package_label = tk.Label(header, textvariable=self.package_var, bg=bg, fg=fg,
             font=("Segoe UI", 10, "bold"), anchor="w", justify="left", wraplength=600)
         self.package_label.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
@@ -318,24 +321,43 @@ class ScientificDashboard(tk.Frame):
         if not show_identity:
             self.package_label.grid_remove()
             self.model_context_label.grid_remove()
-        action = tk.Frame(self.content, bg=bg)
-        action.grid(row=1, column=0, sticky="ew", pady=(2, 11))
+        action = tk.Frame(header if self._compact else self.content, bg=bg)
+        if self._compact:
+            action.grid(row=0, column=1, rowspan=2, sticky='e', padx=(16, 0))
+        else:
+            action.grid(row=1, column=0, sticky="ew", pady=(2, 11))
         action.grid_columnconfigure(0, weight=1)
-        action_button = tk.Button(action, text="Przejdź do weryfikacji próbek  →",
+        action_button = tk.Button(action, text="Otwórz ocenę wyników",
                                   command=on_review, bg=accent, fg="#ffffff",
                                   activebackground=accent, activeforeground="#ffffff",
                                   font=("Segoe UI", 9, "bold"), relief=tk.FLAT,
-                                  bd=0, padx=12, pady=5, cursor="hand2")
-        action_button.grid(row=0, column=0, sticky="ew")
+                                  bd=0, padx=14, pady=8, cursor="hand2")
+        action_button.grid(row=0, column=0, sticky="w")
         self.review_action_button = action_button
         progress = tk.Frame(self.content, bg=bg)
+        self.review_progress = progress
         progress.grid(row=2, column=0, sticky="ew", pady=(1, 10))
         progress.grid_columnconfigure(0, weight=1)
-        tk.Label(progress, textvariable=self.progress_var, bg=bg, fg=fg, font=("Segoe UI", 10, "bold"),
-                 anchor="w").grid(row=0, column=0, sticky="ew")
-        self.progress_info_label = tk.Label(progress, textvariable=self.progress_info_var, bg=bg,
+        self.progress_label = tk.Label(progress, textvariable=self.progress_var, bg=bg, fg=fg, font=("Segoe UI", 10, "bold"),
+                 anchor="w", justify='left', width=1)
+        self.progress_label.grid(row=0, column=0, sticky="ew")
+        self.progress_label.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(100,event.width-4)))
+        from .mobile_canvas_ui import Disclosure, palette as local_palette
+        disclosure_palette = local_palette(self, bg)
+        if self._compact:
+            disclosure_palette.update(surface=bg, bg=bg, fg=fg, muted=muted,
+                border=border, blue=accent, blue_bg=bg)
+        progress_details = progress
+        if not show_identity:
+            self.review_details = Disclosure(progress, 'Zakres oceny i oznaczenia (GT)', p=disclosure_palette)
+            self.review_details.configure(highlightthickness=0)
+            self.review_details.header.configure(font=('Segoe UI', 9), padx=0, pady=6)
+            self.review_details.grid(row=1, column=0, sticky='ew', pady=(4, 0))
+            progress_details = self.review_details.body
+            progress_details.grid_columnconfigure(0, weight=1)
+        self.progress_info_label = tk.Label(progress_details, textvariable=self.progress_info_var, bg=bg,
             fg=muted, font=("Segoe UI", 9), anchor="w", justify="left", width=1)
-        self.progress_info_label.grid(row=1, column=0, sticky="ew", pady=(2, 5))
+        self.progress_info_label.grid(row=0 if not show_identity else 1, column=0, sticky="ew", pady=(2, 5))
         self.progress_bar = ttk.Progressbar(progress, mode="determinate", maximum=100, value=0)
         self.progress_bar.grid(row=2, column=0, sticky="ew")
         self.card_vars = []
@@ -372,7 +394,7 @@ class ScientificDashboard(tk.Frame):
         timebox = tk.Frame(self.content, bg=bg)
         timebox.grid(row=4, column=0, sticky="ew", pady=(6, 0))
         timebox.grid_columnconfigure(0, weight=1)
-        self.time_title_label = tk.Label(timebox, text="Czas wykonywania na telefonie (bez weryfikacji operatora)",
+        self.time_title_label = tk.Label(timebox, text='Czasy przetwarzania na telefonie' if self._compact else "Czas wykonywania na telefonie (bez weryfikacji operatora)",
                  bg=bg, fg=fg, font=("Segoe UI", 11, "bold"),
                  anchor="w", justify="left", width=1)
         self.time_title_label.grid(row=0, column=0, sticky="ew")
@@ -380,19 +402,30 @@ class ScientificDashboard(tk.Frame):
                  bg=bg, fg=muted, font=("Segoe UI", 8), anchor="w", justify="left", width=1)
         self.time_description_label.grid(row=1, column=0, sticky="ew", pady=(2, 4))
         self.speed_vars = {}
+        self.speed_medians, self.speed_details = {}, {}
         speedgrid = tk.Frame(timebox, bg=bg)
         speedgrid.grid(row=2, column=0, sticky="ew")
         for idx, key in enumerate(("mt", "mz", "pipeline")):
             speedgrid.grid_columnconfigure(idx, weight=1, uniform="science_times")
-            item = tk.Frame(speedgrid, bg=bg, highlightthickness=1, highlightbackground=border, padx=7, pady=5)
-            item.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 5, 0))
+            item = tk.Frame(speedgrid, bg=bg, highlightthickness=1, highlightbackground=border, padx=10, pady=10)
+            item.grid(row=0, column=idx, sticky="nsew", padx=(0 if idx == 0 else 8, 0))
             title = {"mt": "Model MT · lokalizacja", "mz": "Model MZ · odczyt", "pipeline": "Potok ALPR · przetwarzanie"}[key]
             label = tk.Label(item, text=title, bg=bg, fg=muted, font=("Segoe UI", 9), anchor="w", justify="left", width=1)
             label.pack(fill="x")
             label.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(80,e.width-4)))
             text = tk.StringVar(value="—")
             self.speed_vars[key] = text
-            tk.Label(item, textvariable=text, bg=bg, fg=fg, font=("Segoe UI", 9), justify="left", anchor="w").pack(fill="x", pady=(2, 0))
+            if self._compact:
+                self.speed_medians[key] = tk.StringVar(value='—')
+                self.speed_details[key] = tk.StringVar(value='')
+                tk.Label(item, textvariable=self.speed_medians[key], bg=bg, fg=fg,
+                    font=('Segoe UI', 15, 'bold'), anchor='w').pack(fill='x', pady=(7, 3))
+                detail_label = tk.Label(item, textvariable=self.speed_details[key], bg=bg, fg=muted,
+                    font=('Segoe UI', 9), justify='left', anchor='w', width=1)
+                detail_label.pack(fill='x')
+                detail_label.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(80,event.width-4)))
+            else:
+                tk.Label(item, textvariable=text, bg=bg, fg=fg, font=("Segoe UI", 9), justify="left", anchor="w").pack(fill="x", pady=(2, 0))
         self.frame_label = tk.Label(timebox, textvariable=self.frame_var, bg=bg, fg=muted, font=("Segoe UI", 8),
                  anchor="w", justify="left", width=1)
         self.frame_label.grid(row=3, column=0, sticky="ew", pady=(5, 0))
@@ -405,10 +438,15 @@ class ScientificDashboard(tk.Frame):
         bottom.grid_columnconfigure(0, weight=1)
         tk.Label(bottom, textvariable=self.source_var, bg=bg, fg=muted, font=("Segoe UI", 8),
                  anchor="w").grid(row=0, column=0, sticky="ew")
+        if not show_identity:
+            bottom.grid_remove()  # The browser owns the source strip and source details.
         from .mobile_canvas_ui import Disclosure, palette as local_palette
         self.history = Disclosure(self.content,
             "Oddzielny protokół historyczny / niezależna ocena nieprzeprowadzona",
-            p=local_palette(self, bg))
+            p=disclosure_palette)
+        if self._compact:
+            self.history.configure(highlightthickness=0)
+            self.history.header.configure(font=('Segoe UI', 9), padx=0, pady=6)
         self.history.grid(row=7, column=0, sticky="ew", pady=(10, 2))
         self.history_progress_var = tk.StringVar(value="")
         self.history_progress_label = tk.Label(self.history.body, textvariable=self.history_progress_var,
@@ -452,12 +490,16 @@ class ScientificDashboard(tk.Frame):
         self.model_context_var.set(data.get("model_context", ""))
         self.history_progress_var.set(str(data.get("status", ""))+"\n"+
             str(data.get("progress", ""))+"\n"+str(data.get("progress_subtitle", "")))
-        for variable, row in zip(self.history_vars, data.get("cards", ())):
-            variable.set(f"{row['title']}\n{row['value']}\n{row['note']}")
+        history_cards = data.get('cards', ())
+        for index, variable in enumerate(self.history_vars):
+            row = history_cards[index] if index < len(history_cards) else None
+            variable.set(f"{row['title']}\n{row['value']}\n{row['note']}" if row else '')
         if data.get("quality_verified") and any(row.get("value") not in ("Brak wyniku", "Brak pomiaru", "—") for row in data.get("cards", ())):
             self.history.title = "Oddzielny protokół historyczny · ocena i własne mianowniki"
         else:
             self.history.title = "Oddzielny protokół historyczny / niezależna ocena nieprzeprowadzona"
+        if self._compact:
+            self.history.title = 'Oddzielny protokół historyczny'
         self.history._sync()
         self.cards_host.grid() if primary.get("ready") else self.cards_host.grid_remove()
         ratio = primary.get("progress_ratio")
@@ -475,6 +517,9 @@ class ScientificDashboard(tk.Frame):
             item = _dict(data.get("performance")).get(key, {})
             n = _count(item.get("n"))
             value.set(f"Mediana: {item.get('median', '—')}\nP95: {item.get('p95', '—')} · n={n if n is not None else '—'}")
+            if self._compact:
+                self.speed_medians[key].set(item.get('median', '—'))
+                self.speed_details[key].set(f"P95: {item.get('p95', '—')} · n={n if n is not None else '—'}")
         self.frame_var.set(str(data.get("frames", "")))
         self.caveat_var.set(primary.get("methodology", ""))
         self.source_var.set(str(data.get("source", "")))

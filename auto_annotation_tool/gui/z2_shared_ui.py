@@ -239,19 +239,6 @@ def build_z2_workflow_base_context(host: "AnnotationTab", preferred_run_dir) -> 
     actual_route = host._get_workflow_route()
     route = host._get_z2_thematic_route()
     campaign_context = not host._is_free_mode_session_context()
-    if not campaign_context:
-        try:
-            from ..campaign_manager import CAMPAIGN
-
-            active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
-        except Exception:
-            active_project = ""
-        if active_project:
-            campaign_context = True
-            try:
-                host.app.campaign_free_mode = False
-            except Exception:
-                pass
     free_mode_context = not campaign_context
     manual_entry_mode = host._get_manual_entry_mode()
     auto_vehicle_choice = host._get_auto_vehicle_choice()
@@ -398,6 +385,10 @@ def refresh_workflow_route_cards(host: "AnnotationTab", *, refresh_content: bool
                         "Domyslnie korzysta z aktywnego modelu tablic projektu, ale w kroku wyboru modelu "
                         "mozesz wskazac inny tylko dla tego runu Z2. Potem od razu otwiera wynik do recznej korekty w tym samym Z2."
                     )
+                if ctx.mode != 'campaign':
+                    desc_text = ('Wykryj tablice i narożniki modelem, następnie sprawdź i popraw anotacje.' if key=='auto'
+                                 else 'Rozpocznij od fotografii albo kontynuuj pracę nad zapisanymi anotacjami.')
+                    title.configure(text='Automatyczne oznaczanie tablic' if key=='auto' else 'Ręczne oznaczanie tablic')
                 desc.configure(text=desc_text)
             except Exception:
                 pass
@@ -556,13 +547,13 @@ def apply_z2_workflow_left_layout(
     )
     host._set_widget_packed(
         getattr(host, "plate_export_split_frame", None),
-        show_export_followup and campaign_context,
+        False,
         fill=tk.X,
         pady=(0, 8),
     )
     host._set_widget_packed(
         host.export_plate_dataset_btn,
-        show_export_followup,
+        show_export_followup and campaign_context,
         fill=tk.X,
         pady=(14, 0),
     )
@@ -595,18 +586,9 @@ def apply_z2_workflow_left_layout(
         after=(None if progress_anchor is not None else nav_anchor),
     )
     host._refresh_z2_miniflow_progress()
-    try:
-        if show_nav_panel and str(host.workflow_nav_bottom_panel.winfo_manager()) == "pack":
-            host.workflow_nav_bottom_panel.pack_forget()
-    except Exception:
-        pass
-    host._set_widget_packed(
-        host.workflow_nav_bottom_panel,
-        show_nav_panel,
-        fill=tk.X,
-        pady=(12, 0),
-        after=nav_anchor,
-    )
+    if show_nav_panel:host.workflow_nav_bottom_panel.grid()
+    else:host.workflow_nav_bottom_panel.grid_remove()
+
 
     host._set_widget_packed(host.route_selector_frame, False)
     host._set_widget_packed(
@@ -1304,6 +1286,9 @@ def apply_z2_workflow_cta_ui(
     back_text = str(getattr(cta_state, "back_text", "Wstecz") or "Wstecz")
     next_text = str(cta_state.next_text or "Dalej")
     show_next_button = bool(str(cta_state.next_text or "").strip())
+    repeat_auto=bool(not campaign_context and route=='auto' and auto_completed and not manual_review_active)
+    if repeat_auto:
+        next_text='Ponów autoanotację';next_enabled=not host.is_processing;show_next_button=True
     try:
         back_label = back_text.strip()
         back_width = max(10, min(22, len(back_label) + 2))
@@ -1318,6 +1303,7 @@ def apply_z2_workflow_cta_ui(
             state=(tk.NORMAL if next_enabled else tk.DISABLED),
             text=next_text,
             width=max(18, min(30, len(next_text) + 2)),
+            command=host._start_annotation if repeat_auto else host._go_to_next_workflow_step,
         )
         if show_next_button:
             host.workflow_next_btn.grid()

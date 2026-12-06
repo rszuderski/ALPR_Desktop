@@ -205,6 +205,9 @@ def register_pz1_preview_run(
                 item.crop_identity_payload["identity_mode"]
             )
             row["crop_contract_sha256"] = item.crop_contract_sha256
+            if row.get('image_preparation'):
+                row['crop_identity_payload']=item.crop_identity_payload
+                row['crop_contract_version']=item.crop_identity_payload['crop_contract']['contract_version']
             row["artifact_id"] = artifact_id
             row["registry_source_image_id"] = source_image_id
 
@@ -273,14 +276,16 @@ def _prepare_all(
             else PZ1_SINGLE_ROW_HEIGHT
         )
 
+        preparation=raw.get('image_preparation') or {}
         identity_payload = build_pz1_crop_identity(
             source_image_id=source_image_identity,
             source_annotation_id=source_annotation_id,
             source_geometry_hash=source_geometry_hash,
-            rectify=True,
+            rectify=bool(preparation.get('rectification_applied',True)),
             do_deskew=False,
             enhance_contrast=False,
-            interpolation=interpolation,
+            interpolation=preparation.get('interpolation',interpolation),
+            contract_version=('pz1_crop.v2:'+preparation['profile']) if preparation else 'pz1_crop.v1',
             output_width=PZ1_OUTPUT_WIDTH,
             output_height=output_height,
         )

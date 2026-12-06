@@ -7,6 +7,8 @@ The owning class delegates to them, which physically reduces tab_annotation.py
 without changing the state model or the public method names used by callbacks.
 """
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import datetime
@@ -182,7 +184,7 @@ def _ensure_campaign_graph_context_for_z2(self) -> dict:
         return context
 
     try:
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
         current_step = int(CAMPAIGN.get_current_step() or 0)
         iteration_target = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
     except Exception:
@@ -268,13 +270,7 @@ def _build_t06_right_panel_rows(
 
 
 def _resolve_t06_project_name_from_run_dir(run_dir: Path | str | None) -> str:
-    try:
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
-    except Exception:
-        active_project = ""
-    if active_project:
-        return active_project
-
+    # Historical ownership follows the artifact path, never the active GUI project.
     try:
         safe_run_dir = Path(run_dir).resolve() if run_dir is not None else None
     except Exception:
@@ -593,7 +589,7 @@ def _force_render_campaign_graph_t06_right_panel(
         except Exception:
             pass
 
-    required_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+    required_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
     run_dir = _resolve_t06_right_panel_run_dir(self, current_run_dir=current_run_dir)
     xml_exists = bool(run_dir and (Path(run_dir) / "annotations.xml").exists())
     _mark_phase("resolve_run")
@@ -884,9 +880,9 @@ def _force_render_campaign_graph_right_panel(self) -> bool:
         required_plates = 0
     if required_plates <= 0:
         required_plates = (
-            int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+            (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
             if gate_id in {"T02", "T03", "T05"}
-            else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
+            else (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
         )
     try:
         effective_approved_plates = int(gate_state.get("approved_plates", approved_plates) or 0)
@@ -1456,8 +1452,8 @@ def _refresh_step2_action_states(self, *, lightweight: bool = False):
     approval_xml_exists = bool(approval_run_dir and (approval_run_dir / "annotations.xml").exists())
     approval_images_with_plates, approval_total_plates = self._get_run_plate_annotation_counts(approval_run_dir)
     approval_marked_images, approval_marked_plates = self._get_run_plate_approved_counts(approval_run_dir)
-    min_plate_approval_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
-    min_char_approval_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+    min_plate_approval_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
+    min_char_approval_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
     project_approved_images = 0
     project_approved_plates = 0
     char_effective_images = 0
@@ -3560,7 +3556,7 @@ def _approve_annotation_stage(self, *, _run_deferred: bool = False):
             return
         _approval_mark("save_edits")
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return messagebox.showwarning("Brak projektu", "Nie ma aktywnego projektu.")
 
         approval_context = self._get_campaign_step2_approval_context()
@@ -3646,8 +3642,8 @@ def _approve_annotation_stage(self, *, _run_deferred: bool = False):
         cumulative_plate_approved_images = 0
         cumulative_plate_approved_plates = 0
         cumulative_plate_gate_ready = False
-        min_plate_approval_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
-        min_char_approval_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+        min_plate_approval_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
+        min_char_approval_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
         cumulative_char_gate_ready = False
         cumulative_char_approved_plates = 0
         if approval_iteration_target in {"plate", "char"}:
@@ -4558,7 +4554,7 @@ def _finish(self, success, msg, *, run_dir=None, manual_template=False):
 
         try:
             from ..campaign_manager import CAMPAIGN
-            if CAMPAIGN.get_active_project_name() and CAMPAIGN.get_current_step() == 2:
+            if resolve_work_context(self).project and CAMPAIGN.get_current_step() == 2:
                 staging_run = getattr(self, "last_staging_run_dir", None)
                 _staging_images_with_plates, staging_total_plates = self._get_run_plate_annotation_counts(staging_run)
                 if staging_run is not None:

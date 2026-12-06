@@ -3,6 +3,25 @@
 from .z2_gt_readiness import annotation_gt_readiness, missing_required_gt
 
 
+def schedule_annotation_state_refresh(host):
+    """One event-driven metadata refresh after an edit, without changing photo."""
+    if getattr(host, '_annotation_state_refresh_job', None) is not None:
+        return
+    frame=getattr(host,'frame',None)
+    if frame is None or not callable(getattr(frame,'after_idle',None)):return
+    def refresh():
+        host._annotation_state_refresh_job=None
+        for name in ('_preview_list_render_state_cache','_preview_list_summary_cache',
+                     '_preview_annotation_quality_summary_cache','_current_preview_plate_count_cache'):
+            setattr(host,name,None)
+        callback=getattr(host,'_refresh_preview_list_summary',None)
+        if callable(callback):callback()
+        for name in ('_refresh_free_mode_manual_right_panel','_set_plate_annotation_export_button_state'):
+            callback=getattr(host,name,None)
+            if callable(callback):callback()
+    host._annotation_state_refresh_job=frame.after_idle(refresh)
+
+
 def build_missing_gt_filter(host, parent):
     import tkinter as tk
     from tkinter import ttk
@@ -93,3 +112,4 @@ def refresh_annotation_gt_review(host, ann, *, revoke=True):
     callback = getattr(host, "_refresh_preview_canvas_light", None)
     if callable(callback):
         callback()
+    schedule_annotation_state_refresh(host)

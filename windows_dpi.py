@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 from contextlib import contextmanager
 
@@ -193,6 +194,22 @@ def display_api():
     global _display
     if _display is None:_display=Win32Display()
     return _display
+
+
+def show_passive_window(window):
+    """Display the TV-only surface without activating its owner or taking focus."""
+    if os.name == 'nt':
+        from ctypes import wintypes
+        api=display_api();window.update_idletasks();handle=api.hwnd(window)
+        get_style=api.u.GetWindowLongPtrW;set_style=api.u.SetWindowLongPtrW
+        get_style.argtypes=[wintypes.HWND,ctypes.c_int];get_style.restype=ctypes.c_ssize_t
+        set_style.argtypes=[wintypes.HWND,ctypes.c_int,ctypes.c_ssize_t];set_style.restype=ctypes.c_ssize_t
+        # WS_EX_NOACTIVATE applies only to the borderless TV surface. The
+        # operator window remains an ordinary taskbar/Alt+Tab window.
+        style=get_style(handle,-20);ctypes.set_last_error(0)
+        previous=set_style(handle,-20,style|0x08000000)
+        if not previous and ctypes.get_last_error():raise ctypes.WinError(ctypes.get_last_error())
+    window.deiconify()
 
 
 @contextmanager

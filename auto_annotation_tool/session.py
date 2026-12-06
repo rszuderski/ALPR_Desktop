@@ -7,8 +7,8 @@ Zarządzanie sesją - zapamiętywanie ostatnio używanych ścieżek i ustawień.
 import json
 import logging
 from pathlib import Path
-from typing import Dict, Any, Optional
 from alpr_runtime import user_data_root, workspace_root
+from typing import Dict, Any, Optional
 
 logger = logging.getLogger("AutoAnnotationTool")
 
@@ -24,7 +24,7 @@ class SessionManager:
             session_file: Ścieżka do pliku sesji. Jeśli None, używa domyślnego.
         """
         if session_file is None:
-            # Separate release preferences; never overwrite the old application's profile.
+            # Domyślnie: ~/.auto_annotation_tool/session.json
             app_data_dir = user_data_root()
             app_data_dir.mkdir(parents=True, exist_ok=True)
             session_file = app_data_dir / "session.json"

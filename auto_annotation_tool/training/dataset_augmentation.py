@@ -2,9 +2,8 @@
 # -*- coding: utf-8 -*-
 """Safe train-only YOLO dataset augmentation.
 
-This module intentionally avoids crops, flips and strong perspective warps.
-It only creates additional training images from the train split and transforms
-YOLO labels together with the image.
+Only additional train samples are written. Geometric variants preserve every
+annotated object; clipping, reflections and degenerate projections are rejected.
 """
 
 from __future__ import annotations
@@ -27,8 +26,9 @@ from typing import Any, Callable, Iterable, Mapping
 
 from ..config import CONFIG, CV2_AVAILABLE, YAML_AVAILABLE, cv2, logger, np, yaml, get_torch_module, is_cuda_available
 from ..utils import safe_load_yaml
+from .train_composition import normalize_policy as _normalize_train_composition
 from .augmentation_ranges import (
-    GROUP_LABELS, SPEC_BY_KEY, is_range_config, normalize_range_config, sample_explicit_ranges,
+    GROUP_LABELS, SPEC_BY_KEY, LEGACY_SPEC_BY_KEY, TYPED_RANGE_SCHEMA, is_range_config, normalize_range_config, sample_explicit_ranges, sampling_receipt,
 )
 
 
@@ -42,6 +42,7 @@ MAX_CONTOUR_WIREFRAME_PIXELS = 360_000
 MAX_CONTOUR_WIREFRAME_SEGMENTS = 2_400
 DEFAULT_BASE_LIGHT_STRENGTH = 0.08
 DEFAULT_RELIEF_PROFILE_PRESET = "rounded"
+RELIEF_PROFILE_MIN_X_SPACING = .006
 DEFAULT_RELIEF_PROFILE_CURVE = (
     (0.0, 0.0),
     (0.018, 0.02),
@@ -123,11 +124,11 @@ _RELIEF_PROFILE_PRESETS = {
 
 AUGMENTATION_RANDOMNESS_MODES = {"fixed", "soft", "realistic", "wide", "manual"}
 AUGMENTATION_RANDOMNESS_LABELS = {
-    "fixed": "Stały",
+    "fixed": "Stałe parametry",
     "soft": "Łagodny",
     "realistic": "Realistyczny",
-    "wide": "Agresywny",
-    "manual": "Ręczny",
+    "wide": "Szeroki",
+    "manual": "Własny",
 }
 _AUGMENTATION_RANDOMNESS_ALIASES = {
     "": "realistic",
@@ -137,6 +138,9 @@ _AUGMENTATION_RANDOMNESS_ALIASES = {
     "staly": "fixed",
     "stały": "fixed",
     "fixed": "fixed",
+    "stale parametry": "fixed",
+    "szeroki": "wide",
+    "wlasny": "manual",
     "soft": "soft",
     "lagodny": "soft",
     "łagodny": "soft",
@@ -211,7 +215,7 @@ def normalize_relief_profile_curve(value: object = None) -> tuple:
     points = list(points[:10])
     points[0] = (0.0, 0.0)
     points[9] = (1.0, 0.0)
-    min_step = 0.006
+    min_step = RELIEF_PROFILE_MIN_X_SPACING
     previous_x = 0.0
     normalized: list[tuple[float, float]] = [points[0]]
     for index in range(1, 9):
@@ -222,6 +226,19 @@ def normalize_relief_profile_curve(value: object = None) -> tuple:
         previous_x = x
     normalized.append(points[9])
     return tuple(normalized)
+
+
+def relief_profile_handle_bounds(curve, index):
+    """Existing symmetric handle limits, including the validator's central gap."""
+    step=RELIEF_PROFILE_MIN_X_SPACING
+    current=normalize_relief_profile_curve(curve)
+    index=9-index if index>4 else index
+    if index==1:low,high=.02,min(.24,current[2][0]-step)
+    elif index==2:low,high=current[1][0]+step,min(.38,current[3][0]-step)
+    elif index==3:low,high=max(.04,current[2][0]+step),min(.48,current[4][0]-step)
+    elif index==4:low,high=max(.09,current[3][0]+step),(1-step)/2
+    else:raise ValueError('Ten punkt jest stałym końcem profilu.')
+    return tuple(sorted((low,high)))
 
 
 def normalize_relief_profile_preset(value: object) -> str:
@@ -342,12 +359,18 @@ _MANUAL_RANDOMNESS_GROUPS: tuple[dict, ...] = (
     {
         "key": "geometry",
         "label": "Geometria",
-        "targets": ("plate",),
-        "note": "Dostępna tylko w torze tablic. Tor znaków chroni rektyfikację.",
+        "targets": ("char",),
+        "note": "MZ: gotowy wycinek i wszystkie ramki znaków przekształcane razem.",
         "fields": (
             ("rotation_limit", "Obrót"),
             ("translate_limit", "Przesunięcie"),
             ("scale_limit", "Skala"),
+            ("geometry_scale", "Skala wycinka"),
+            ("geometry_translate_x", "Przesunięcie poziome"),
+            ("geometry_translate_y", "Przesunięcie pionowe"),
+            ("perspective_horizontal", "Perspektywa pozioma"),
+            ("perspective_vertical", "Perspektywa pionowa"),
+            ("detail_scale", "Zachowane szczegóły MZ"),
         ),
     },
     {
@@ -594,17 +617,18 @@ def normalize_manual_randomness_config(value: object, target: str | None = None)
 def describe_manual_randomness_config(value: object, target: str | None = None) -> dict:
     normalized = normalize_manual_randomness_config(value, target)
     if is_range_config(normalized):
-        summary = describe_manual_randomness_config(normalized["legacy"], normalized["target"])
-        overridden = {field for key in normalized["overrides"] for field in SPEC_BY_KEY[key].fields}
+        registry=SPEC_BY_KEY if normalized['schema']==TYPED_RANGE_SCHEMA else LEGACY_SPEC_BY_KEY
+        summary = describe_manual_randomness_config(normalized.get('inherited',normalized.get('legacy',{})), normalized["target"])
+        overridden = {field for key in normalized["overrides"] for field in registry[key].fields}
         for group in summary["groups"]:
             for item in group["fields"]:
                 if item["key"] in overridden:
                     item["enabled"] = False
             group["enabled"] = group["enabled"] and any(item["enabled"] for item in group["fields"])
         summary["schema"] = "augmentation_manual_randomness_summary_v2"
-        summary["ranges"] = [dict(key=key, label=SPEC_BY_KEY[key].label,
-                                  group=GROUP_LABELS[SPEC_BY_KEY[key].group], unit=SPEC_BY_KEY[key].unit,
-                                  paired=len(SPEC_BY_KEY[key].fields) > 1, **state)
+        summary["ranges"] = [dict(key=key, label=registry[key].label,
+                                  group=GROUP_LABELS[registry[key].group], unit=registry[key].unit,
+                                  paired=len(registry[key].fields) > 1, **state)
                              for key, state in normalized["overrides"].items()]
         return summary
     summary: list[dict] = []
@@ -751,6 +775,9 @@ def describe_augmentation_components(profile: "AugmentationProfile") -> dict:
             ("skala", "scale_limit", "float"),
         ),
     )
+    for label,name,neutral in [('wielkość źródła','geometry_scale',1.),('perspektywa pozioma','perspective_horizontal',0.),
+                               ('perspektywa pionowa','perspective_vertical',0.),('szczegóły MZ','detail_scale',1.)]:
+        if float(getattr(profile,name))!=neutral:geometry_controls.append(label)
     color_controls = _truthy_control_names(
         profile,
         (
@@ -780,7 +807,7 @@ def describe_augmentation_components(profile: "AugmentationProfile") -> dict:
     material_controls: list[str] = []
     if _profile_float(profile, "wet_reflection_strength") > 0.001:
         material_controls.append("mokre odbicie")
-    if _profile_float(profile, "water_film_strength") > 0.001:
+    if effective_water_film_strength(profile) > 0.001:
         material_controls.extend(
             _truthy_control_names(
                 profile,
@@ -812,6 +839,8 @@ def describe_augmentation_components(profile: "AugmentationProfile") -> dict:
     )
     if abs(_profile_float(profile, "contour_detection_sensitivity", 0.55) - 0.55) > 0.001:
         relief_controls.append("czułość wykrywania konturów")
+    if headlight_active and _profile_float(profile,'wet_mud_gloss_strength')>.001:
+        relief_controls.append('połysk błota — także współczynnik odbić reliefu')
     if normalize_relief_profile_preset(getattr(profile, "relief_profile_preset", DEFAULT_RELIEF_PROFILE_PRESET)) != DEFAULT_RELIEF_PROFILE_PRESET:
         relief_controls.append(f"profil: {relief_profile_preset_label(getattr(profile, 'relief_profile_preset', DEFAULT_RELIEF_PROFILE_PRESET))}")
 
@@ -893,6 +922,28 @@ def describe_augmentation_components(profile: "AugmentationProfile") -> dict:
     }
 
 
+def _finite_geometry_value(value, low, high, label):
+    value=float(value)
+    if not math.isfinite(value) or not low<=value<=high:
+        raise ValueError(f'{label}: podaj wartość od {low:g} do {high:g}.')
+    return value
+
+
+def _geometry_border_policy(value):
+    if value not in ('constant_gray','constant_black','constant_background'):
+        raise ValueError('Nieznany sposób uzupełnienia brzegu wycinka.')
+    return value
+
+
+def _crop_border_color(image, policy):
+    policy=_geometry_border_policy(policy)
+    if policy=='constant_black': return (0,0,0)
+    if policy=='constant_gray': return (114,114,114)
+    # One constant measured from the source perimeter; no replicated image/letters.
+    edge=np.concatenate((image[0],image[-1],image[:,0],image[:,-1]))
+    return tuple(int(v) for v in np.median(edge,axis=0))
+
+
 @dataclass(frozen=True)
 class AugmentationProfile:
     """User-facing augmentation settings for one dataset build."""
@@ -900,9 +951,25 @@ class AugmentationProfile:
     enabled: bool = False
     sample_size: int = 32
     extra_count: int = 0
+    train_composition: str = "mixed"
     rotation_limit: float = 0.0
     translate_limit: float = 0.0
     scale_limit: float = 0.0
+    # Neutral defaults preserve old presets. Values are dimensionless, not
+    # physical distance or camera angles. Legacy scale_limit is still readable.
+    geometry_scale: float = 1.0
+    geometry_translate_x: float = 0.0
+    geometry_translate_y: float = 0.0
+    geometry_border: str = "constant_black"
+    mz_work_area_mode: str = "auto"
+    mz_work_area_policy: str = "auto_margin_v2"
+    mz_work_area_margin_px: int = 0
+    mz_work_area_width: int = 256
+    mz_work_area_height: int = 128
+    perspective_horizontal: float = 0.0
+    perspective_vertical: float = 0.0
+    detail_scale: float = 1.0
+    mz_geometry_on_crop: bool = False
     brightness_limit: float = 0.0
     contrast_limit: float = 0.0
     saturation_limit: float = 1.0
@@ -1079,7 +1146,7 @@ class AugmentationProfile:
         rotation_limit = max(-15.0, min(15.0, float(self.rotation_limit or 0.0)))
         translate_limit = max(0.0, min(0.03, float(self.translate_limit or 0.0)))
         scale_limit = max(0.0, min(0.08, float(self.scale_limit or 0.0)))
-        if task_target == "char":
+        if task_target != "char":
             rotation_limit = 0.0
             translate_limit = 0.0
             scale_limit = 0.0
@@ -1092,9 +1159,23 @@ class AugmentationProfile:
             enabled=bool(self.enabled),
             sample_size=max(1, int(self.sample_size or 1)),
             extra_count=max(0, int(self.extra_count or 0)),
+            train_composition=_normalize_train_composition(self.train_composition),
             rotation_limit=rotation_limit,
             translate_limit=translate_limit,
             scale_limit=scale_limit,
+            geometry_scale=_finite_geometry_value(self.geometry_scale, .2, 2.0, 'Wielkość tablicy') if task_target=='char' else 1.0,
+            geometry_translate_x=_finite_geometry_value(self.geometry_translate_x, -.3, .3, 'Przesunięcie poziome') if task_target=='char' else 0.0,
+            geometry_translate_y=_finite_geometry_value(self.geometry_translate_y, -.3, .3, 'Przesunięcie pionowe') if task_target=='char' else 0.0,
+            geometry_border=_geometry_border_policy(self.geometry_border),
+            mz_work_area_mode=_mz_work_mode(self.mz_work_area_mode),
+            mz_work_area_margin_px=_work_area_integer(self.mz_work_area_margin_px, 'Margines obszaru', minimum=0),
+            mz_work_area_policy='all_modes_margin_v1' if self.mz_work_area_policy=='all_modes_margin_v1' else 'auto_margin_v2',
+            mz_work_area_width=_work_area_integer(self.mz_work_area_width, 'Szerokość obszaru'),
+            mz_work_area_height=_work_area_integer(self.mz_work_area_height, 'Wysokość obszaru'),
+            perspective_horizontal=_finite_geometry_value(self.perspective_horizontal, -.4, .4, 'Perspektywa pozioma') if task_target=='char' else 0.0,
+            perspective_vertical=_finite_geometry_value(self.perspective_vertical, -.4, .4, 'Perspektywa pionowa') if task_target=='char' else 0.0,
+            detail_scale=_finite_geometry_value(self.detail_scale, .2, 1.0, 'Zachowane szczegóły') if task_target=='char' else 1.0,
+            mz_geometry_on_crop=task_target=='char',
             brightness_limit=max(0.0, min(0.25, float(self.brightness_limit or 0.0))),
             contrast_limit=max(0.0, min(0.25, float(self.contrast_limit or 0.0))),
             saturation_limit=max(0.0, min(3.0, float(getattr(self, "saturation_limit", 1.0) if getattr(self, "saturation_limit", None) is not None else 1.0))),
@@ -1228,7 +1309,7 @@ class AugmentationProfile:
             blur_enabled=bool(self.blur_enabled) or blur_strength > 0.001,
             randomness_mode=normalize_augmentation_randomness_mode(getattr(self, "randomness_mode", "realistic")),
             seed=int(self.seed or 42),
-            class_name=str(self.class_name or "").strip(),
+            class_name="plate" if task_target == "plate" else str(self.class_name or "").strip(),
             task_target=task_target,
             manual_randomness=manual_randomness,
         )
@@ -1248,7 +1329,7 @@ def augmentation_profile_from_mapping(
     target: str | None = None,
 ) -> AugmentationProfile:
     """Load a persisted augmentation profile without trusting stale schemas."""
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not payload:
         return (base or AugmentationProfile(task_target=target or "")).normalized()
     raw_profile = payload.get("profile") if isinstance(payload.get("profile"), dict) else payload
     source_profile = (base or AugmentationProfile(task_target=target or "")).normalized()
@@ -1256,6 +1337,11 @@ def augmentation_profile_from_mapping(
     for key in AugmentationProfile.__dataclass_fields__:
         if key in raw_profile:
             data[key] = raw_profile[key]
+    if 'mz_work_area_mode' not in raw_profile:
+        data['mz_work_area_mode'] = 'original'
+    if 'mz_work_area_policy' not in raw_profile:
+        # Preserve the validation semantics of already saved recipes.
+        data['mz_work_area_policy'] = 'all_modes_margin_v1'
     if target:
         data["task_target"] = _normalize_task_target_value(target)
     if "manual_randomness" not in data and isinstance(payload.get("manual_randomness"), dict):
@@ -1289,8 +1375,6 @@ def install_albumentations(
     """Install Albumentations on explicit user request."""
     if is_albumentations_available():
         return True, "Albumentations jest już zainstalowane."
-    if getattr(sys, 'frozen', False):
-        return False, 'Niekompletna instalacja: brak Albumentations. Rozpakuj ponownie cały pakiet ALPR Desktop.'
 
     cmd = build_albumentations_install_command()
     if callable(line_callback):
@@ -1341,6 +1425,8 @@ def _stable_preview_seed(image_path: Path, profile: AugmentationProfile) -> int:
             "rotation_limit": normalized.rotation_limit,
             "translate_limit": normalized.translate_limit,
             "scale_limit": normalized.scale_limit,
+            **{name:getattr(normalized,name) for name,neutral in [('geometry_scale',1.),('perspective_horizontal',0.),
+                ('perspective_vertical',0.),('geometry_translate_x',0.),('geometry_translate_y',0.),('geometry_border','constant_black'),('detail_scale',1.),('mz_geometry_on_crop',False)] if getattr(normalized,name)!=neutral},
             "seed": normalized.seed,
         },
     }
@@ -1484,6 +1570,7 @@ def _jitter_range_pair(
 
     center = (lower + upper) / 2.0
     width = max(0.0, upper - lower)
+    if hasattr(rng,'range_pair_phase'):rng.range_pair_phase='center'
     center = _jitter_float(
         center,
         rng,
@@ -1495,6 +1582,7 @@ def _jitter_range_pair(
         max_delta_ratio=0.10,
         zero_stays_zero=False,
     )
+    if hasattr(rng,'range_pair_phase'):rng.range_pair_phase='width'
     width = _jitter_float(
         width,
         rng,
@@ -1506,6 +1594,7 @@ def _jitter_range_pair(
         max_delta_ratio=0.12,
         zero_stays_zero=False,
     )
+    if hasattr(rng,'range_pair_phase'):rng.range_pair_phase=''
     lower = _clamp_float(center - width / 2.0, minimum, maximum)
     upper = _clamp_float(center + width / 2.0, minimum, maximum)
     if lower > upper:
@@ -1551,6 +1640,8 @@ def _headlight_field_name(index: int, suffix: str) -> str:
 
 def _scene_plate_dimensions(profile: AugmentationProfile, height: int, width: int) -> tuple[float, float]:
     plate_width = 1.0
+    if _profile_task_target(profile) == "plate":
+        return plate_width, max(1.0, float(height)) / max(1.0, float(width))
     default_height = plate_width * max(0.08, min(1.2, float(height) / max(1.0, float(width))))
     plate_height = max(0.08, min(1.2, default_height))
     return plate_width, plate_height
@@ -1671,9 +1762,11 @@ def _scene_headlight_point(
     return np.array([x, y, explicit_z], dtype="float32")
 
 
-def _scene_headlight_field(profile: AugmentationProfile, index: int, height: int, width: int) -> dict | None:
+def _scene_headlight_field(profile: AugmentationProfile, index: int, height: int, width: int, *, arrays=None) -> dict | None:
     if np is None or height <= 1 or width <= 1:
         return None
+    from .augmentation_compute import NumpyArrays
+    xp = arrays or NumpyArrays()
     try:
         strength = max(0.0, min(1.0, _active_headlight_strength(profile, index)))
         if strength <= 0.001:
@@ -1696,37 +1789,37 @@ def _scene_headlight_field(profile: AugmentationProfile, index: int, height: int
         target = target.copy()
         target[2] = _plate_curvature_z_at_x(profile, height, width, float(target[0]))
         plate_width, plate_height = _scene_plate_dimensions(profile, height, width)
-        yy, xx = np.mgrid[0:height, 0:width].astype("float32")
+        yy, xx = xp.grid(height, width)
         px = (xx / max(1.0, float(width - 1)) - 0.5) * plate_width
         py = (0.5 - yy / max(1.0, float(height - 1))) * plate_height
         plate_surface = _plate_curvature_surface(profile, height, width)
         if plate_surface:
-            pz = np.asarray(plate_surface.get("z"), dtype="float32")
-            normal_x = np.asarray(plate_surface.get("normal_x"), dtype="float32")
-            normal_y = np.asarray(plate_surface.get("normal_y"), dtype="float32")
-            normal_z = np.asarray(plate_surface.get("normal_z"), dtype="float32")
+            pz = xp.asarray(plate_surface.get("z"), dtype="float32")
+            normal_x = xp.asarray(plate_surface.get("normal_x"), dtype="float32")
+            normal_y = xp.asarray(plate_surface.get("normal_y"), dtype="float32")
+            normal_z = xp.asarray(plate_surface.get("normal_z"), dtype="float32")
             if pz.shape != (height, width) or normal_x.shape != (height, width) or normal_y.shape != (height, width) or normal_z.shape != (height, width):
-                pz = np.zeros_like(px, dtype="float32")
-                normal_x = np.zeros_like(px, dtype="float32")
-                normal_y = np.zeros_like(px, dtype="float32")
-                normal_z = np.ones_like(px, dtype="float32")
+                pz = xp.zeros_like(px, dtype="float32")
+                normal_x = xp.zeros_like(px, dtype="float32")
+                normal_y = xp.zeros_like(px, dtype="float32")
+                normal_z = xp.ones_like(px, dtype="float32")
         else:
-            pz = np.zeros_like(px, dtype="float32")
-            normal_x = np.zeros_like(px, dtype="float32")
-            normal_y = np.zeros_like(px, dtype="float32")
-            normal_z = np.ones_like(px, dtype="float32")
+            pz = xp.zeros_like(px, dtype="float32")
+            normal_x = xp.zeros_like(px, dtype="float32")
+            normal_y = xp.zeros_like(px, dtype="float32")
+            normal_z = xp.ones_like(px, dtype="float32")
         source_to_point_x = px - float(source[0])
         source_to_point_y = py - float(source[1])
         source_to_point_z = pz - float(source[2])
-        distance = np.sqrt(source_to_point_x * source_to_point_x + source_to_point_y * source_to_point_y + source_to_point_z * source_to_point_z)
-        distance = np.maximum(distance, 0.001)
+        distance = xp.sqrt(source_to_point_x * source_to_point_x + source_to_point_y * source_to_point_y + source_to_point_z * source_to_point_z)
+        distance = xp.maximum(distance, 0.001)
         to_point_x = source_to_point_x / distance
         to_point_y = source_to_point_y / distance
         to_point_z = source_to_point_z / distance
         axis = target - source
         axis_norm = float(np.linalg.norm(axis) or 1.0)
         axis = axis / axis_norm
-        spot_cos = np.clip(to_point_x * float(axis[0]) + to_point_y * float(axis[1]) + to_point_z * float(axis[2]), -1.0, 1.0)
+        spot_cos = xp.clip(to_point_x * float(axis[0]) + to_point_y * float(axis[1]) + to_point_z * float(axis[2]), -1.0, 1.0)
         cone = max(0.02, min(2.5, float(getattr(profile, f"traffic_headlight_{index}_cone", 0.45) if index > 1 else getattr(profile, "traffic_headlight_1_cone", 0.45))))
         source_radius = max(
             0.0,
@@ -1746,16 +1839,16 @@ def _scene_headlight_field(profile: AugmentationProfile, index: int, height: int
         source_height = max(0.001, abs(float(source[2]) - float(target[2])))
         near_normal_axis = lateral_axis <= max(0.010, source_height * 0.035)
         if near_normal_axis:
-            radial = np.sqrt(
+            radial = xp.sqrt(
                 (px - float(target[0])) * (px - float(target[0]))
                 + (py - float(target[1])) * (py - float(target[1]))
                 + ((pz - float(target[2])) * 0.85) * ((pz - float(target[2])) * 0.85)
             )
             outer_radius = max(0.0025, source_height * math.tan(cone_angle))
             inner_radius = max(0.0010, source_height * math.tan(cone_angle * 0.52))
-            spot = np.clip((outer_radius - radial) / max(0.0001, outer_radius - inner_radius), 0.0, 1.0)
+            spot = xp.clip((outer_radius - radial) / max(0.0001, outer_radius - inner_radius), 0.0, 1.0)
         else:
-            spot = np.clip((spot_cos - outer_cos) / max(0.0001, inner_cos - outer_cos), 0.0, 1.0)
+            spot = xp.clip((spot_cos - outer_cos) / max(0.0001, inner_cos - outer_cos), 0.0, 1.0)
         spot = spot * spot * (3.0 - 2.0 * spot)
         source_radius_gain = min(1.0, source_radius / 0.45) if source_radius > 0.001 else 0.0
         near_source_light = None
@@ -1770,20 +1863,15 @@ def _scene_headlight_field(profile: AugmentationProfile, index: int, height: int
                 source_center_x = float(target[0]) * (1.0 - center_blend) + float(source[0]) * center_blend
                 source_center_y = float(target[1]) * (1.0 - center_blend) + float(source[1]) * center_blend
                 source_center_z = float(target[2]) * (1.0 - center_blend) + float(source[2]) * center_blend
-                source_radial = np.sqrt(
+                source_radial = xp.sqrt(
                     (px - source_center_x) * (px - source_center_x)
                     + (py - source_center_y) * (py - source_center_y)
                     + ((pz - source_center_z) * 0.18) * ((pz - source_center_z) * 0.18)
                 )
                 source_sigma = max(0.012, source_radius * (0.20 + 0.58 * near_source_gate) + 0.014)
-                source_disk = np.exp(-((source_radial / source_sigma) ** 2) * 0.5).astype("float32")
-                source_disk = cv2.GaussianBlur(
-                    source_disk,
-                    (0, 0),
-                    sigmaX=0.45 + 1.20 * near_source_gate,
-                    sigmaY=0.45 + 1.20 * near_source_gate,
-                )
-                near_source_light = np.clip(
+                source_disk = xp.exp(-((source_radial / source_sigma) ** 2) * 0.5)
+                source_disk = xp.blur(source_disk, 0.45 + 1.20 * near_source_gate)
+                near_source_light = xp.clip(
                     source_disk * near_source_gate * source_radius_gain * strength,
                     0.0,
                     1.0,
@@ -1791,7 +1879,7 @@ def _scene_headlight_field(profile: AugmentationProfile, index: int, height: int
         surface_to_light_x = -to_point_x
         surface_to_light_y = -to_point_y
         surface_to_light_z = -to_point_z
-        incidence = np.clip(
+        incidence = xp.clip(
             surface_to_light_x * normal_x
             + surface_to_light_y * normal_y
             + surface_to_light_z * normal_z,
@@ -1802,8 +1890,8 @@ def _scene_headlight_field(profile: AugmentationProfile, index: int, height: int
         camera_x = float(camera[0]) - px
         camera_y = float(camera[1]) - py
         camera_z = float(camera[2]) - pz
-        camera_distance = np.sqrt(camera_x * camera_x + camera_y * camera_y + camera_z * camera_z)
-        camera_distance = np.maximum(camera_distance, 0.001)
+        camera_distance = xp.sqrt(camera_x * camera_x + camera_y * camera_y + camera_z * camera_z)
+        camera_distance = xp.maximum(camera_distance, 0.001)
         view_x = camera_x / camera_distance
         view_y = camera_y / camera_distance
         view_z = camera_z / camera_distance
@@ -1813,18 +1901,18 @@ def _scene_headlight_field(profile: AugmentationProfile, index: int, height: int
         camera_to_point_x = -view_x
         camera_to_point_y = -view_y
         camera_to_point_z = -view_z
-        optical_cos = np.clip(
+        optical_cos = xp.clip(
             camera_to_point_x * float(camera_axis[0])
             + camera_to_point_y * float(camera_axis[1])
             + camera_to_point_z * float(camera_axis[2]),
             0.0,
             1.0,
         )
-        optical_gate = np.clip((optical_cos - 0.55) / 0.45, 0.0, 1.0)
-        retro_alignment = np.clip(surface_to_light_x * view_x + surface_to_light_y * view_y + surface_to_light_z * view_z, 0.0, 1.0)
+        optical_gate = xp.clip((optical_cos - 0.55) / 0.45, 0.0, 1.0)
+        retro_alignment = xp.clip(surface_to_light_x * view_x + surface_to_light_y * view_y + surface_to_light_z * view_z, 0.0, 1.0)
         attenuation = 1.0 / (1.0 + distance * distance * 0.86)
         view_gate = 1.0 if near_normal_axis else (0.58 + 0.42 * retro_alignment) * (0.72 + 0.28 * optical_gate)
-        field = np.clip(
+        field = xp.clip(
             strength
             * spot
             * attenuation
@@ -1834,31 +1922,31 @@ def _scene_headlight_field(profile: AugmentationProfile, index: int, height: int
             1.0,
         )
         if near_source_light is not None:
-            field = np.clip(
+            field = xp.clip(
                 field + near_source_light * (0.20 + 0.80 * incidence) * (1.0 - field * 0.35),
                 0.0,
                 1.0,
             )
         hotspot_gate = 1.0 if near_normal_axis else (0.78 + 0.22 * optical_gate)
-        hotspot = np.clip(field * (0.35 + 0.85 * spot * incidence) * hotspot_gate, 0.0, 1.0)
+        hotspot = xp.clip(field * (0.35 + 0.85 * spot * incidence) * hotspot_gate, 0.0, 1.0)
         if near_source_light is not None:
-            hotspot = np.clip(
-                np.maximum(hotspot, near_source_light * (0.28 + 0.52 * incidence) * (0.70 + 0.30 * optical_gate)),
+            hotspot = xp.clip(
+                xp.maximum(hotspot, near_source_light * (0.28 + 0.52 * incidence) * (0.70 + 0.30 * optical_gate)),
                 0.0,
                 1.0,
             )
         half_x = surface_to_light_x + view_x
         half_y = surface_to_light_y + view_y
         half_z = surface_to_light_z + view_z
-        half_norm = np.sqrt(half_x * half_x + half_y * half_y + half_z * half_z)
-        half_norm = np.maximum(half_norm, 0.001)
+        half_norm = xp.sqrt(half_x * half_x + half_y * half_y + half_z * half_z)
+        half_norm = xp.maximum(half_norm, 0.001)
         half_x = half_x / half_norm
         half_y = half_y / half_norm
         half_z = half_z / half_norm
         roughness = max(0.06, min(1.0, 0.18 + 0.42 * min(1.0, source_radius / 2.5) + 0.18 * min(1.0, cone / 2.5)))
         specular_power = 10.0 + 58.0 * (1.0 - roughness)
-        specular_alignment = np.clip(half_x * normal_x + half_y * normal_y + half_z * normal_z, 0.0, 1.0)
-        specular = np.clip(
+        specular_alignment = xp.clip(half_x * normal_x + half_y * normal_y + half_z * normal_z, 0.0, 1.0)
+        specular = xp.clip(
             (specular_alignment ** specular_power)
             * spot
             * attenuation
@@ -1869,91 +1957,97 @@ def _scene_headlight_field(profile: AugmentationProfile, index: int, height: int
             1.0,
         )
         if near_source_light is not None:
-            specular = np.clip(
+            specular = xp.clip(
                 specular + near_source_light * (specular_alignment ** max(6.0, specular_power * 0.42)) * (0.16 + 0.44 * incidence),
                 0.0,
                 1.0,
             )
-        color_bgr = np.array(_profile_headlight_bgr(profile, index), dtype="float32")
+        color_bgr = xp.array(_profile_headlight_bgr(profile, index), dtype="float32")
         return {
-            "field": field.astype("float32"),
-            "hotspot": hotspot.astype("float32"),
-            "specular": specular.astype("float32"),
+            "field": field,
+            "hotspot": hotspot,
+            "specular": specular,
             "color_bgr": color_bgr,
             "source": source,
             "target": target,
-            "axis": axis.astype("float32"),
+            "axis": axis,
             # Pixel effects work in image space: X grows right, Y grows down.
             # The scene model stores Y upward, so convert the travel vector here
             # and keep the rest of the renderer from silently flipping lights.
-            "ray_x": to_point_x.astype("float32"),
-            "ray_y": (-to_point_y).astype("float32"),
-            "direction_x": surface_to_light_x.astype("float32"),
-            "direction_y": to_point_y.astype("float32"),
-            "incidence": incidence.astype("float32"),
-            "view_z": view_z.astype("float32"),
+            "ray_x": to_point_x,
+            "ray_y": (-to_point_y),
+            "direction_x": surface_to_light_x,
+            "direction_y": to_point_y,
+            "incidence": incidence,
+            "view_z": view_z,
         }
     except Exception:
+        if xp.cuda:
+            raise
         return None
 
 
-def _combined_scene_headlight_fields(profile: AugmentationProfile, height: int, width: int) -> dict | None:
+def _combined_scene_headlight_fields(profile: AugmentationProfile, height: int, width: int, *, arrays=None) -> dict | None:
     if np is None or height <= 1 or width <= 1:
         return None
+    from .augmentation_compute import NumpyArrays
+    xp = arrays or NumpyArrays()
     try:
-        field = np.zeros((height, width), dtype="float32")
-        hotspot = np.zeros((height, width), dtype="float32")
-        specular = np.zeros((height, width), dtype="float32")
-        weight = np.zeros((height, width), dtype="float32")
-        color_accum = np.zeros((height, width, 3), dtype="float32")
-        color_weight = np.zeros((height, width), dtype="float32")
-        ray_x = np.zeros((height, width), dtype="float32")
-        ray_y = np.zeros((height, width), dtype="float32")
-        incidence = np.zeros((height, width), dtype="float32")
+        field = xp.zeros((height, width), dtype="float32")
+        hotspot = xp.zeros((height, width), dtype="float32")
+        specular = xp.zeros((height, width), dtype="float32")
+        weight = xp.zeros((height, width), dtype="float32")
+        color_accum = xp.zeros((height, width, 3), dtype="float32")
+        color_weight = xp.zeros((height, width), dtype="float32")
+        ray_x = xp.zeros((height, width), dtype="float32")
+        ray_y = xp.zeros((height, width), dtype="float32")
+        incidence = xp.zeros((height, width), dtype="float32")
         for index in (1, 2, 3):
-            scene = _scene_headlight_field(profile, index, height, width)
+            scene = _scene_headlight_field(profile, index, height, width, arrays=xp)
             if not scene:
                 continue
-            local_field = np.clip(np.asarray(scene.get("field"), dtype="float32"), 0.0, 1.0)
-            local_hotspot = np.clip(np.asarray(scene.get("hotspot"), dtype="float32"), 0.0, 1.0)
+            local_field = xp.clip(xp.asarray(scene.get("field"), dtype="float32"), 0.0, 1.0)
+            local_hotspot = xp.clip(xp.asarray(scene.get("hotspot"), dtype="float32"), 0.0, 1.0)
             if local_field.shape != (height, width):
                 continue
-            local_weight = np.maximum(local_field, local_hotspot * 0.55)
-            field = np.maximum(field, local_field)
-            hotspot = np.maximum(hotspot, local_hotspot)
-            local_specular = np.clip(np.asarray(scene.get("specular"), dtype="float32"), 0.0, 1.0)
+            local_weight = xp.maximum(local_field, local_hotspot * 0.55)
+            field = xp.maximum(field, local_field)
+            hotspot = xp.maximum(hotspot, local_hotspot)
+            local_specular = xp.clip(xp.asarray(scene.get("specular"), dtype="float32"), 0.0, 1.0)
             if local_specular.shape == (height, width):
-                specular = np.maximum(specular, local_specular)
+                specular = xp.maximum(specular, local_specular)
             else:
-                local_specular = np.zeros((height, width), dtype="float32")
-            local_color = np.asarray(scene.get("color_bgr"), dtype="float32")
+                local_specular = xp.zeros((height, width), dtype="float32")
+            local_color = xp.asarray(scene.get("color_bgr"), dtype="float32")
             if local_color.shape == (3,):
-                local_color_source = np.clip(local_field * 0.72 + local_hotspot * 0.50 + local_specular * 0.82, 0.0, 1.0)
+                local_color_source = xp.clip(local_field * 0.72 + local_hotspot * 0.50 + local_specular * 0.82, 0.0, 1.0)
                 color_accum += local_color_source[:, :, None] * local_color
                 color_weight += local_color_source
             weight += local_weight
-            ray_x += np.asarray(scene.get("ray_x"), dtype="float32") * local_weight
-            ray_y += np.asarray(scene.get("ray_y"), dtype="float32") * local_weight
-            incidence += np.asarray(scene.get("incidence"), dtype="float32") * local_weight
-        if float(np.max(field) or 0.0) <= 0.001:
+            ray_x += xp.asarray(scene.get("ray_x"), dtype="float32") * local_weight
+            ray_y += xp.asarray(scene.get("ray_y"), dtype="float32") * local_weight
+            incidence += xp.asarray(scene.get("incidence"), dtype="float32") * local_weight
+        if float(xp.max(field) or 0.0) <= 0.001:
             return None
-        safe_weight = np.maximum(weight, 0.0001)
-        fallback_color = np.array(_profile_headlight_bgr(profile, 1), dtype="float32")
-        color = color_accum / np.maximum(color_weight[:, :, None], 0.0001)
-        color = np.where(color_weight[:, :, None] > 0.001, color, fallback_color)
+        safe_weight = xp.maximum(weight, 0.0001)
+        fallback_color = xp.array(_profile_headlight_bgr(profile, 1), dtype="float32")
+        color = color_accum / xp.maximum(color_weight[:, :, None], 0.0001)
+        color = xp.where(color_weight[:, :, None] > 0.001, color, fallback_color)
         return {
-            "field": np.clip(field, 0.0, 1.0).astype("float32"),
-            "hotspot": np.clip(hotspot, 0.0, 1.0).astype("float32"),
-            "specular": np.clip(specular, 0.0, 1.0).astype("float32"),
-            "color_accum": color_accum.astype("float32"),
-            "color": np.clip(color, 0.0, 255.0).astype("float32"),
-            "color_weight": np.clip(color_weight, 0.0, 1.0).astype("float32"),
-            "color_weight_raw": color_weight.astype("float32"),
-            "ray_x": (ray_x / safe_weight).astype("float32"),
-            "ray_y": (ray_y / safe_weight).astype("float32"),
-            "incidence": np.clip(incidence / safe_weight, 0.0, 1.0).astype("float32"),
+            "field": xp.clip(field, 0.0, 1.0),
+            "hotspot": xp.clip(hotspot, 0.0, 1.0),
+            "specular": xp.clip(specular, 0.0, 1.0),
+            "color_accum": color_accum,
+            "color": xp.clip(color, 0.0, 255.0),
+            "color_weight": xp.clip(color_weight, 0.0, 1.0),
+            "color_weight_raw": color_weight,
+            "ray_x": (ray_x / safe_weight),
+            "ray_y": (ray_y / safe_weight),
+            "incidence": xp.clip(incidence / safe_weight, 0.0, 1.0),
         }
     except Exception:
+        if xp.cuda:
+            raise
         return None
 
 
@@ -3732,12 +3826,12 @@ def _apply_manual_randomness_config(base: AugmentationProfile, jittered: Augment
                 getattr(jittered, field_key),
                 amount,
             )
-    if target == "char":
+    if target != "char":
         updates.update({"rotation_limit": 0.0, "translate_limit": 0.0, "scale_limit": 0.0})
     return replace(base, **updates).normalized()
 
 
-def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Random) -> AugmentationProfile:
+def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Random, *, source_size=None, receipt=None) -> AugmentationProfile:
     """Return a per-sample variation around the user profile.
 
     The profile set in the modal is treated as the expected value. Dataset
@@ -3751,9 +3845,11 @@ def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Rando
     if randomness_mode == "manual" and is_range_config(base.manual_randomness):
         config = base.manual_randomness
         # Preserve the exact legacy RNG sequence for all untouched fields.
-        legacy_base = replace(base, manual_randomness=config["legacy"])
-        legacy_sample = _jitter_augmentation_profile(legacy_base, rng)
-        return sample_explicit_ranges(base, legacy_sample, config, rng.getrandbits(64))
+        if config.get('schema')==TYPED_RANGE_SCHEMA:
+            legacy_base=replace(base,randomness_mode=config['base_mode'],manual_randomness=config['inherited'])
+        else:legacy_base = replace(base, manual_randomness=config["legacy"])
+        legacy_sample = _jitter_augmentation_profile(legacy_base, rng, source_size=source_size)
+        return sample_explicit_ranges(base, legacy_sample, config, rng.getrandbits(64), source_size,receipt)
     effective_randomness_mode = "realistic" if randomness_mode == "manual" else randomness_mode
     rain_min, rain_max = _jitter_range_pair(
         base.rain_drop_size_min,
@@ -3921,10 +4017,19 @@ def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Rando
         blur_strength=_jitter_float(base.blur_strength, rng, minimum=0.0, maximum=1.0, sigma_abs=0.020, sigma_ratio=0.08, max_delta_abs=0.060, max_delta_ratio=0.16),
     )
     jittered = _amplify_sample_profile_randomness(base, jittered, rng, effective_randomness_mode)
-    if _profile_task_target(base) == "char":
+    if _profile_task_target(base) != "char":
         jittered = replace(jittered, rotation_limit=0.0, translate_limit=0.0, scale_limit=0.0)
-    if randomness_mode == "manual":
-        jittered = _apply_manual_randomness_config(base, jittered)
+    # Do not consume any extra random numbers for historical neutral profiles.
+    geometry_updates = {}
+    for name,neutral,low,high in [('geometry_scale',1.,.2,2.),('geometry_translate_x',0.,-.3,.3),('geometry_translate_y',0.,-.3,.3),('perspective_horizontal',0.,-.4,.4),
+                                 ('perspective_vertical',0.,-.4,.4),('detail_scale',1.,.2,1.)]:
+        value=float(getattr(base,name))
+        if value!=neutral:
+            amount={'soft':.03,'realistic':.06,'wide':.12}.get(effective_randomness_mode,.06)
+            geometry_updates[name]=rng.uniform(max(low,value-abs(value-neutral)*amount),min(high,value+abs(value-neutral)*amount))
+    jittered=replace(jittered,**geometry_updates)
+    if randomness_mode=='manual':
+        jittered=_apply_manual_randomness_config(base,jittered)
     return jittered.normalized()
 
 
@@ -4464,14 +4569,18 @@ def _parse_yolo_label(label_path: Path, *, kpt_count: int, kpt_dim: int) -> list
 
     for raw_line in lines:
         tokens = str(raw_line or "").strip().split()
-        if len(tokens) < 5:
+        if not tokens:
             continue
+        if len(tokens) != 5 + kpt_count*kpt_dim:
+            raise ValueError(f'Niepełna anotacja w {label_path.name}; wariant odrzucony.')
         try:
-            class_id = int(float(tokens[0]))
+            class_number=float(tokens[0])
+            class_id=int(class_number)
+            if class_id!=class_number:raise ValueError('Identyfikator klasy nie jest liczbą całkowitą.')
             bbox = [float(value) for value in tokens[1:5]]
             rest = [float(value) for value in tokens[5:]]
-        except Exception:
-            continue
+        except Exception as exc:
+            raise ValueError(f'Nieprawidłowa anotacja w {label_path.name}.') from exc
 
         keypoints: list[tuple[float, float, float | None]] = []
         if kpt_count > 0 and kpt_dim >= 2:
@@ -4486,7 +4595,7 @@ def _parse_yolo_label(label_path: Path, *, kpt_count: int, kpt_dim: int) -> list
         objects.append(
             YoloObject(
                 class_id=class_id,
-                bbox=[_clamp01(value) for value in bbox],
+                bbox=bbox,
                 keypoints=keypoints,
             )
         )
@@ -4598,7 +4707,8 @@ def _apply_night_effect(image, profile: AugmentationProfile, *, base_surface: di
         # Night camera response: dim the scene, crush midtones, but leave room
         # for retro-reflective highlights to bloom back into the image.
         ambient = np.array([0.020, 0.008, -0.050], dtype="float32")
-        headlight_relief = _build_headlight_night_relief_mask(profile, height, width)
+        headlight_relief = (None if _profile_task_target(profile) == "plate" else
+                            _build_headlight_night_relief_mask(profile, height, width))
         if headlight_relief is not None:
             symbol_height = _surface_float_mask(base_surface, "symbol_height", width, height)
             if symbol_height is None:
@@ -6553,6 +6663,13 @@ def _apply_wet_reflection_effect(image, profile: AugmentationProfile, rng) -> ob
         return image
 
 
+def effective_water_film_strength(profile):
+    """Existing lens fallback; shared by the renderer and its evidence description."""
+    strength=max(0.,min(1.,float(getattr(profile,'water_film_strength',0.) or 0.)))
+    lens=max(0.,min(1.,float(getattr(profile,'water_film_lens_strength',0.) or 0.)))
+    return min(1.,max(.18,lens*.42)) if strength<=.001 and lens>.001 else strength
+
+
 def _apply_water_film_effect(
     image,
     profile: AugmentationProfile,
@@ -6566,13 +6683,11 @@ def _apply_water_film_effect(
         return (image, None) if return_mask else image
 
     try:
-        strength = max(0.0, min(1.0, float(getattr(profile, "water_film_strength", 0.0) or 0.0)))
+        strength = effective_water_film_strength(profile)
         unevenness = max(0.0, min(1.0, float(getattr(profile, "water_film_unevenness", 0.35) if getattr(profile, "water_film_unevenness", None) is not None else 0.35)))
         lens_strength = max(0.0, min(1.0, float(getattr(profile, "water_film_lens_strength", 0.0) or 0.0)))
         contour_response = max(0.0, min(1.0, float(getattr(profile, "water_film_contour_response", 0.55) if getattr(profile, "water_film_contour_response", None) is not None else 0.55)))
         gloss_strength = max(0.0, min(1.0, float(getattr(profile, "water_film_gloss_strength", 0.45) if getattr(profile, "water_film_gloss_strength", None) is not None else 0.45)))
-        if strength <= 0.001 and lens_strength > 0.001:
-            strength = min(1.0, max(0.18, lens_strength * 0.42))
         if strength <= 0.001:
             return (image, None) if return_mask else image
         effective_profile = profile
@@ -6792,10 +6907,45 @@ def _apply_water_film_effect(
         return (image, None) if return_mask else image
 
 
-def _apply_traffic_headlight_effect(image, profile: AugmentationProfile, rng, dirt_mask=None, *, base_surface: dict | None = None) -> object:
+def _apply_flat_scene_headlights(image, profile, *, arrays):
+    """The existing MT flat-plane equations, evaluated with NumPy or Torch."""
+    xp = arrays
+    height, width = image.shape[:2]
+    scene = _combined_scene_headlight_fields(profile, height, width, arrays=xp)
+    if not scene:
+        return image
+    strength = max(_active_headlight_strength(profile, i) for i in (1, 2, 3))
+    field = xp.blur(xp.clip(scene["field"], 0., 1.), .8 + 2. * strength)
+    hotspot = xp.blur(xp.clip(scene["hotspot"], 0., 1.), .55 + 1.2 * strength)
+    combined = xp.clip(field * (.64 + .52 * strength) + hotspot * (.22 + .58 * strength), 0., 1.)
+    sigma = .8 + 2. * strength
+    color_weight = xp.blur(xp.maximum(scene["color_weight_raw"], 0.), sigma)
+    color = xp.blur(scene["color_accum"], sigma) / xp.maximum(color_weight[:, :, None], .0001)
+    color_source = xp.clip(field * .78 + hotspot * .54, 0., 1.)
+    color_source = xp.where(color_weight > .001, color_source, 0.)
+    color = color_source[:, :, None] * xp.clip(color, 0., 255.) / xp.maximum(color_source[:, :, None], .0001)
+    warmth = max(0., min(1., float(profile.night_light_warmth)))
+    fallback = xp.array([255., 240., 214.]) * (1.-warmth) + xp.array([180., 225., 255.]) * warmth
+    color = xp.where(color_source[:, :, None] > .001, color, fallback)
+    out = xp.asarray(image, dtype="float32")
+    night_response = .35 + .65 * max(0., min(1., float(profile.night_strength)))
+    overglare = max(0., min(1., (strength-.86)/.14))
+    exposure = xp.clip((field * .78 + hotspot * .42)[:, :, None] * (.24+.78*strength) * night_response, 0., .92)
+    response = min(1., .14 + 1.08 - .26 * overglare)
+    out = out + (color-out) * exposure * response
+    ambient = xp.clip(combined[:, :, None] * (.28 + .22 * night_response), 0., .86)
+    return xp.clip(out + (color-out) * ambient, 0., 255.)
+
+
+def _apply_traffic_headlight_effect(image, profile: AugmentationProfile, rng, dirt_mask=None, *, base_surface: dict | None = None, light_arrays=None) -> object:
     """Approximate several car headlights illuminating the plate from traffic."""
     if np is None or cv2 is None:
         return image
+    if _profile_task_target(profile) == "plate":
+        from .augmentation_compute import NumpyArrays
+        xp = light_arrays or NumpyArrays()
+        result = _apply_flat_scene_headlights(image, profile, arrays=xp)
+        return result.to(dtype=xp.torch.uint8).cpu().numpy() if xp.cuda and xp.torch.is_tensor(result) else np.asarray(result, dtype="uint8")
 
     try:
         def _profile_float(name: str, default: float) -> float:
@@ -6817,6 +6967,16 @@ def _apply_traffic_headlight_effect(image, profile: AugmentationProfile, rng, di
         if height < 8 or width < 8:
             return image
         plate_width, plate_height = _scene_plate_dimensions(profile, height, width)
+        norm_y_metric = plate_height / plate_width
+        scene_photo = _profile_task_target(profile) == "plate"
+        if scene_photo:
+            # Reuse the same light field and compositing. A photograph is a flat
+            # image plane, never inferred embossed text or retroreflective metal.
+            flat = np.zeros((height, width), dtype="float32")
+            base_surface = {key: flat for key in (
+                "symbol_height", "contour_profile", "contour_profile_normal_x",
+                "contour_profile_normal_y", "contour_profile_normal_energy")}
+            dirt_mask = None
 
         def _world_point_to_normalized(point: np.ndarray) -> tuple[float, float]:
             return (
@@ -7047,6 +7207,8 @@ def _apply_traffic_headlight_effect(image, profile: AugmentationProfile, rng, di
         cold = np.array([255.0, 240.0, 214.0], dtype="float32")
         warm = np.array([180.0, 225.0, 255.0], dtype="float32")
         scene_lights = _combined_scene_headlight_fields(profile, height, width)
+        if scene_photo and scene_lights:
+            scene_lights = dict(scene_lights, specular=np.zeros((height, width), dtype="float32"))
         scene_geometry_drives_manual_lights = bool(scene_lights) and bool(manual_lights)
 
         for src, target_center, local_strength, local_warmth, local_rgb, local_cone, local_source_radius, stable in active_lights:
@@ -7247,6 +7409,10 @@ def _apply_traffic_headlight_effect(image, profile: AugmentationProfile, rng, di
             sigmaX=0.7,
             sigmaY=0.7,
         )
+        if scene_photo:
+            reflective_surface = np.ones((height, width), dtype="float32")
+            retro_mask = np.zeros((height, width), dtype="float32")
+            scene_specular = None
         fallback_color = cold * (1.0 - base_warmth) + warm * base_warmth
         light_color = color_accum / np.maximum(color_weight[:, :, None], 0.0001)
         light_color = np.where(color_weight[:, :, None] > 0.001, light_color, fallback_color)
@@ -8414,7 +8580,7 @@ def _apply_overhang_shadow_effect(image, profile: AugmentationProfile, rng) -> o
         return image
 
 
-def _apply_plate_horizontal_curve_effect(image, profile: AugmentationProfile) -> object:
+def _apply_plate_horizontal_curve_effect(image, profile: AugmentationProfile, *, defer_warp=False) -> object:
     """Bend the plate crop as if it was screwed onto a rounded car body.
 
     The existing reflectance model only changed light distribution. This warp
@@ -8441,19 +8607,20 @@ def _apply_plate_horizontal_curve_effect(image, profile: AugmentationProfile) ->
         # little closer, so the top/bottom contours bow and characters get a
         # small horizontal perspective squeeze near the sides.
         center_bulge = np.clip(1.0 - nx * nx, 0.0, 1.0)
-        vertical_scale = 1.0 + center_bulge * (0.045 + 0.105 * gain) * gain
-        horizontal_scale = 1.0 + center_bulge * (0.020 + 0.055 * gain) * gain
-        side_roll = (nx * np.abs(nx)) * (0.010 + 0.026 * gain) * float(width) * gain
-
-        map_x = center_x + ((xx - center_x) - side_roll) / horizontal_scale
-        map_y = center_y + (yy - center_y) / vertical_scale
-        warped = cv2.remap(
+        map_x, map_y = _plate_curve_sample_coordinates(xx, yy, width, height, strength)
+        warped = image.copy() if defer_warp else cv2.remap(
             image,
             map_x.astype("float32"),
             map_y.astype("float32"),
             interpolation=cv2.INTER_LINEAR,
             borderMode=cv2.BORDER_REFLECT_101,
         )
+        if defer_warp:
+            # Preserve the same curve tone at the mapped position. The spatial
+            # bend is combined with the final work-area mapping, after effects.
+            forward=_mz_curve_forward_points(np.column_stack((np.arange(width),np.zeros(width))),width,height,strength)
+            nx=np.broadcast_to(((forward[:,0]-center_x)/max(1.,center_x))[None,:],(height,width))
+            center_bulge=np.clip(1.-nx*nx,0.,1.)
 
         # A small side falloff makes the geometry legible even without a strong
         # reflector: curved edges receive less frontal light than the center.
@@ -8604,7 +8771,7 @@ def _apply_plate_reflectance_effect(image, profile: AugmentationProfile, rng) ->
         return image
 
 
-def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, return_debug: bool = False) -> object:
+def _effective_image_profile(profile: AugmentationProfile) -> AugmentationProfile:
     profile = (profile or AugmentationProfile()).normalized()
 
     # Content-scope guard:
@@ -8633,15 +8800,17 @@ def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, r
             dirt_flow_points=0,
             dirt_flow_stop_on_dark_contour=False,
             overhang_shadow_strength=0.0,
-            # rain_edge_mist_strength jest dozwolone dla MT jako reakcja na
-            # krawędzie całej sceny; nie jest to geometria znaków tablicy.
+            # An RGB photograph has no depth/contact surface. Full-scene edge
+            # collision was outlining cars/background with reflected rain.
+            rain_edge_mist_strength=0.0,
             tyndall_strength=0.0,
-            traffic_headlight_strength=0.0,
-            traffic_headlight_2_strength=0.0,
-            traffic_headlight_3_strength=0.0,
-            traffic_headlight_count=0,
         ).normalized()
 
+    return profile
+
+
+def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, return_debug: bool = False, light_arrays=None, night_renderer=None,defer_curve_warp=False) -> object:
+    profile = _effective_image_profile(profile)
     rng = rng or random.Random(profile.seed)
     base_seed = int(rng.randint(1, 2_147_483_647))
 
@@ -8661,15 +8830,16 @@ def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, r
         profile_float("dark_relief_strength") > 0.001
         or profile_float("water_film_strength") > 0.001
         or profile_float("water_film_lens_strength") > 0.001
-        or profile_float("traffic_headlight_strength") > 0.001
-        or profile_float("traffic_headlight_2_strength") > 0.001
-        or profile_float("traffic_headlight_3_strength") > 0.001
+        or (_profile_task_target(profile) != "plate" and _has_active_traffic_headlight(profile))
         or (_profile_task_target(profile) != "plate" and profile_float("rain_edge_mist_strength") > 0.001)
         or profile_float("dirt_flow_strength") > 0.001
         or int(profile_float("dirt_flow_points", 0.0)) > 0
         or bool(getattr(profile, "dirt_flow_stop_on_dark_contour", False))
     )
-    out = _apply_plate_horizontal_curve_effect(image, profile)
+    out = _apply_plate_horizontal_curve_effect(image, profile,defer_warp=defer_curve_warp)
+    # Keep the actual, still rectified material that supplied the surface.
+    # Diagnostics must not discover new "characters" in lighting or crop padding.
+    contour_source_image = out.copy() if return_debug else None
     stable_contour_surface = _build_stable_contour_geometry(out, profile) if needs_stable_contours else {}
     if _profile_task_target(profile) == "plate" and profile_float("rain_strength") > 0.001 and profile_float("rain_edge_mist_strength") > 0.001:
         stable_contour_surface["rain_collision_geometry"] = _rain_collision_geometry(out, _contour_detection_sensitivity(profile))
@@ -8687,7 +8857,8 @@ def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, r
     needs_post_rain_lens = bool(rain_strength > 0.001 and post_rain_lens_strength > 0.001)
     needs_rain_mask = bool(needs_relief_mask or needs_post_rain_lens)
     rain_edge_debug_mask = build_rain_edge_debug_mask(out, profile) if return_debug else None
-    out = _apply_night_effect(out, profile, base_surface=stable_contour_surface)
+    out = (night_renderer(out, profile) if night_renderer is not None else
+           _apply_night_effect(out, profile, base_surface=stable_contour_surface))
     out = _apply_overexposure_effect(out, profile, effect_rng(101))
     out = _apply_dirt_streak_effect(out, profile, effect_rng(211))
     dirt_result = _apply_physical_dirt_flow_effect(
@@ -8748,13 +8919,14 @@ def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, r
     # already created its local contour shadows and highlights.
     out = _apply_plate_reflectance_effect(out, profile, effect_rng(575))
     out = _apply_wet_reflection_effect(out, profile, effect_rng(601))
-    out = _apply_traffic_headlight_effect(out, profile, effect_rng(625), relief_mask, base_surface=stable_contour_surface)
+    out = _apply_traffic_headlight_effect(out, profile, effect_rng(625), relief_mask, base_surface=stable_contour_surface, light_arrays=light_arrays)
     out = _apply_overhang_shadow_effect(out, profile, effect_rng(655))
     if needs_post_rain_lens and rain_bump_mask is not None:
         out = _apply_rain_lens_distortion(out, rain_bump_mask, post_rain_lens_strength, profile)
     out = _apply_camera_glare_effect(out, profile, effect_rng(709))
     if return_debug:
-        return out, {"rain_edge_debug_mask": rain_edge_debug_mask}
+        return out, {"rain_edge_debug_mask": rain_edge_debug_mask,
+                     "contour_source_image": contour_source_image}
     return out
 
 
@@ -8805,33 +8977,350 @@ def _apply_direct_image_tuning(image, profile: AugmentationProfile) -> object:
         return image
 
 
-def _build_geometry_transforms(A, profile: AugmentationProfile) -> list:
-    transforms = []
-    rotation_angle = float(profile.rotation_limit or 0.0)
-    if abs(rotation_angle) > 0.001 or profile.translate_limit > 0 or profile.scale_limit > 0:
-        try:
-            transforms.append(
-                A.Affine(
-                    rotate=(rotation_angle, rotation_angle),
-                    translate_percent=(-profile.translate_limit, profile.translate_limit),
-                    scale=(1.0 - profile.scale_limit, 1.0 + profile.scale_limit),
-                    shear=(0.0, 0.0),
-                    p=1.0,
-                )
-            )
-        except TypeError:
-            transforms.append(
-                A.ShiftScaleRotate(
-                    shift_limit=profile.translate_limit,
-                    scale_limit=profile.scale_limit,
-                    rotate_limit=(rotation_angle, rotation_angle),
-                    p=1.0,
-                )
-            )
+def _mz_work_mode(value):
+    if value not in ('original', 'auto', 'custom'):
+        raise ValueError('Nieznany tryb obszaru roboczego MZ.')
+    return value
 
-    if not transforms:
-        transforms.append(A.NoOp(p=1.0))
-    return transforms
+
+def _work_area_integer(value, label, *, minimum=1):
+    try:
+        number=float(value)
+        if not math.isfinite(number) or not number.is_integer() or number<minimum:
+            raise ValueError()
+        return int(number)
+    except (ValueError,TypeError,OverflowError):
+        raise ValueError(f'{label}: wymagana liczba całkowita nie mniejsza niż {minimum}.') from None
+
+
+def _check_mz_work_area_memory(width, height, source_size):
+    # Same bounded pixel budget as the existing preview, with no silent resize.
+    # 80 B/output pixel covers maps, raster, coverage and diagnostic buffers;
+    # source effects retain the existing light-array estimate of 360 B/pixel.
+    pixels=int(width)*int(height)
+    if width<=0 or height<=0 or pixels>MAX_AUGMENTATION_PREVIEW_PIXELS or max(width,height)>=32767:
+        raise ValueError(f'Obszar {width}×{height} px przekracza bezpieczny limit {MAX_AUGMENTATION_PREVIEW_PIXELS} pikseli lub limit wymiaru OpenCV. Zmniejsz geometrię albo obszar.')
+    from .resource_monitor import sample_system_memory
+    available=sample_system_memory().get('ram_available_mib')
+    required=pixels*80+int(source_size[0])*int(source_size[1])*360+64*1024**2
+    if available is not None and required>float(available)*1024**2*.75:
+        raise ValueError(f'Za mało wolnego RAM dla obszaru {width}×{height} px: potrzeba około {math.ceil(required/1024**2)} MiB z rezerwą; dostępne {available:.0f} MiB. Zwolnij pamięć lub zmniejsz obszar.')
+
+
+def _mz_curve_forward_points(points, width, height, strength):
+    points=np.asarray(points,dtype='float64')
+    if strength<=.001 or height<10 or width<20:return points.copy()
+    # The native sampling field is monotonic on this bracket for the supported
+    # strength 0..2. Unlike the legacy tight crop, the bracket includes margins.
+    low,high=np.full(len(points),-float(width)),np.full(len(points),2.*width)
+    for _ in range(52):
+        mid=(low+high)/2
+        sx,_=_plate_curve_sample_coordinates(mid,points[:,1],width,height,strength)
+        low=np.where(sx<points[:,0],mid,low);high=np.where(sx>=points[:,0],mid,high)
+    x=(low+high)/2
+    sx,_=_plate_curve_sample_coordinates(x,points[:,1],width,height,strength)
+    if not np.isfinite(points).all() or np.max(np.abs(sx-points[:,0]))>1e-7:
+        raise ValueError('Wygięcie nie ma wiarygodnego odwzorowania punktu źródłowego.')
+    _,y0=_plate_curve_sample_coordinates(x,np.zeros(len(points)),width,height,strength)
+    _,y1=_plate_curve_sample_coordinates(x,np.ones(len(points)),width,height,strength)
+    return np.column_stack((x,(points[:,1]-y0)/(y1-y0)))
+
+
+def _mz_rect_boundary(rect, matrix, width, height, strength, *, dense=False):
+    """Exact extrema of a native cylindrical edge followed by homography.
+
+    In bent x-coordinates each horizontal edge is piecewise quadratic. A
+    homography makes each coordinate a quadratic ratio; its derivative has at
+    most two roots. Include them and denominator extrema, not just four corners.
+    """
+    x1,y1,x2,y2=map(float,rect);matrix=np.asarray(matrix,dtype='float64')
+    if strength<=.001 or height<10 or width<20:
+        points=np.array([[x1,y1],[x2,y1],[x2,y2],[x1,y2]])
+        return _project_geometry_points(points,matrix)
+    ends=_mz_curve_forward_points([[x1,y1],[x2,y1]],width,height,strength)[:,0]
+    cx,cy=(width-1)/2,(height-1)/2;gain=min(1.,strength/2);alpha=(.045+.105*gain)*gain
+    breaks=sorted({*map(float,ends),*(v for v in (0.,width-1.) if ends[0]<v<ends[1])})
+    output=[]
+    for y,reverse in ((y1,False),(y2,True)):
+        edge=[]
+        for lo,hi in zip(breaks[:-1],breaks[1:]):
+            # y(x)=cy+(source_y-cy)*(1+alpha*(1-((x-cx)/cx)^2))
+            py=np.array([y,0.,0.])
+            if 0<(lo+hi)/2<width-1:
+                py=np.array([y,2*alpha*(y-cy)/cx,-alpha*(y-cy)/(cx*cx)])
+            q=matrix[2,1]*py+np.array([matrix[2,2],matrix[2,0],0.])
+            candidates=[lo,hi]
+            if abs(q[2])>1e-18 and lo<-q[1]/(2*q[2])<hi:candidates.append(-q[1]/(2*q[2]))
+            for axis in (0,1):
+                p=matrix[axis,1]*py+np.array([matrix[axis,2],matrix[axis,0],0.])
+                derivative=np.array([p[1]*q[0]-p[0]*q[1],2*(p[2]*q[0]-p[0]*q[2]),p[2]*q[1]-p[1]*q[2]])
+                polynomial=np.trim_zeros(derivative[::-1],'f')
+                for root in np.roots(polynomial) if len(polynomial)>1 else ():
+                    if abs(root.imag)<1e-9 and lo<float(root.real)<hi:candidates.append(float(root.real))
+            if dense:candidates.extend(np.linspace(lo,hi,max(2,int(math.ceil((hi-lo)/4))+1)))
+            xs=np.array(sorted(set(candidates)));ys=np.polynomial.polynomial.polyval(xs,py)
+            edge.extend(_project_geometry_points(np.column_stack((xs,ys)),matrix).tolist())
+        output.extend(reversed(edge) if reverse else edge)
+    return np.asarray(output,dtype='float64')
+
+
+def _mz_work_geometry(profile, width, height, seed, objects):
+    _transform_annotation_objects(objects,np.eye(3),width=width,height=height)
+    matrix,parameters=_build_geometry_transforms(profile,width=width,height=height,seed=seed)
+    strength=float(profile.plate_reflect_curve_strength)
+    surface=_mz_rect_boundary((0,0,width,height),matrix,width,height,strength)
+    boundaries=[surface]
+    for obj in objects:
+        x,y,w,h=np.asarray(obj.bbox)*[width,height,width,height]
+        boundaries.append(_mz_rect_boundary((x-w/2,y-h/2,x+w/2,y+h/2),matrix,width,height,strength))
+    combined=np.concatenate(boundaries)
+    return dict(matrix=matrix,parameters=parameters,bounds=[*combined.min(0).tolist(),*combined.max(0).tolist()],
+        active=bool(strength>.001 or not np.allclose(matrix,np.eye(3),atol=1e-12,rtol=0)))
+
+
+class GeometryPreparationError(ValueError):
+    """A refused sample with structured, non-destructive recovery information."""
+    def __init__(self, message, code, **details):
+        super().__init__(message)
+        self.details = dict(code=code, **details)
+
+
+def _resolve_mz_work_area(profile, source_size, geometries, *, scope='single_preview'):
+    w,h=map(int,source_size)
+    margin=int(profile.mz_work_area_margin_px) if (
+        profile.mz_work_area_mode == 'auto' or profile.mz_work_area_policy == 'all_modes_margin_v1') else 0
+    active=any(g['active'] for g in geometries)
+    boxes=np.asarray([g['bounds'] for g in geometries],dtype='float64')
+    if not len(boxes) or not np.isfinite(boxes).all():raise ValueError('Brak skończonych granic zaplanowanej geometrii.')
+    lo=boxes[:,:2].min(0);hi=boxes[:,2:].max(0)
+    tolerance=2 if active or margin else 0
+    radius=np.maximum(np.array([w,h])/2-lo,hi-np.array([w,h])/2)
+    if np.max(radius+margin+tolerance)>16383:
+        raise ValueError('Wymagany obszar przekracza bezpieczny zakres wymiarów OpenCV; nie zmieniono geometrii.')
+    padding=np.maximum(0,np.ceil(radius+margin+tolerance-np.array([w,h])/2)).astype('int64')
+    minimum=np.array([w,h])+2*padding
+    if profile.mz_work_area_mode=='custom':
+        ow,oh=profile.mz_work_area_width,profile.mz_work_area_height
+        if ow<w or oh<h or ow<minimum[0] or oh<minimum[1]:
+            required=list(map(int,minimum))
+            raise GeometryPreparationError(
+                f'Za mały obszar własny: {ow}×{oh} px. Wymagane co najmniej {required[0]}×{required[1]} px dla źródła {w}×{h} px; skala i przesunięcie pozostają bez zmian.',
+                'WORK_AREA_TOO_SMALL', current_size=[ow,oh], required_size=required, scope=scope)
+    else:ow,oh=map(int,minimum)
+    _check_mz_work_area_memory(ow,oh,(w,h))
+    return dict(schema='alpr.mz_work_area.v1',mode=profile.mz_work_area_mode,source_size=[w,h],output_size=[ow,oh],
+        offset_px=[(ow-w)/2,(oh-h)/2],anchor_source_px=[w/2,h/2],anchor_output_px=[ow/2,oh/2],
+        margin_px=margin,margin_policy=profile.mz_work_area_policy,raster_tolerance_px=tolerance,transformed_bounds_px=[*lo.tolist(),*hi.tolist()],
+        required_size_without_margin_px=np.ceil(hi-lo).astype(int).tolist(),scope=scope,
+        method='symmetric_envelope_of_finite_planned_transforms; no_individual_fit; no_rescaling',
+        planned_transform_count=len(geometries),guarantee='finite_plan_only')
+
+
+def _map_mz_geometry_points(points, geometry, *, inverse=False):
+    matrix=np.asarray(geometry['matrix'],dtype='float64');w,h=geometry['input_size']
+    strength=float(geometry.get('deferred_curve_strength',0))
+    if inverse:
+        points=_project_geometry_points(points,np.linalg.inv(matrix))
+        if strength>.001:
+            x,y=_plate_curve_sample_coordinates(points[:,0],points[:,1],w,h,strength)
+            points=np.column_stack((x,y))
+        return points
+    return _project_geometry_points(_mz_curve_forward_points(points,w,h,strength),matrix)
+
+
+def _warp_mz_raster(array, geometry, output_size, *, interpolation=None):
+    interpolation=cv2.INTER_LINEAR if interpolation is None else interpolation
+    fw,fh=geometry['output_size'];ow,oh=map(int,output_size)
+    matrix=np.diag([ow/fw,oh/fh,1.]) @ np.asarray(geometry['matrix'])
+    strength=float(geometry.get('deferred_curve_strength',0))
+    if strength<=.001:
+        return cv2.warpPerspective(array,matrix,(ow,oh),flags=interpolation,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
+    inverse=np.linalg.inv(matrix);sw,sh=geometry['input_size']
+    result=np.empty((oh,ow,*array.shape[2:]),dtype=array.dtype)
+    # Bounded map buffers, independent of the total output height.
+    for start in range(0,oh,128):
+        yy,xx=np.mgrid[start:min(oh,start+128),:ow].astype('float64')
+        denom=inverse[2,0]*xx+inverse[2,1]*yy+inverse[2,2]
+        with np.errstate(divide='ignore',invalid='ignore'):
+            x=(inverse[0,0]*xx+inverse[0,1]*yy+inverse[0,2])/denom
+            y=(inverse[1,0]*xx+inverse[1,1]*yy+inverse[1,2])/denom
+            x,y=_plate_curve_sample_coordinates(x,y,sw,sh,strength)
+        valid=np.isfinite(x)&np.isfinite(y)&(np.abs(denom)>1e-12)&(x>=-2)&(x<=sw+2)&(y>=-2)&(y<=sh+2)
+        x=np.where(valid,x,-10).astype('float32');y=np.where(valid,y,-10).astype('float32')
+        result[start:start+len(xx)]=cv2.remap(array,x,y,interpolation,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
+    return result
+
+
+def _build_geometry_transforms(profile, *, width, height, seed):
+    """One pixel-space projective matrix; no independently sampled labels.
+
+    Perspective uses centered normalized image coordinates, NOT camera angles.
+    Rotation/translation/scale_limit retain the legacy parameter meanings.
+    """
+    rng=random.Random(int(seed))
+    scale=float(profile.geometry_scale)*rng.uniform(1-profile.scale_limit,1+profile.scale_limit)
+    px,py=float(profile.perspective_horizontal),float(profile.perspective_vertical)
+    n=np.array([[2/width,0,-1],[0,2/height,-1],[0,0,1.]],dtype='float64')
+    projection=np.array([[scale,0,0],[0,scale,0],[px,py,1.]],dtype='float64')
+    rotation=np.eye(3)
+    rotation[:2]=cv2.getRotationMatrix2D((width/2,height/2),float(profile.rotation_limit),1.)
+    tx=(profile.geometry_translate_x+rng.uniform(-profile.translate_limit,profile.translate_limit))*width
+    ty=(profile.geometry_translate_y+rng.uniform(-profile.translate_limit,profile.translate_limit))*height
+    translation=np.array([[1,0,tx],[0,1,ty],[0,0,1.]])
+    matrix=translation @ np.linalg.inv(n) @ projection @ n @ rotation
+    matrix=matrix/matrix[2,2]
+    # Positive denominators everywhere on the rectangular source and a positive
+    # Jacobian rule out horizons/mirrors, not just at the labelled objects.
+    _project_geometry_points([[0,0],[width,0],[width,height],[0,height]],matrix)
+    return matrix,dict(applied_scale=scale,perspective_horizontal=px,perspective_vertical=py,
+        rotation_degrees=float(profile.rotation_limit),translation_px=[tx,ty])
+
+
+def _project_geometry_points(points, matrix):
+    matrix=np.asarray(matrix,dtype='float64')
+    points=np.asarray(points,dtype='float64')
+    if matrix.shape!=(3,3) or not np.isfinite(matrix).all() or np.linalg.det(matrix)<=1e-12:
+        raise ValueError('Transformacja jest zdegenerowana lub odbija obraz; wariant odrzucony.')
+    if points.ndim!=2 or points.shape[1]!=2 or not np.isfinite(points).all():
+        raise ValueError('Anotacja zawiera nieprawidłowe współrzędne.')
+    projected=np.column_stack((points,np.ones(len(points)))) @ matrix.T
+    if np.any(projected[:,2]<=1e-9):
+        raise ValueError('Perspektywa przecina płaszczyznę obrazu; wariant odrzucony.')
+    return projected[:,:2]/projected[:,2,None]
+
+
+def _validate_geometry_quad(points,width,height,*,where):
+    q=np.asarray(points,dtype='float64')
+    if q.shape!=(4,2) or not np.isfinite(q).all():
+        raise ValueError(f'{where}: wymagane cztery prawidłowe narożniki.')
+    # Tolerance covers arithmetic roundoff only; no clipping or reordering.
+    if (q < -1e-7).any() or (q[:,0]>width+1e-7).any() or (q[:,1]>height+1e-7).any():
+        raise ValueError(f'{where}: tablica lub znak wychodzi poza obraz; wariant odrzucony.')
+    edges=np.roll(q,-1,axis=0)-q
+    turns=edges[:,0]*np.roll(edges,-1,axis=0)[:,1]-edges[:,1]*np.roll(edges,-1,axis=0)[:,0]
+    if (turns<=1e-8).any():
+        raise ValueError(f'{where}: zdegenerowany, odwrócony lub przecinający się obrys.')
+    return q
+
+
+def _transform_annotation_objects(objects,matrix,*,width,height,output_size=None,curve_strength=0.):
+    ow,oh=output_size or (width,height)
+    bboxes=[];labels=[];keypoints=[];associations=[]
+    for index,obj in enumerate(objects):
+        box=np.asarray(obj.bbox,dtype='float64')
+        if box.shape!=(4,) or not np.isfinite(box).all() or obj.class_id<0 or box[2]<=0 or box[3]<=0:
+            raise ValueError(f'Obiekt {index+1}: nieprawidłowa klasa lub ramka.')
+        cx,cy,bw,bh=box*np.array([width,height,width,height])
+        bbox_quad=[[cx-bw/2,cy-bh/2],[cx+bw/2,cy-bh/2],[cx+bw/2,cy+bh/2],[cx-bw/2,cy+bh/2]]
+        _validate_geometry_quad(bbox_quad,width,height,where=f'Ramka źródłowa {index+1}')
+        if obj.keypoints:
+            if len(obj.keypoints)!=4 or any(v is not None and (not math.isfinite(v) or v<=0) for _,_,v in obj.keypoints):
+                raise ValueError(f'Tablica {index+1}: brak kompletu czterech widocznych narożników.')
+            quad=[[x*width,y*height] for x,y,_ in obj.keypoints]
+        else:quad=bbox_quad
+        _validate_geometry_quad(quad,width,height,where=f'Obiekt źródłowy {index+1}')
+        transformed=_project_geometry_points(_mz_curve_forward_points(quad,width,height,curve_strength),matrix)
+        _validate_geometry_quad(transformed,ow,oh,where=f'Obiekt wynikowy {index+1}')
+        boundary=_mz_rect_boundary((cx-bw/2,cy-bh/2,cx+bw/2,cy+bh/2),matrix,width,height,curve_strength) if curve_strength>.001 and not obj.keypoints else transformed
+        lo=boundary.min(axis=0);hi=boundary.max(axis=0)
+        _validate_geometry_quad([lo,[hi[0],lo[1]],hi,[lo[0],hi[1]]],ow,oh,where=f'Obwiednia wynikowa {index+1}')
+        bboxes.append([*( (lo+hi)/2/np.array([ow,oh]) ),*( (hi-lo)/np.array([ow,oh]) )])
+        labels.append(int(obj.class_id))
+        if obj.keypoints:keypoints.extend(transformed.tolist())
+        associations.append(dict(source_object_index=index,class_id=int(obj.class_id),
+            transformed_corners_px=transformed.tolist(),bbox_xyxy_px=[*lo.tolist(),*hi.tolist()]))
+        if curve_strength>.001:
+            associations[-1].update(source_bbox_px=[cx-bw/2,cy-bh/2,cx+bw/2,cy+bh/2],
+                boundary_extrema_px=boundary.tolist(),boundary_method='quadratic_ratio_stationary_points; corners_not_a_complete_curve')
+    return dict(bboxes=bboxes,class_labels=labels,keypoints=keypoints,objects=associations)
+
+
+def _warp_scene(image,matrix,*,protected_polygons=()):
+    height,width=image.shape[:2]
+    if np.allclose(matrix,np.eye(3),atol=1e-12,rtol=0):return image.copy()
+    warped=cv2.warpPerspective(image,matrix,(width,height),flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_CONSTANT)
+    coverage=cv2.warpPerspective(np.ones((height,width),np.float32),matrix,(width,height),flags=cv2.INTER_LINEAR)
+    if coverage.min()<1:
+        # A low-frequency extension of the same scene avoids a fixed solid frame
+        # or mirrored copies of labelled vehicles/plates in the exposed margin.
+        small=cv2.resize(image,(max(1,width//32),max(1,height//32)),interpolation=cv2.INTER_AREA)
+        small=cv2.GaussianBlur(small,(0,0),3)
+        background=cv2.resize(small,(width,height),interpolation=cv2.INTER_LINEAR)
+        distance=cv2.distanceTransform((coverage>.999).astype('uint8'),cv2.DIST_L2,3)
+        alpha=np.minimum(1.,distance/max(2.,min(width,height)*.06))
+        alpha=alpha*alpha*(3-2*alpha)
+        if protected_polygons:
+            protected=np.zeros((height,width),np.uint8)
+            for quad in protected_polygons:
+                cv2.fillConvexPoly(protected,np.rint(quad).astype('int32'),255)
+            protected=cv2.dilate(protected,np.ones((5,5),np.uint8))
+            alpha=np.maximum(alpha,protected.astype('float32')/255.)
+        alpha*=coverage
+        # Tile blending bounds the temporary float buffers for large photographs.
+        for y in range(0,height,128):
+            a=alpha[y:y+128,:,None]
+            valid=coverage[y:y+128,:,None]
+            foreground=warped[y:y+128].astype('float32')/np.maximum(valid,1e-6)
+            warped[y:y+128]=np.rint(foreground*a+background[y:y+128]*(1-a)).clip(0,255).astype('uint8')
+    return warped
+
+
+class _AnnotatedGeometryTransform:
+    """Existing pipeline adapter with one matrix and strict all-object checks."""
+    def __init__(self,profile,has_keypoints):
+        self.profile=profile;self.has_keypoints=has_keypoints;self.seed=int(profile.seed)
+    def set_random_seed(self,seed):self.seed=int(seed)
+    def __call__(self,*,image,bboxes,class_labels,keypoints=(),render_size=None,work_area=None,render_limit=None):
+        h,w=image.shape[:2]
+        if len(bboxes)!=len(class_labels) or (self.has_keypoints and len(keypoints)!=4*len(bboxes)):
+            raise ValueError('Liczba anotacji i tożsamości obiektów jest niespójna.')
+        objects=[YoloObject(int(label),list(box),[(x/w,y/h,2.) for x,y in keypoints[i*4:(i+1)*4]] if self.has_keypoints else [])
+                 for i,(label,box) in enumerate(zip(class_labels,bboxes))]
+        matrix,parameters=_build_geometry_transforms(self.profile,width=w,height=h,seed=self.seed)
+        if self.profile.mz_work_area_mode!='original':
+            measured=_mz_work_geometry(self.profile,w,h,self.seed,objects)
+            area=work_area or _resolve_mz_work_area(self.profile,(w,h),[measured])
+            if area.get('source_size')!=[w,h] or area.get('mode')!=self.profile.mz_work_area_mode:
+                raise ValueError('Plan obszaru nie odpowiada źródłu lub wybranemu trybowi. Przygotuj plan ponownie.')
+            ow,oh=area['output_size'];_check_mz_work_area_memory(ow,oh,(w,h))
+            offset=area['offset_px']
+            if not np.allclose(offset,[(ow-w)/2,(oh-h)/2],atol=1e-9,rtol=0):
+                raise ValueError('Plan obszaru zmienił wspólny punkt odniesienia.')
+            matrix=np.array([[1.,0,offset[0]],[0,1.,offset[1]],[0,0,1.]]) @ matrix
+            strength=float(self.profile.plate_reflect_curve_strength)
+            boundary=_mz_rect_boundary((0,0,w,h),matrix,w,h,strength,dense=True)
+            if (boundary < -1e-7).any() or (boundary[:,0]>ow+1e-7).any() or (boundary[:,1]>oh+1e-7).any():
+                raise ValueError('Powierzchnia tablicy wykracza poza zamrożony obszar. Wariant nie jest częścią potwierdzonego planu.')
+            result=_transform_annotation_objects(objects,matrix,width=w,height=h,output_size=(ow,oh),curve_strength=strength)
+            geometry=dict(schema='alpr.augmentation_geometry.v3',stage='mz_crop',matrix=matrix.tolist(),
+                input_size=[w,h],output_size=[ow,oh],seed=self.seed,**parameters,
+                work_area=area,deferred_curve_strength=strength,surface_outline_px=boundary.tolist(),
+                interpolation='INTER_LINEAR',border_fill='constant_black',border_color_bgr=[0,0,0],
+                border_protection='full_surface_and_all_character_boundaries_inside_output',
+                validation=dict(status='ALL_OBJECTS_PRESERVED',input_objects=len(objects),output_objects=len(objects),clipped=False,mirrored=False),
+                objects=result['objects'],physical_distance=None,perspective_units='dimensionless_added_distortion')
+            scale=min(1.,math.sqrt(render_limit/(ow*oh))) if render_limit else 1.
+            size=(max(1,round(ow*scale)),max(1,round(oh*scale)))
+            result.update(image=_warp_mz_raster(image,geometry,size),geometry=geometry,
+                render_matrix=(np.diag([size[0]/ow,size[1]/oh,1.]) @ matrix).tolist())
+            return result
+        result=_transform_annotation_objects(objects,matrix,width=w,height=h)
+        render_image=image;render_matrix=matrix
+        if render_size and tuple(render_size)!=(w,h):
+            rw,rh=render_size
+            scaling=np.diag([rw/w,rh/h,1.])
+            render_matrix=scaling @ matrix @ np.linalg.inv(scaling)
+            render_image=cv2.resize(image,(rw,rh),interpolation=cv2.INTER_AREA)
+        fill=_crop_border_color(image,self.profile.geometry_border)
+        result['image']=cv2.warpPerspective(render_image,render_matrix,(render_image.shape[1],render_image.shape[0]),flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_CONSTANT,borderValue=fill)
+        result['render_matrix']=render_matrix.tolist()
+        result['geometry']=dict(schema='alpr.augmentation_geometry.v2',stage='mz_crop',
+            matrix=matrix.tolist(),input_size=[w,h],output_size=[w,h],seed=self.seed,**parameters,
+            interpolation='INTER_LINEAR',border_fill=self.profile.geometry_border,border_color_bgr=list(fill),
+            border_protection='all_character_corners_inside_output',
+            validation=dict(status='ALL_OBJECTS_PRESERVED',input_objects=len(objects),output_objects=len(objects),clipped=False,mirrored=False),
+            objects=result['objects'],physical_distance=None,perspective_units='dimensionless_added_distortion')
+        return result
 
 
 def _build_image_effect_transforms(A, profile: AugmentationProfile) -> list:
@@ -8875,43 +9364,334 @@ def _build_image_effect_transforms(A, profile: AugmentationProfile) -> list:
 
 
 def _build_transform(profile: AugmentationProfile, *, has_keypoints: bool):
-    A = _load_albumentations()
-    transforms = _build_geometry_transforms(A, profile)
+    return _AnnotatedGeometryTransform(profile,has_keypoints)
 
-    bbox_kwargs = {
-        "format": "yolo",
-        "label_fields": ["class_labels"],
-        "min_visibility": 0.0,
-    }
+
+def _geometry_source_items(dataset_dir):
+    path=Path(dataset_dir)/'metadata_manifest.json'
+    if not path.is_file():return {}
+    data=json.loads(path.read_text('utf-8-sig'))
+    return {str(item.get('image_path','')).replace('\\','/'):item for item in data.get('items',[])}
+
+
+class SourceGeometryUnavailable(ValueError):
+    """The preview may show its source, but this variant cannot be generated."""
+
+
+def _mz_source_geometry_status(item):
+    prep=(item.get('provenance') or {}).get('image_preparation') or item.get('image_preparation') or {}
+    recorded=bool(prep.get('profile') in ('android_mz_single_row_v1','mz_rectified_v2') and prep.get('source_to_crop')
+        and prep.get('rectification_applied') and not prep.get('bbox_fallback')
+        and not any(prep.get(k) for k in ('deskew_applied','contrast_applied','sharpen_applied')))
+    if not recorded:
+        return dict(available=False,reason='REFERENCE_NOT_RECORDED',
+            message='Ten wycinek nie ma danych potrzebnych do zmiany fotografii źródłowej.')
+    path=Path(prep.get('source_image') or '')
+    if not path.is_file():
+        return dict(available=False,reason='SOURCE_FILE_UNAVAILABLE',message='Zapisana fotografia źródłowa jest niedostępna.')
+    return dict(available=True,reason='REFERENCE_AVAILABLE',
+        message='Źródło jest zapisane. Program sprawdzi jego zgodność przed przekształceniem.')
+
+
+def _source_first_mz_geometry(image,objects,profile,seed,item):
+    """Warp an identified source photo, then call the existing MZ rectifier.
+
+    Character-box corners are lifted with the recorded inverse crop matrix.
+    Their identity/order is retained through BOTH actual homographies.
+    """
+    from ..rectification.plate_rectifier import PlateRectifier
+    prep=(item.get('provenance') or {}).get('image_preparation') or item.get('image_preparation') or {}
+    source_status=_mz_source_geometry_status(item)
+    if not source_status['available']:
+        raise SourceGeometryUnavailable('Brak zapisu fotografii i odwzorowania wycinka lub dostępu do pliku źródła. '+source_status['message'])
+    source_path=Path(prep.get('source_image',''))
+    source_bytes=source_path.read_bytes()
+    digest=hashlib.sha256(source_bytes).hexdigest()
+    if digest!=prep.get('source_file_sha256'):
+        raise ValueError('Fotografia źródłowa nie odpowiada zapisanemu SHA; wariant odrzucony.')
+    source=cv2.imdecode(np.frombuffer(source_bytes,np.uint8),cv2.IMREAD_COLOR)
+    if source is None or list(source.shape[1::-1])!=prep.get('source_size'):
+        raise ValueError('Nie można potwierdzić rastra fotografii źródłowej.')
+    h,w=image.shape[:2];sh,sw=source.shape[:2]
+    if w!=256 or h not in (64,128) or prep.get('output_size')!=[w,h]:
+        raise ValueError('Augmentacja źródła MZ wymaga zgodnego wycinka 256 × 64 albo 256 × 128.')
+    if prep.get('profile')=='android_mz_single_row_v1' and h!=64:
+        raise ValueError('Rozmiar historycznego wycinka nie odpowiada zapisanemu profilowi.')
+    quad=_validate_geometry_quad(prep.get('source_quad'),sw,sh,where='Tablica źródłowa')
+    ordered=PlateRectifier.android_order_quad_points(quad.tolist())
+    if not np.allclose(ordered,quad,atol=1e-4):
+        raise ValueError('Kolejność narożników źródła nie odpowiada profilowi Android.')
+    target=np.array([[0,0],[w-1,0],[w-1,h-1],[0,h-1]],dtype='float32')
+    before=cv2.getPerspectiveTransform(ordered,target)
+    if not np.allclose(before,np.asarray(prep['source_to_crop']),rtol=1e-6,atol=1e-6):
+        raise ValueError('Zapisana macierz wycinka nie odpowiada narożnikom źródła.')
+    scene_matrix,parameters=_build_geometry_transforms(profile,width=sw,height=sh,seed=seed)
+    all_quads=prep.get('source_plate_quads')
+    if not all_quads:raise ValueError('Brak pełnego zapisu narożników tablic na źródłowej fotografii.')
+    for q in all_quads:
+        _validate_geometry_quad(q,sw,sh,where='Tablica w fotografii źródłowej')
+        _validate_geometry_quad(_project_geometry_points(q,scene_matrix),sw,sh,where='Tablica po zmianie sceny')
+    new_quad=_project_geometry_points(quad,scene_matrix)
+    new_ordered=PlateRectifier.android_order_quad_points(new_quad.tolist())
+    if not np.allclose(new_quad,new_ordered,rtol=0,atol=1e-3):
+        raise ValueError('Transformacja zmienia tożsamość narożników używaną przez Android; wariant odrzucony.')
+    after=cv2.getPerspectiveTransform(new_ordered,target)
+    inverse=np.linalg.inv(before)
+    # Validate all four corners of every character also in the intermediate
+    # photograph. Perfect rectification can cancel projective geometry, but not
+    # the raster sampling loss incurred in this intermediate image.
+    original=_transform_annotation_objects(objects,np.eye(3),width=w,height=h)
+    for obj in original['objects']:
+        points=_project_geometry_points(obj['transformed_corners_px'],inverse)
+        _validate_geometry_quad(points,sw,sh,where='Znak w źródle')
+        _validate_geometry_quad(_project_geometry_points(points,scene_matrix),sw,sh,where='Znak po zmianie sceny')
+    combined=after @ scene_matrix @ inverse;combined/=combined[2,2]
+    result=_transform_annotation_objects(objects,combined,width=w,height=h)
+    warped=_warp_scene(source,scene_matrix,protected_polygons=[_project_geometry_points(q,scene_matrix) for q in all_quads])
+    result['image']=PlateRectifier.rectify(warped,new_quad.tolist(),out_w_px=w,out_h_px=h,
+        interpolation='linear',enhance_contrast=False,do_deskew=False,sharpen=0,corner_order='android_x_pairs')
+    result['geometry']=dict(schema='alpr.augmentation_geometry.v1',stage='source_before_android_rectification',
+        source_photo_sha256=digest,source_photo=str(source_path),seed=seed,**parameters,
+        matrix=combined.tolist(),source_scene_matrix=scene_matrix.tolist(),source_to_crop_before=before.tolist(),
+        source_to_crop_after=after.tolist(),source_photo_size=[sw,sh],input_size=[w,h],output_size=[w,h],
+        source_quad=quad.tolist(),transformed_source_quad=new_quad.tolist(),
+        source_plate_count=len(all_quads),interpolation='INTER_LINEAR (source warp + native rectifier)',
+        border_fill='blurred_source_background_feathered_v1',border_feather_fraction=.06,
+        border_protection='all_source_annotated_plate_quads_plus_2px',objects=result['objects'],
+        validation=dict(status='ALL_OBJECTS_PRESERVED',input_objects=len(objects),output_objects=len(objects),clipped=False,mirrored=False),
+        interpretation='Perspective before exact rectification; residual geometry from the recorded matrix only, raster loss remains.',
+        physical_distance=None,perspective_units='dimensionless_added_distortion')
+    return result
+
+
+def _apply_annotated_geometry(image,objects,profile,seed,*,source_item=None,has_keypoints=False,render_size=None,work_area=None,render_limit=None):
+    h,w=image.shape[:2]
+    profile=profile.normalized()
+    boxes,classes,points,_=_objects_to_albumentations_payload(objects,width=w,height=h)
+    if _profile_task_target(profile)!='char':
+        # MT geometry is disabled even for old presets. Preserve source annotations,
+        # including their visibility flags, for unchanged full-scene coordinates.
+        result=dict(image=image.copy(),bboxes=boxes,class_labels=classes,keypoints=points,
+            geometry=dict(schema='alpr.augmentation_geometry.v2',stage='unchanged_mt_scene',
+                matrix=np.eye(3).tolist(),input_size=[w,h],output_size=[w,h],seed=int(seed),
+                interpolation='NONE',border_fill='NONE',objects=[],physical_distance=None,
+                validation=dict(status='SOURCE_ANNOTATIONS_UNCHANGED',input_objects=len(objects),output_objects=len(objects),clipped=False,mirrored=False)))
+    else:
+        _transform_annotation_objects(objects,np.eye(3),width=w,height=h)
+        transform=_build_transform(profile,has_keypoints=has_keypoints);_seed_transform(transform,seed)
+        result=transform(image=image,bboxes=boxes,class_labels=classes,keypoints=points,
+            render_size=render_size if profile.detail_scale==1 else None,work_area=work_area,
+            render_limit=render_limit if profile.detail_scale==1 else None)
+        source_layout=(source_item or {}).get('layout')
+        result['geometry']['source_layout']=source_layout
+        result['geometry']['plate_layout']=(source_layout.get('plate_layout_gt') or source_layout.get('plate_layout') or source_layout.get('resolved_plate_layout')) if isinstance(source_layout,dict) else source_layout
+        result['geometry']['layout_policy']='preserve_source_layout_and_raster_dimensions' if profile.mz_work_area_mode=='original' else 'preserve_source_layout; output_raster_is_not_model_tensor'
+    if _profile_task_target(profile)=='char' and profile.detail_scale<1:
+        dw,dh=result['image'].shape[1::-1]
+        size=(max(1,round(dw*profile.detail_scale)),max(1,round(dh*profile.detail_scale)))
+        small=cv2.resize(result['image'],size,interpolation=cv2.INTER_AREA)
+        result['image']=cv2.resize(small,(dw,dh),interpolation=cv2.INTER_LINEAR)
+        result['geometry']['raster_detail']=dict(requested_scale=profile.detail_scale,intermediate_size=list(size),
+            effective_xy_scale=[size[0]/dw,size[1]/dh],down_interpolation='INTER_AREA',up_interpolation='INTER_LINEAR',
+            annotation_matrix=np.eye(3).tolist(),scope='detail_loss_only; not physical camera distance')
+    if _profile_task_target(profile)=='char' and profile.mz_work_area_mode!='original':
+        ow,oh=result['image'].shape[1::-1]
+        if render_limit and ow*oh>render_limit:
+            scale=math.sqrt(render_limit/(ow*oh));result['image']=cv2.resize(result['image'],(max(1,round(ow*scale)),max(1,round(oh*scale))),interpolation=cv2.INTER_AREA)
+    elif render_size and tuple(result['image'].shape[1::-1])!=tuple(render_size):
+        result['image']=cv2.resize(result['image'],tuple(render_size),interpolation=cv2.INTER_AREA)
+    return result
+
+
+def _plate_curve_sample_coordinates(x, y, width, height, strength):
+    """The inverse sampling field used by the existing cylindrical plate bend."""
+    gain = min(1.0, max(0.0, float(strength)) / 2.0)
+    cx, cy = (width - 1.0) * .5, (height - 1.0) * .5
+    nx = (np.asarray(x) - cx) / max(1.0, cx)
+    bulge = np.clip(1.0 - nx * nx, 0.0, 1.0)
+    sx = 1.0 + bulge * (.020 + .055 * gain) * gain
+    sy = 1.0 + bulge * (.045 + .105 * gain) * gain
+    roll = nx * np.abs(nx) * (.010 + .026 * gain) * width * gain
+    return cx + ((np.asarray(x) - cx) - roll) / sx, cy + (np.asarray(y) - cy) / sy
+
+
+def _curve_annotation_objects(objects, profile, width, height):
+    """Carry labels through the existing (non-projective) material bend as well."""
+    strength = float(profile.plate_reflect_curve_strength)
+    if strength <= .001 or height < 10 or width < 20:
+        return objects
+
+    def forward(points):
+        p = np.asarray(points, dtype='float64')
+        low, high = np.zeros(len(p)), np.full(len(p), float(width))
+        for _ in range(40):
+            mid = (low + high) / 2
+            sample_x, _ = _plate_curve_sample_coordinates(mid, p[:, 1], width, height, strength)
+            low = np.where(sample_x < p[:, 0], mid, low)
+            high = np.where(sample_x >= p[:, 0], mid, high)
+        x = (low + high) / 2
+        sample_x, _ = _plate_curve_sample_coordinates(x, p[:, 1], width, height, strength)
+        if np.max(np.abs(sample_x - p[:, 0])) > 1e-6:
+            raise ValueError('Krzywizna tablicy obcina anotowany znak. Zmniejsz krzywiznę.')
+        _, y0 = _plate_curve_sample_coordinates(x, np.zeros(len(p)), width, height, strength)
+        _, y1 = _plate_curve_sample_coordinates(x, np.ones(len(p)), width, height, strength)
+        return np.column_stack((x, (p[:, 1] - y0) / (y1 - y0)))
+
+    result = []
+    for obj in objects:
+        x, y, bw, bh = np.asarray(obj.bbox) * [width, height, width, height]
+        # The vertical extremum of this symmetric bend is at its centre or an
+        # endpoint. Include the centre: four corners alone miss a bowed edge.
+        xs = [x - bw/2, x + bw/2, np.clip((width-1)/2, x-bw/2, x+bw/2)]
+        boundary = forward([(px, py) for px in xs for py in (y-bh/2, y+bh/2)])
+        lo, hi = boundary.min(0), boundary.max(0)
+        _validate_geometry_quad([lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]], width, height,
+                                where='Krzywizna tablicy: znak')
+        kp = forward([(px*width, py*height) for px, py, _ in obj.keypoints]) if obj.keypoints else []
+        result.append(YoloObject(obj.class_id, [*((lo+hi)/2/[width,height]), *((hi-lo)/[width,height])],
+            [(float(p[0]/width), float(p[1]/height), obj.keypoints[i][2]) for i,p in enumerate(kp)]))
+    return result
+
+
+def _warp_mz_diagnostic(array, geometry, output_size, *, interpolation=None):
+    """Map a rectified surface diagnostic with the exact recorded crop matrix."""
+    if geometry.get('work_area'):
+        return _warp_mz_raster(array,geometry,output_size,interpolation=interpolation)
+    width, height = geometry['input_size']
+    ow, oh = output_size
+    matrix = np.diag([ow/width, oh/height, 1.]) @ np.asarray(geometry['matrix'])
+    return cv2.warpPerspective(array, matrix, (ow, oh),
+        flags=cv2.INTER_LINEAR if interpolation is None else interpolation,
+        borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+
+
+def _render_mz_sample(image, objects, profile, seed, *, source_item=None, has_keypoints=False, render_size=None, include_debug=True,work_area=None,render_limit=None):
+    """One MZ pipeline for preview and files: rectified material -> crop geometry.
+
+    Padding is introduced only after all surface/light/weather effects. It is
+    not passed to contour extraction or interpreted as part of the plate.
+    """
+    h, w = image.shape[:2]
+    _transform_annotation_objects(objects, np.eye(3), width=w, height=h)
+    expanded=profile.mz_work_area_mode!='original'
+    if expanded:
+        # Reject impossible allocations/geometry before expensive surface effects.
+        measured=_mz_work_geometry(profile,w,h,seed,objects)
+        work_area=work_area or _resolve_mz_work_area(profile,(w,h),[measured])
+        _check_mz_work_area_memory(*work_area['output_size'],(w,h))
+    material_objects = objects if expanded else _curve_annotation_objects(objects, profile, w, h)
+    material = _apply_albumentations_image_effects(image, profile, seed=(seed+31337) % 2_147_483_647)
+    processed = _apply_image_postprocess(material, profile,
+        random.Random((seed+7919) % 2_147_483_647 or 1), return_debug=include_debug,defer_curve_warp=expanded)
+    material, debug = processed if include_debug else (processed,{})
+    result = _apply_annotated_geometry(material, material_objects, profile, seed,
+        source_item=source_item, has_keypoints=has_keypoints, render_size=render_size,work_area=work_area,render_limit=render_limit)
+    geometry = result['geometry']
+    geometry['pipeline'] = dict(version='mz_surface_then_work_area_v2' if expanded else 'mz_surface_then_crop_v1',
+        order=['rectified_image_effects', 'material_relief_weather_lighting', 'annotated_crop_homography', 'detail_loss'],
+        contour_source='rectified_material_before_lighting_and_padding',
+        border_stage='after_surface_effects',
+        plate_curve_strength=float(profile.plate_reflect_curve_strength),
+        plate_curve_labels='inverse_of_native_sampling_field' if profile.plate_reflect_curve_strength > .001 else 'identity')
+    if expanded:
+        geometry['pipeline']['order']=['rectified_image_effects','material_relief_weather_lighting','joint_native_bend_and_homography_work_area','detail_loss']
+    if material_objects is not objects:
+        geometry['pipeline']['material_annotations'] = [dict(source_object_index=i,class_id=int(before.class_id),
+            source_bbox=list(before.bbox),material_bbox=list(after.bbox)) for i,(before,after) in enumerate(zip(objects,material_objects))]
+    output_size = result['image'].shape[1::-1]
+    coverage = _warp_mz_diagnostic(np.ones((h,w),np.float32), geometry, output_size)
+    # Detail down/up-sampling may spread edge pixels; the outside remains the
+    # explicitly selected technical fill and never acquires material effects.
+    result['image'][coverage <= 0] = geometry['border_color_bgr']
+    debug['surface_coverage'] = coverage
+    if debug.get('rain_edge_debug_mask') is not None:
+        debug['rain_edge_debug_mask'] = _warp_mz_diagnostic(debug['rain_edge_debug_mask'], geometry, output_size)
+    result['debug'] = debug
+    return result
+
+
+def _preview_geometry_input(image_path, annotation_source=None):
+    if annotation_source:
+        from ..cvat_tools.source_resolver import xml_preview_annotations
+        rows,stats=xml_preview_annotations(annotation_source['xml_path'],image_path,annotation_source['images_dir'])
+        objects=[]
+        for row in rows:
+            q=np.asarray(row.points,dtype=float);lo=q.min(axis=0);hi=q.max(axis=0);size=np.array([row.image_width,row.image_height])
+            objects.append(YoloObject(0,[*((lo+hi)/2/size),*((hi-lo)/size)],[(float(x/size[0]),float(y/size[1]),2.) for x,y in q]))
+        return objects,4,3,dict(annotation_source='CVAT_XML',xml_path=str(annotation_source['xml_path']),qualification_errors=stats.get('errors',[]))
+
+    for root in image_path.parents:
+        if not (root/'data.yaml').is_file():continue
+        try:rel=image_path.relative_to(root/'images')
+        except ValueError:continue
+        count,dim=_parse_kpt_shape(_load_dataset_config(root))
+        label=root/'labels'/rel.with_suffix('.txt')
+        objects=_parse_yolo_label(label,kpt_count=count,kpt_dim=dim) if label.is_file() else []
+        item=_geometry_source_items(root).get(image_path.relative_to(root).as_posix(),{})
+        item=dict(item, annotation_label_path=str(label))
+        if not objects:
+            item['annotation_message']=(f'Nie znaleziono pliku anotacji: {label.name}.' if not label.is_file()
+                else f'Plik {label.name} nie zawiera kwalifikowanych anotacji.')
+        return objects,count,dim,item
+    return [],0,0,{'annotation_message':'Fotografia nie ma wskazanego XML ani etykiety w strukturze datasetu YOLO.'}
+
+
+def _preview_annotation_rows(boxes,classes,points,width,height,kpt_count):
+    return [dict(source_object_index=i,class_id=int(c),bbox=list(b),
+        keypoints=[[p[0]/width,p[1]/height] for p in points[i*kpt_count:(i+1)*kpt_count]] if kpt_count else [])
+        for i,(b,c) in enumerate(zip(boxes,classes))]
+
+
+def geometry_failure_details(exc, profile, source_size, objects, seed):
+    """Qualify recovery with the native geometry and resource checks, without rendering.
+
+    A bad source or non-area renderer failure must never acquire an Auto action.
+    The returned minimum concerns this finite preview, not a future random series.
+    """
+    details=dict(getattr(exc,'details',{}), message=str(exc), scope='single_preview', actions=[])
+    if _profile_task_target(profile)!='char':
+        return dict(details,code=details.get('code','RENDER_FAILURE'))
+    w,h=map(int,source_size)
     try:
-        bbox_params = A.BboxParams(**bbox_kwargs, clip=True, filter_invalid_bboxes=False)
-    except TypeError:
+        _transform_annotation_objects(objects,np.eye(3),width=w,height=h)
+    except ValueError:
+        return dict(details,code='SOURCE_ANNOTATION_INVALID')
+    try:
+        geometry=_mz_work_geometry(profile,w,h,seed,objects)
+    except ValueError:
+        return dict(details,code='TRANSFORM_INVALID')
+    if isinstance(exc,MemoryError) or 'RAM' in str(exc) or 'limit' in str(exc) or 'OpenCV' in str(exc):
+        return dict(details,code='RESOURCE_LIMIT')
+    clipping=details.get('code')=='WORK_AREA_TOO_SMALL' or (
+        profile.mz_work_area_mode=='original' and ('poza obraz' in str(exc) or 'obcina' in str(exc)))
+    if not clipping:
+        return dict(details,code=details.get('code','RENDER_FAILURE'))
+    details.update(code=details.get('code','OUTPUT_CLIPPED'),source_size=[w,h])
+    if profile.mz_work_area_mode=='custom':
+        required=details['required_size']
+        fitted=[max(profile.mz_work_area_width,required[0]),max(profile.mz_work_area_height,required[1])]
         try:
-            bbox_params = A.BboxParams(**bbox_kwargs, clip=True)
-        except TypeError:
-            bbox_params = A.BboxParams(**bbox_kwargs)
-
-    keypoint_params = None
-    if has_keypoints:
-        keypoint_params = A.KeypointParams(format="xy", remove_invisible=False)
-
-    return A.Compose(
-        transforms,
-        bbox_params=bbox_params,
-        keypoint_params=keypoint_params,
-    )
+            _check_mz_work_area_memory(*fitted,(w,h))
+            details.update(fitted_size=fitted,actions=['fit'])
+        except ValueError as limit:details['fit_limit']=str(limit)
+    try:
+        auto=_resolve_mz_work_area(replace(profile,mz_work_area_mode='auto'),(w,h),[geometry])
+        details['auto_size']=auto['output_size'];details['actions'].append('auto')
+    except ValueError as limit:
+        details.update(recovery_limit=str(limit))
+    return details
 
 
 def preview_augmentation_image(image_path: Path, profile: AugmentationProfile, *, sample_seed: int | None = None,
-                               max_pixels: int | None = None, include_contours: bool = False) -> tuple[bool, str, dict]:
+                               max_pixels: int | None = None, include_contours: bool = False, annotation_source=None, work_area=None) -> tuple[bool, str, dict]:
     # Both the main modal and the series editor use the same global RNG seed helper.
     with _PREVIEW_RENDER_LOCK:
         return _preview_augmentation_image(image_path, profile, sample_seed=sample_seed, max_pixels=max_pixels,
-                                          include_contours=include_contours)
+                                          include_contours=include_contours,annotation_source=annotation_source,work_area=work_area)
 
 
 def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, *, sample_seed: int | None = None,
-                                max_pixels: int | None = None, include_contours: bool = False) -> tuple[bool, str, dict]:
+                                max_pixels: int | None = None, include_contours: bool = False, annotation_source=None, work_area=None) -> tuple[bool, str, dict]:
     """Return RGB original and augmented arrays for the modal preview."""
     if not CV2_AVAILABLE or cv2 is None:
         return False, "OpenCV jest niedostępny, więc podgląd augmentacji nie może zostać wykonany.", {}
@@ -8930,10 +9710,50 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
         return False, "Nie udało się odczytać obrazu do podglądu augmentacji.", {}
 
     profile = (profile or AugmentationProfile()).normalized()
+    requested_profile=profile
+    sampling_decisions={}
     if sample_seed is not None:
-        profile = _jitter_augmentation_profile(profile, random.Random(int(sample_seed)))
+        profile = _jitter_augmentation_profile(profile, random.Random(int(sample_seed)), source_size=(image.shape[1],image.shape[0]),receipt=sampling_decisions)
     pipeline_description = describe_augmentation_components(profile)
     preview_note = ""
+    geometry_seed = _stable_preview_seed(image_path, profile) if sample_seed is None else int(sample_seed)
+    source_status=dict(available=False,reason='NOT_CHECKED',message='Sprawdzam dane wycinka…')
+    objects=[];kpt_count=kpt_dim=0
+    full_h,full_w=image.shape[:2]
+    limit=int(MAX_AUGMENTATION_PREVIEW_PIXELS)
+    if max_pixels is not None:limit=min(limit,max(16,int(max_pixels)))
+    if _profile_task_target(profile)=='plate':limit=min(limit,650_000)
+    preview_scale=min(1.,math.sqrt(limit/(full_w*full_h)))
+    render_size=(max(4,round(full_w*preview_scale)),max(4,round(full_h*preview_scale)))
+    try:
+        objects,kpt_count,kpt_dim,source_item=_preview_geometry_input(image_path,annotation_source)
+        source_status=dict(available=True,stage='mz_crop' if _profile_task_target(profile)=='char' else 'unchanged_mt_scene',message='Geometria gotowego wycinka; fotografia źródłowa nie jest wymagana.')
+        original_boxes,original_classes,original_points,_=_objects_to_albumentations_payload(objects,width=full_w,height=full_h)
+        render = _render_mz_sample if _profile_task_target(profile)=='char' else _apply_annotated_geometry
+        geometry_result=render(image,objects,profile,geometry_seed,source_item=source_item,has_keypoints=kpt_count>0,
+            render_size=render_size,work_area=work_area,render_limit=limit)
+        augmented_image=geometry_result['image']
+        if not objects:
+            preview_note=' '+str(source_item.get('annotation_message') or 'Brak kwalifikowanych anotacji źródłowych.')+' Podgląd nie potwierdza zachowania obiektów.'
+            geometry_result['geometry']['validation']['status']='NO_ANNOTATIONS_TO_VALIDATE'
+    except Exception as exc:
+        # Keep a bounded, explicitly ORIGINAL image for an invalid variant.
+        # It is never returned as a successful augmented sample or exported.
+        original=image if render_size==(full_w,full_h) else cv2.resize(image,render_size,interpolation=cv2.INTER_AREA)
+        annotations=[]
+        try:
+            validated=_transform_annotation_objects(objects,np.eye(3),width=full_w,height=full_h)
+            annotations=_preview_annotation_rows(validated['bboxes'],validated['class_labels'],validated['keypoints'],full_w,full_h,kpt_count)
+        except ValueError:pass
+        message=('Brak danych źródła. Wybierz „Zmieniaj gotowy wycinek”.' if isinstance(exc,SourceGeometryUnavailable)
+                 else f'Zmiana geometrii odrzucona: {exc}')
+        return False,message,dict(source=str(image_path),preview_state='original_only',variant_valid=False,
+            original_rgb=cv2.cvtColor(original,cv2.COLOR_BGR2RGB),original_annotations=annotations,
+            source_geometry_status=source_status,geometry_error=str(exc),
+            geometry_failure=geometry_failure_details(exc,profile,(full_w,full_h),objects,geometry_seed),
+            sample_profile=asdict(profile),
+            sampling=sampling_receipt(requested_profile,profile,(full_w,full_h),sampling_decisions),
+            full_raster_size=[full_w,full_h],preview_size=list(render_size))
     try:
         height, width = image.shape[:2]
         pixel_count = int(width) * int(height)
@@ -8951,23 +9771,24 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
                 (resized_w, resized_h),
                 interpolation=cv2.INTER_AREA,
             )
-            preview_note = f" Podgląd w skali {scale * 100.0:.0f}% chroni RAM."
+            if not geometry_result['geometry'].get('work_area'):
+                augmented_image=cv2.resize(augmented_image,(resized_w,resized_h),interpolation=cv2.INTER_AREA)
+            preview_note += f" Podgląd: {scale * 100.0:.0f}% rastra źródłowego."
     except Exception:
         preview_note = ""
     try:
-        A = _load_albumentations()
-        geometry_transform = A.Compose(_build_geometry_transforms(A, profile))
-        geometry_seed = _stable_preview_seed(image_path, profile) if sample_seed is None else int(sample_seed)
-        _seed_transform(geometry_transform, geometry_seed)
-        augmented = geometry_transform(image=image)
-        augmented_image = augmented.get("image", image)
-        augmented_image = _apply_albumentations_image_effects(
-            augmented_image,
-            profile,
-            seed=geometry_seed if sample_seed is None else (geometry_seed + 31337) % 2_147_483_647,
-        )
+        if _profile_task_target(profile) == 'char':
+            debug_payload = geometry_result['debug']
+        else:
+            augmented_image = _apply_albumentations_image_effects(
+                augmented_image,
+                profile,
+                seed=geometry_seed if sample_seed is None else (geometry_seed + 31337) % 2_147_483_647,
+            )
         post_seed = geometry_seed if sample_seed is None else (geometry_seed + 7919) % 2_147_483_647 or 1
-        if _mt_scene_cuda_fastpath_eligible(profile):
+        if _profile_task_target(profile) == 'char':
+            pass  # The shared MZ renderer already completed the surface pipeline.
+        elif _profile_task_target(profile) == "plate":
             # Diagnostic only: compute scene contours after geometry, before
             # weather adds new edges. Never blend this mask into saved samples.
             scene_debug_mask = build_rain_edge_debug_mask(augmented_image, profile) if include_contours else None
@@ -8995,13 +9816,31 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
         original_rgb = image
         augmented_rgb = augmented_image
 
+    output_w,output_h=geometry_result['geometry']['output_size']
+    if geometry_result['geometry'].get('work_area'):
+        preview_note+=f' Źródło {full_w}×{full_h} px → wynik {output_w}×{output_h} px.'
     return True, f"Podgląd augmentacji gotowy.{preview_note}", {
+        "preview_state": "augmented",
+        "source_geometry_status": source_status,
         "source": str(image_path),
         "original_rgb": original_rgb,
         "augmented_rgb": augmented_rgb,
         "augmentation_pipeline": pipeline_description,
         "sample_profile": asdict(profile),
+        "sampling": sampling_receipt(requested_profile,profile,(full_w,full_h),sampling_decisions),
+        "geometry": geometry_result['geometry'],
+        "original_annotations": _preview_annotation_rows(original_boxes,original_classes,original_points,full_w,full_h,kpt_count),
+        "augmented_annotations": _preview_annotation_rows(geometry_result['bboxes'],geometry_result['class_labels'],geometry_result['keypoints'],output_w,output_h,kpt_count),
+        "annotation_coordinate_space": "normalized_full_raster",
+        "full_raster_size": [full_w,full_h],
+        "full_output_size": [output_w,output_h],
+        "preview_output_size": [augmented_image.shape[1],augmented_image.shape[0]],
+        "preview_size": [image.shape[1],image.shape[0]],
         "rain_edge_debug_mask": debug_payload.get("rain_edge_debug_mask") if isinstance(debug_payload, dict) else None,
+        "original_rain_edge_debug_mask": build_rain_edge_debug_mask(image, profile) if include_contours else None,
+        "contour_source_rgb": cv2.cvtColor(debug_payload['contour_source_image'],cv2.COLOR_BGR2RGB)
+            if debug_payload.get('contour_source_image') is not None else None,
+        "surface_coverage": debug_payload.get('surface_coverage'),
     }
 
 
@@ -9017,11 +9856,11 @@ def _objects_to_albumentations_payload(
     visibility_groups: list[list[float | None]] = []
 
     for obj in objects:
-        bboxes.append([_clamp01(value) for value in obj.bbox])
+        bboxes.append(list(obj.bbox))
         class_labels.append(int(obj.class_id))
         visibilities: list[float | None] = []
         for kp_x, kp_y, visibility in obj.keypoints:
-            keypoints.append((_clamp01(kp_x) * width, _clamp01(kp_y) * height))
+            keypoints.append((kp_x * width, kp_y * height))
             visibilities.append(visibility)
         visibility_groups.append(visibilities)
     return bboxes, class_labels, keypoints, visibility_groups
@@ -9038,11 +9877,15 @@ def _format_augmented_labels(
     kpt_count: int,
     kpt_dim: int,
 ) -> list[str]:
+    if len(bboxes)!=len(class_labels) or (kpt_count and len(keypoints)!=kpt_count*len(bboxes)):
+        raise ValueError('Niezgodna liczba anotacji wynikowych.')
     lines: list[str] = []
     keypoint_index = 0
     for obj_idx, bbox in enumerate(bboxes):
         if len(bbox) < 4:
-            continue
+            raise ValueError('Niepełna ramka wynikowa.')
+        cx,cy,bw,bh=map(float,bbox[:4])
+        _validate_geometry_quad([[cx-bw/2,cy-bh/2],[cx+bw/2,cy-bh/2],[cx+bw/2,cy+bh/2],[cx-bw/2,cy+bh/2]],1,1,where='Etykieta wynikowa')
         try:
             class_id = int(class_labels[obj_idx])
         except Exception:
@@ -9055,7 +9898,7 @@ def _format_augmented_labels(
             visibilities = visibility_groups[obj_idx] if obj_idx < len(visibility_groups) else []
             for kp_idx in range(kpt_count):
                 if keypoint_index >= len(keypoints):
-                    return []
+                    raise ValueError('Brak narożnika w etykiecie wynikowej.')
                 kp_x, kp_y = keypoints[keypoint_index][:2]
                 keypoint_index += 1
                 values.append(_format_float(float(kp_x) / max(1, width)))
@@ -9067,6 +9910,13 @@ def _format_augmented_labels(
                     except Exception:
                         values.append("2")
 
+        # Validate the values actually serialized to YOLO, not only their
+        # full-precision predecessors (a tiny box can round down to zero).
+        encoded=list(map(float,values[1:5]));x,y,bw,bh=encoded
+        _validate_geometry_quad([[x-bw/2,y-bh/2],[x+bw/2,y-bh/2],[x+bw/2,y+bh/2],[x-bw/2,y+bh/2]],1,1,where='Zapisana ramka')
+        if kpt_count:
+            encoded_points=[[float(values[5+i*kpt_dim])*width,float(values[6+i*kpt_dim])*height] for i in range(kpt_count)]
+            _validate_geometry_quad(encoded_points,width,height,where='Zapisane narożniki')
         lines.append(" ".join(values))
     return lines
 
@@ -9163,11 +10013,17 @@ def _build_augmentation_profile_payload(
     generated_files: list[dict],
 ) -> dict:
     randomness_mode = normalize_augmentation_randomness_mode(getattr(profile, "randomness_mode", "realistic"))
+    previous={}
+    previous_path=Path(dataset_dir)/'augmentation_manifest.json'
+    if previous_path.is_file():previous=json.loads(previous_path.read_text('utf-8-sig'))
+    history=list(previous.get('previous_batches',[]))
+    if previous:
+        history.append({key:previous.get(key) for key in ('created_at','profile','stats')})
     return {
         "schema": "augmentation_profile_v1",
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "dataset_dir": str(dataset_dir),
-        "policy": "train_only_no_crop_no_flip_no_strong_deformation",
+        "policy": "train_only_all_objects_preserved_no_clipping_no_mirror_v2",
         "task_target": _profile_task_target(profile),
         "randomness": {
             "mode": randomness_mode,
@@ -9186,7 +10042,8 @@ def _build_augmentation_profile_payload(
         },
         "profile": asdict(profile),
         "stats": dict(stats),
-        "generated_files": generated_files,
+        "generated_files": [*previous.get('generated_files',[]),*generated_files],
+        "previous_batches": history,
     }
 
 
@@ -9206,6 +10063,8 @@ def _format_augmentation_profile_report(payload: dict) -> str:
         f"- wygenerowano: {stats.get('generated', 0)}",
         f"- pominieto: {stats.get('skipped', 0)}",
         f"- train po: {stats.get('train_after', 0)}",
+        f"- skład train: {payload.get('train_composition', payload.get('profile', {}).get('train_composition', 'mixed'))}",
+        f"- oryginały w końcowym train: {stats.get('originals_in_train', 'brak danych')}",
         "",
         "Reczne odchylki:",
     ]
@@ -9324,7 +10183,7 @@ def load_augmentation_preset(path: Path, *, target: str | None = None) -> Augmen
             payload = json.loads(Path(path).read_text(encoding="utf-8"))
         except Exception:
             payload = {}
-    return augmentation_profile_from_mapping(payload, target=target)
+    return augmentation_profile_from_mapping(payload or {'mz_work_area_mode':'original'}, target=target)
 
 
 def iter_augmentation_preset_files(target: str | None = None) -> list[Path]:
@@ -9352,6 +10211,11 @@ def _profile_has_geometry_effect(profile: AugmentationProfile) -> bool:
             abs(float(getattr(profile, "rotation_limit", 0.0) or 0.0)) > 0.001
             or float(getattr(profile, "translate_limit", 0.0) or 0.0) > 0.00001
             or float(getattr(profile, "scale_limit", 0.0) or 0.0) > 0.00001
+            or float(profile.geometry_scale)!=1.
+            or float(profile.geometry_translate_x)!=0. or float(profile.geometry_translate_y)!=0.
+            or float(profile.perspective_horizontal)!=0.
+            or float(profile.perspective_vertical)!=0.
+            or float(profile.detail_scale)!=1.
         )
     except Exception:
         return True
@@ -9361,7 +10225,14 @@ def _mt_scene_cuda_fastpath_eligible(profile: AugmentationProfile) -> bool:
     profile = (profile or AugmentationProfile()).normalized()
     if _profile_task_target(profile) != "plate":
         return False
+    if not any(float(getattr(profile, name, 0.) or 0.) > .001 for name in
+               ('night_strength','night_light_strength','night_bloom_strength','night_iso_noise_strength')):
+        return False
     blocked = (
+        # Legacy CUDA weather/noise used a different RNG and droplet raster.
+        # Keep their canonical sampling on CPU; local lights still use CUDA.
+        "rain_strength",
+        "noise_strength",
         "tyndall_strength",
         "wet_reflection_strength",
         "water_film_strength",
@@ -9501,11 +10372,13 @@ def _apply_mt_scene_night_cuda(image, profile: AugmentationProfile, torch):
             [[[-1.0, -2.0, -1.0], [0.0, 0.0, 0.0], [1.0, 2.0, 1.0]]],
             device=device, dtype=torch.float32,
         ).unsqueeze(0)
-        padded = torch.nn.functional.pad(src, (1, 1, 1, 1), mode="replicate")
+        padded = torch.nn.functional.pad(src, (1, 1, 1, 1), mode="reflect")
         gx = torch.nn.functional.conv2d(padded, kx)[0, 0]
         gy = torch.nn.functional.conv2d(padded, ky)[0, 0]
         edge = torch.clamp(torch.abs(gx) + torch.abs(gy), 0.0, 1.0)
-        edge = _torch_gaussian_blur_map(torch, edge, 0.65)
+        from .augmentation_compute import TorchArrays
+        arrays = TorchArrays(torch)
+        edge = arrays.blur(edge, 0.65)
         source = torch.clamp(
             bloom_source
             + edge * (0.10 + 0.22 * bloom_strength + 0.16 * max(strength, light_strength)),
@@ -9514,8 +10387,8 @@ def _apply_mt_scene_night_cuda(image, profile: AugmentationProfile, torch):
         sigma_wide = max(1.2, min(w, h) * (0.010 + 0.036 * bloom_strength))
         sigma_core = max(0.6, min(w, h) * (0.003 + 0.010 * bloom_strength))
         bloom = (
-            _torch_gaussian_blur_map(torch, source, sigma_wide) * 0.72
-            + _torch_gaussian_blur_map(torch, source, sigma_core) * 0.28
+            arrays.blur(source, sigma_wide) * 0.72
+            + arrays.blur(source, sigma_core) * 0.28
         )
         bloom = torch.clamp(bloom, 0.0, 1.0)
         percentile = torch.quantile(bloom.reshape(-1), 0.992)
@@ -9527,15 +10400,15 @@ def _apply_mt_scene_night_cuda(image, profile: AugmentationProfile, torch):
         x = x + bloom[:, :, None] * bloom_light_color * gain
 
     if iso_strength > 0.001:
-        gen = torch.Generator(device=device)
-        gen.manual_seed(int(getattr(profile, "seed", 42) or 42) + 1931)
+        # Same normal samples as the CPU reference, not a second RNG family.
+        rng = np.random.default_rng(int(getattr(profile, "seed", 42) or 42) + 1931)
         luma2 = torch.clamp(
             x[:, :, 0] * 0.114 + x[:, :, 1] * 0.587 + x[:, :, 2] * 0.299,
             0.0, 1.0,
         )
         noise_scale = (0.010 + 0.065 * iso_strength) * (0.45 + 0.90 * (1.0 - luma2))
-        mono = torch.randn(luma2.shape, generator=gen, device=device, dtype=torch.float32) * noise_scale
-        chroma = torch.randn(x.shape, generator=gen, device=device, dtype=torch.float32) * (noise_scale[:, :, None] * 0.45)
+        mono = torch.as_tensor(rng.standard_normal(tuple(luma2.shape)).astype('float32'), device=device) * noise_scale
+        chroma = torch.as_tensor(rng.standard_normal(tuple(x.shape)).astype('float32'), device=device) * (noise_scale[:, :, None] * 0.45)
         x = x + mono[:, :, None] + chroma
 
     return torch.clamp(x * 255.0, 0.0, 255.0).to(dtype=torch.uint8).cpu().numpy()
@@ -9846,27 +10719,104 @@ def _apply_mt_scene_rain_cuda(
     )
 
 
-def _apply_mt_scene_postprocess_cuda(image, profile: AugmentationProfile, *, seed: int):
+def _apply_mt_scene_postprocess_cuda(image, profile: AugmentationProfile, *, seed: int, backend="auto"):
+    profile = _effective_image_profile(profile)
+    if backend == "cpu":
+        return _apply_image_postprocess(image, profile, random.Random(seed)), "CPU/OpenCV/NumPy"
+    if _has_active_traffic_headlight(profile):
+        from .augmentation_compute import light_arrays, clear_light_cache
+        try:
+            with light_arrays(*image.shape[:2], backend=backend) as arrays:
+                out = _apply_image_postprocess(image, profile, random.Random(seed), light_arrays=arrays)
+                return out, "CUDA/Torch lights + CPU effects" if arrays.cuda else "CPU/OpenCV/NumPy"
+        except Exception as exc:
+            clear_light_cache()
+            logger.warning(f"Reflektory: CUDA niedostępna, obliczam pełny efekt na CPU: {exc}")
+            return _apply_image_postprocess(image, profile, random.Random(seed)), "CPU/OpenCV/NumPy (CUDA fallback)"
     if not _mt_scene_cuda_fastpath_eligible(profile):
         return _apply_image_postprocess(image, profile, random.Random(seed)), "CPU/OpenCV/NumPy"
     torch = get_torch_module()
     if torch is None or not torch.cuda.is_available():
         return _apply_image_postprocess(image, profile, random.Random(seed)), "CPU/OpenCV/NumPy"
     try:
-        out = _apply_mt_scene_night_cuda(image, profile, torch)
-        out = _apply_mt_scene_coarse_noise_cuda(out, profile, torch, seed)
-        out = _apply_mt_scene_rain_cuda(
-            out,
-            profile,
-            torch,
-            seed=seed + 17011,
-            collision_source=image,
-        )
-        return out, "CUDA/Torch scene fastpath"
+        from .augmentation_compute import light_arrays
+        with light_arrays(*image.shape[:2], backend=backend) as arrays:
+            renderer = (lambda raster, p: _apply_mt_scene_night_cuda(raster, p, torch)) if arrays.cuda else None
+            # Run the canonical sequence, including camera glare. The legacy
+            # standalone fastpath silently skipped that final effect.
+            out = _apply_image_postprocess(image, profile, random.Random(seed), night_renderer=renderer)
+            return out, "CUDA/Torch scene fastpath + CPU effects" if arrays.cuda else "CPU/OpenCV/NumPy"
     except Exception as exc:
         logger.debug(f"CUDA scene fastpath fallback CPU: {exc}")
         return _apply_image_postprocess(image, profile, random.Random(seed)), "CPU/OpenCV/NumPy (fallback)"
 
+
+
+def _plan_mz_work_area_series(dataset_dir, profile, rng, pool, source_limits,
+                              initial_generated_by_source, max_attempts, kpt_count, kpt_dim):
+    """Freeze native sampler decisions and geometric envelopes, without rendering.
+
+    A failed render does not introduce a new, unplanned transform. The ordinary
+    partial-output policy reports it. Seeds reproduce applied profiles from the
+    single base recipe, so the plan does not retain one large profile per item.
+    """
+    import io
+    from PIL import Image
+    from .resource_monitor import sample_system_memory
+    available=sample_system_memory().get('ram_available_mib')
+    estimate=profile.extra_count*4096+max_attempts*1024+len(pool)*2048
+    budget=min(64*1024**2,float(available)*1024**2*.15) if available is not None else 64*1024**2
+    if estimate>budget:
+        raise ValueError(f'Plan serii wymaga około {math.ceil(estimate/1024**2)} MiB. Zmniejsz liczbę wariantów lub zwolnij RAM; nie uruchomiono renderowania.')
+    plan=[];attempt_log=[];counts={};cache={};groups={};stop_reason=''
+    for attempt in range(1,max_attempts+1):
+        if len(plan)>=profile.extra_count:break
+        record=_select_balance_record(rng,pool,generated_by_source=counts,
+            initial_generated_by_source=initial_generated_by_source,source_limits=source_limits)
+        if record is None:
+            stop_reason='wyczerpano limit kandydatów albo kopii z jednego źródła';break
+        image_path=Path(record['image_path']);label_path=Path(record['label_path'])
+        key=str(record.get('source_key') or label_path.stem)
+        seed=int(rng.randint(1,2_147_483_647))
+        log=dict(attempt=attempt,source_image=image_path.relative_to(dataset_dir).as_posix(),seed=seed)
+        attempt_log.append(log)
+        source=None;applied=None
+        try:
+            identity=str(image_path)
+            if identity not in cache:
+                raw=image_path.read_bytes()
+                with Image.open(io.BytesIO(raw)) as header:w,h=header.size
+                objects=_parse_yolo_label(label_path,kpt_count=kpt_count,kpt_dim=kpt_dim)
+                if not objects:raise ValueError('Brak anotowanych znaków w źródle.')
+                cache[identity]=dict(size=(w,h),objects=objects,image_sha256=hashlib.sha256(raw).hexdigest(),
+                    label_sha256=hashlib.sha256(label_path.read_bytes()).hexdigest())
+            source=cache[identity];w,h=source['size']
+            applied=_jitter_augmentation_profile(profile,random.Random(seed),source_size=(w,h))
+            geometry=_mz_work_geometry(applied,w,h,seed,source['objects'])
+            # Validate this candidate before admitting it to the common envelope.
+            _resolve_mz_work_area(profile,(w,h),[geometry])
+            group=f'{w}x{h}'
+            groups.setdefault(group,dict(size=(w,h),geometries=[]))['geometries'].append(geometry)
+            plan.append(dict(record=record,seed=seed,group=group,source=source,attempt=attempt))
+            counts[key]=counts.get(key,0)+1
+            log.update(status='PLANNED',group=group,parameters=geometry['parameters'],
+                       bounds_px=geometry['bounds'],source_image_sha256=source['image_sha256'],
+                       source_label_sha256=source['label_sha256'])
+        except (ValueError,OSError) as exc:
+            log.update(status='REJECTED',phase='geometry_preflight',reason=str(exc))
+            if source is not None and applied is not None:
+                detail=geometry_failure_details(exc,applied,source['size'],source['objects'],seed)
+                detail['scope']='finite_series_candidate'
+                log['geometry_failure']=detail
+    areas={key:_resolve_mz_work_area(profile,value['size'],value['geometries'],scope='frozen_series')
+           for key,value in groups.items()}
+    payload=dict(schema='alpr.mz_work_area_plan.v1',groups=areas,attempts=attempt_log,
+        planned=len(plan),seed=profile.seed,max_attempts=max_attempts,
+        sampler='existing_pool_and_balance_sampler; successful_geometric_candidates_reserve_source_limits',
+        retry_policy='finite_preflight; render_failure_is_reported_without_unplanned_replacement',
+        profile_replay='base_profile + existing_jitter(seed); full_applied_profile_in_generated_entry',
+        stop_reason=stop_reason)
+    return plan,payload
 
 
 def augment_yolo_dataset_train_split(
@@ -9901,6 +10851,7 @@ def augment_yolo_dataset_train_split(
         "gpu_acceleration": False,
         "cuda_scene_fastpath_generated": 0,
         "opencv_threads": 0,
+        "rejection_reasons": {},
     }
 
     try:
@@ -9959,25 +10910,46 @@ def augment_yolo_dataset_train_split(
         return False, f"Nie udało się przygotować pipeline Albumentations: {exc}", stats
 
     label_dir = dataset_dir / "labels" / "train"
+    source_items=_geometry_source_items(dataset_dir)
     generated_files: list[dict] = []
     generated_by_source: dict[str, int] = {}
     reserved_stems = _collect_reserved_dataset_stems(dataset_dir)
 
     max_attempts = max(profile.extra_count * 10, profile.extra_count + len(pool) * 2)
+    planned=None;plan_index=0
+    if _profile_task_target(profile)=='char' and profile.mz_work_area_mode!='original':
+        try:
+            planned,work_plan=_plan_mz_work_area_series(dataset_dir,profile,rng,pool,source_limits,
+                initial_generated_by_source,max_attempts,kpt_count,kpt_dim)
+            stats['work_area_plan']=work_plan
+            for entry in work_plan['attempts']:
+                if entry['status']=='REJECTED':
+                    reason=entry['reason'];stats['rejection_reasons'][reason]=stats['rejection_reasons'].get(reason,0)+1
+                    stats['skipped']+=1
+            if callable(progress_callback):
+                sizes='; '.join(f"{key} → {area['output_size'][0]}×{area['output_size'][1]} px" for key,area in work_plan['groups'].items())
+                progress_callback(0,profile.extra_count,'Ustalony obszar serii: '+(sizes or 'brak poprawnych wariantów'))
+        except (ValueError,OSError) as exc:
+            stats.update(completion_status='NO_OUTPUT',stop_reason=str(exc))
+            payload=_build_augmentation_profile_payload(dataset_dir,profile,stats,[])
+            _write_manifest(dataset_dir,payload);_write_augmentation_profile_files(dataset_dir,payload)
+            return False,str(exc),stats
     attempts = 0
+    if planned is not None:stats['render_attempts']=[]
     while stats["generated"] < profile.extra_count and attempts < max_attempts:
         attempts += 1
         if callable(progress_callback):
             progress_callback(stats["generated"], profile.extra_count, "augmentacja")
 
-        selected_record = _select_balance_record(
-            rng,
-            pool,
-            generated_by_source=generated_by_source,
-            initial_generated_by_source=initial_generated_by_source,
-            source_limits=source_limits,
-        )
+        if planned is not None:
+            selected_record=planned[plan_index]['record'] if plan_index<len(planned) else None
+        else:
+            selected_record=_select_balance_record(rng,pool,generated_by_source=generated_by_source,
+                initial_generated_by_source=initial_generated_by_source,source_limits=source_limits)
         if selected_record is None:
+            if planned is not None:
+                stats['stop_reason']=stats['work_area_plan']['stop_reason'] or 'zakończono skończony plan; brak zastępowania odrzuconych wariantów'
+                break
             stats["stop_reason"] = (
                 "source_reuse_safety_limit"
                 if bool(stats.get("balance_plan_enabled"))
@@ -9987,15 +10959,37 @@ def augment_yolo_dataset_train_split(
         image_path = Path(selected_record["image_path"])
         label_path = Path(selected_record["label_path"])
         source_key = str(selected_record.get("source_key") or label_path.stem)
-        sample_seed = int(rng.randint(1, 2_147_483_647))
-        sample_profile = _jitter_augmentation_profile(profile, random.Random(sample_seed))
-        image = cv2.imread(str(image_path))
+        planned_item=planned[plan_index] if planned is not None else None
+        plan_index+=1
+        sample_seed = planned_item['seed'] if planned_item else int(rng.randint(1, 2_147_483_647))
+        render_record=None
+        if planned_item:
+            render_record=dict(planned_attempt=planned_item['attempt'],seed=sample_seed,
+                source_image=image_path.relative_to(dataset_dir).as_posix(),status='NOT_SAVED')
+            stats['render_attempts'].append(render_record)
+        try:
+            image_bytes=image_path.read_bytes()
+            if planned_item and (hashlib.sha256(image_bytes).hexdigest()!=planned_item['source']['image_sha256']
+                    or hashlib.sha256(label_path.read_bytes()).hexdigest()!=planned_item['source']['label_sha256']):
+                stats['stop_reason']='Źródło lub anotacje zmieniły się po przygotowaniu planu. Przerwano generowanie.'
+                break
+        except OSError as exc:
+            stats['stop_reason']=f'Nie można odczytać zaplanowanego źródła: {image_path.name}: {exc}'
+            break
+        image = cv2.imdecode(np.frombuffer(image_bytes,np.uint8),cv2.IMREAD_COLOR)
         if image is None:
             stats["skipped"] += 1
             continue
 
+        sampling_decisions={}
+        sample_profile = _jitter_augmentation_profile(profile, random.Random(sample_seed),source_size=(image.shape[1],image.shape[0]),receipt=sampling_decisions)
         height, width = image.shape[:2]
-        objects = _parse_yolo_label(label_path, kpt_count=kpt_count, kpt_dim=kpt_dim)
+        try:
+            objects = _parse_yolo_label(label_path, kpt_count=kpt_count, kpt_dim=kpt_dim)
+        except ValueError as exc:
+            stats['rejection_reasons'][str(exc)]=stats['rejection_reasons'].get(str(exc),0)+1
+            stats['skipped']+=1
+            continue
         if not objects:
             stats["skipped"] += 1
             continue
@@ -10010,25 +11004,19 @@ def augment_yolo_dataset_train_split(
             height=height,
         )
 
+        source_item=source_items.get(image_path.relative_to(dataset_dir).as_posix(),{})
         try:
-            if _profile_has_geometry_effect(sample_profile):
-                transform = _build_transform(sample_profile, has_keypoints=has_keypoints)
-                _seed_transform(transform, sample_seed)
-                augmented = transform(
-                    image=image,
-                    bboxes=bboxes,
-                    class_labels=class_labels,
-                    keypoints=keypoints if has_keypoints else [],
-                )
+            if _profile_task_target(sample_profile)=='char':
+                augmented=_render_mz_sample(image,objects,sample_profile,sample_seed,
+                    source_item=source_item,has_keypoints=has_keypoints,include_debug=False,
+                    work_area=stats['work_area_plan']['groups'][planned_item['group']] if planned_item else None)
             else:
-                augmented = {
-                    "image": image,
-                    "bboxes": bboxes,
-                    "class_labels": class_labels,
-                    "keypoints": keypoints if has_keypoints else [],
-                }
+                augmented=_apply_annotated_geometry(image,objects,sample_profile,sample_seed,
+                    source_item=source_item,has_keypoints=has_keypoints)
         except Exception as exc:
             logger.debug(f"Augmentacja pominięta dla {image_path.name}: {exc}")
+            if render_record is not None:render_record.update(status='REJECTED',reason=str(exc))
+            stats['rejection_reasons'][str(exc)]=stats['rejection_reasons'].get(str(exc),0)+1
             stats["skipped"] += 1
             continue
 
@@ -10042,47 +11030,50 @@ def augment_yolo_dataset_train_split(
             stats["skipped"] += 1
             continue
 
-        label_lines = _format_augmented_labels(
-            bboxes=augmented_bboxes,
-            class_labels=augmented_labels,
-            keypoints=augmented_keypoints,
-            visibility_groups=visibility_groups,
-            width=width,
-            height=height,
-            kpt_count=kpt_count,
-            kpt_dim=kpt_dim,
-        )
+        try:
+            label_lines = _format_augmented_labels(
+                bboxes=augmented_bboxes, class_labels=augmented_labels, keypoints=augmented_keypoints,
+                visibility_groups=visibility_groups, width=augmented['image'].shape[1], height=augmented['image'].shape[0],
+                kpt_count=kpt_count, kpt_dim=kpt_dim)
+        except ValueError as exc:
+            if render_record is not None:render_record.update(status='REJECTED_LABEL',reason=str(exc))
+            stats['rejection_reasons'][str(exc)]=stats['rejection_reasons'].get(str(exc),0)+1
+            stats['skipped']+=1
+            continue
         if not label_lines:
             stats["skipped"] += 1
             continue
 
         out_img, out_lbl = _unique_augmented_paths(image_path, label_dir, stats["generated"] + 1, reserved_stems)
-        augmented_image = _apply_albumentations_image_effects(
-            augmented["image"],
-            sample_profile,
-            seed=(sample_seed + 31337) % 2_147_483_647,
-        )
-        post_seed = (sample_seed + 7919) % 2_147_483_647 or 1
-        augmented_image, backend_used = _apply_mt_scene_postprocess_cuda(
-            augmented_image,
-            sample_profile,
-            seed=post_seed,
-        )
+        if _profile_task_target(sample_profile) == 'char':
+            augmented_image = augmented['image']
+            backend_used = 'CPU/OpenCV/NumPy'
+        else:
+            augmented_image = _apply_albumentations_image_effects(
+                augmented["image"], sample_profile, seed=(sample_seed + 31337) % 2_147_483_647)
+            post_seed = (sample_seed + 7919) % 2_147_483_647 or 1
+            augmented_image, backend_used = _apply_mt_scene_postprocess_cuda(
+                augmented_image, sample_profile, seed=post_seed)
         if backend_used.startswith("CUDA/"):
             stats["cuda_scene_fastpath_generated"] = int(
                 stats.get("cuda_scene_fastpath_generated", 0) or 0
-            ) + 1
+            ) + int("scene fastpath" in backend_used)
             stats["gpu_acceleration"] = True
-            stats["execution_backend"] = "CUDA/Torch scene fastpath + CPU I/O/labels"
+            stats["execution_backend"] = backend_used + " + CPU I/O/labels"
         elif not bool(stats.get("gpu_acceleration")):
             stats["execution_backend"] = backend_used
+        stats.setdefault("execution_backends", {})[backend_used] = stats.get("execution_backends", {}).get(backend_used, 0) + 1
         if not cv2.imwrite(str(out_img), augmented_image):
+            if render_record is not None:render_record.update(status='WRITE_FAILED',reason='Nie zapisano rastra wynikowego.')
             stats["skipped"] += 1
             continue
         out_lbl.write_text("\n".join(label_lines) + "\n", encoding="utf-8")
+        if render_record is not None:render_record.update(status='SAVED',image=out_img.relative_to(dataset_dir).as_posix())
 
         stats["generated"] += 1
         generated_by_source[source_key] = int(generated_by_source.get(source_key, 0) or 0) + 1
+        from ..ranking.scene_classification import source_sha
+        source_photo_sha=augmented['geometry'].get('source_photo_sha256') or source_sha(source_item) or None
         generated_files.append(
             {
                 "image": str(out_img.relative_to(dataset_dir)),
@@ -10091,11 +11082,26 @@ def augment_yolo_dataset_train_split(
                 "source_label": str(label_path.relative_to(dataset_dir)),
                 "source_key": source_key,
                 "augmentation_seed": sample_seed,
+                "planned_attempt": planned_item['attempt'] if planned_item else attempts,
+                "applied_profile": asdict(_effective_image_profile(sample_profile)),
+                "sampling": sampling_receipt(profile,sample_profile,(width,height),sampling_decisions),
+                "execution_backend": backend_used,
                 "randomness_mode": randomness_mode,
+                "source_image_sha256": hashlib.sha256(image_bytes).hexdigest(),
+                "source_photo_sha256": source_photo_sha,
+                "source_photo_identity": "RECORDED_SOURCE_SHA" if source_photo_sha else "NOT_RECORDED; see immediate parent artifact SHA and lineage",
+                "source_label_sha256": hashlib.sha256(label_path.read_bytes()).hexdigest(),
+                "output_image_sha256": hashlib.sha256(out_img.read_bytes()).hexdigest(),
+                "output_label_sha256": hashlib.sha256(out_lbl.read_bytes()).hexdigest(),
+                "geometry": augmented['geometry'],
+                "material_origin": "synthetic",
+                "introduced_properties": {"scope":"augmentation_only_not_source_scene_tags",
+                    "scale":sample_profile.geometry_scale,"translation_xy":[sample_profile.geometry_translate_x,sample_profile.geometry_translate_y],"rotation_degrees":sample_profile.rotation_limit,"perspective_horizontal":sample_profile.perspective_horizontal,
+                    "perspective_vertical":sample_profile.perspective_vertical,"detail_scale":sample_profile.detail_scale},
             }
         )
 
-    stats["attempts"] = attempts
+    stats["attempts"] = len(stats['work_area_plan']['attempts']) if planned is not None else attempts
     if stats["generated"] < profile.extra_count and not str(stats.get("stop_reason") or "").strip():
         stats["stop_reason"] = "wyczerpano limit prób bez uzyskania żądanej liczby obrazów"
     stats["train_after"] = stats["train_before"] + stats["generated"]
@@ -10104,6 +11110,23 @@ def augment_yolo_dataset_train_split(
         key: int(initial_generated_by_source.get(key, 0) or 0) + int(generated_by_source.get(key, 0) or 0)
         for key in sorted(set(initial_generated_by_source) | set(generated_by_source))
     }
+    ok, message = _finalize_train_augmentation_result(stats, profile.extra_count)
+    refused=[row.get('geometry_failure',{}) for row in stats.get('work_area_plan',{}).get('attempts',[])]
+    sizes=[row['fitted_size'] for row in refused if 'fit' in row.get('actions',[])]
+    if sizes:
+        needed=[max(size[axis] for size in sizes) for axis in (0,1)]
+        sources=[row['source_size'] for row in refused if row.get('source_size')]
+        try:
+            _check_mz_work_area_memory(*needed,[max(size[axis] for size in sources) for axis in (0,1)])
+            stats['work_area_recovery']=dict(required_size=needed,scope='examined_finite_candidates',
+                actions=['fit','auto'],automatic_change=False)
+            message+=(f' Za mały obszar własny dla części próbek. Sprawdzone próby wymagają co najmniej '
+                      f'{needed[0]}×{needed[1]} px. W edytorze zwiększ W×H albo wybierz obszar Automatyczny; parametry efektów pozostają bez zmian.')
+        except ValueError as limit:
+            stats['work_area_recovery']=dict(required_size=needed,actions=[],reason=str(limit))
+            message+=' Wspólny obszar własny nie spełnia ograniczeń zasobów: '+str(limit)
+    stats['completion_ok']=bool(ok)
+    stats['completion_status']='COMPLETED' if ok else 'PARTIAL' if stats['generated'] else 'NO_OUTPUT'
     profile_payload = _build_augmentation_profile_payload(dataset_dir, profile, stats, generated_files)
     _write_manifest(dataset_dir, profile_payload)
     _write_augmentation_profile_files(dataset_dir, profile_payload)
@@ -10111,12 +11134,4 @@ def augment_yolo_dataset_train_split(
     if callable(progress_callback):
         progress_callback(stats["generated"], profile.extra_count, "augmentacja zakończona")
 
-    ok, message = _finalize_train_augmentation_result(stats, profile.extra_count)
-    stats["completion_ok"] = bool(ok)
-    if ok:
-        stats["completion_status"] = "COMPLETED"
-    elif int(stats.get("generated", 0) or 0) > 0:
-        stats["completion_status"] = "PARTIAL"
-    else:
-        stats["completion_status"] = "NO_OUTPUT"
     return ok, message, stats

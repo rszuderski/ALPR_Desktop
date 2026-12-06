@@ -7,6 +7,8 @@ The function intentionally keeps the original method body shape and binds
 keeps widget/state interactions in one place while reducing the main tab file.
 """
 
+from ..workflow_context import resolve_work_context
+
 import json
 import random
 import re
@@ -625,7 +627,7 @@ def run_preset_ranking(host) -> None:
                 if session_token != self._project_reset_token:
                     return
 
-                if self._step3_linear_mode and CAMPAIGN.get_active_project_name():
+                if self._step3_linear_mode and resolve_work_context(host).project:
                     self.unlock_dataset_subtab()
 
                 if not ranking_state["error"]:

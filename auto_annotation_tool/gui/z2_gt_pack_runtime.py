@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from ..campaign_manager import CAMPAIGN
+from ..workflow_context import resolve_work_context
 from ..config import SESSION, logger
 from ..gt_pack import (
     ALPRGTPack,
@@ -51,9 +52,9 @@ def _path_key(path):
 
 
 
-def _active_project_root() -> Path | None:
+def _active_project_root(host) -> Path | None:
     try:
-        name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        name = resolve_work_context(host).project
         root = CAMPAIGN.get_active_project_root_dir() if name else None
     except Exception:
         root = None
@@ -117,7 +118,7 @@ def _default_project_working_pack(
 
 
 def _load_mount_payload(host) -> dict:
-    project_root = _active_project_root()
+    project_root = _active_project_root(host)
     if project_root is not None:
         path = _mount_config_path(project_root)
         if path.exists():
@@ -170,7 +171,7 @@ def _load_mount_payload(host) -> dict:
 
 
 def _persist_mount_payload(host) -> None:
-    project_root = _active_project_root()
+    project_root = _active_project_root(host)
     sources = [
         Path(path)
         for path in list(
@@ -219,8 +220,8 @@ def _persist_mount_payload(host) -> None:
         logger.debug("Nie udało się zapisać mountów GT Pack: %s", exc)
 
 
-def _mount_context_key() -> str:
-    project_root = _active_project_root()
+def _mount_context_key(host=None) -> str:
+    project_root = _active_project_root(host)
     if project_root is None:
         return "free"
     return f"project:{_path_key(project_root)}"
@@ -234,7 +235,7 @@ def _ensure_mount_config_loaded(host) -> None:
     Explicit values injected before the first load remain authoritative, while a
     context switch always reloads the proper project/session payload.
     """
-    context_key = _mount_context_key()
+    context_key = _mount_context_key(host)
     loaded = bool(getattr(host, "_z2_gt_mount_config_loaded", False))
     loaded_key = str(getattr(host, "_z2_gt_mount_context_key", "") or "")
     # Backward compatibility: callers/tests from the pre-context runtime may
@@ -373,7 +374,7 @@ def get_working_gt_pack_path(
         )
     if explicit is None:
         explicit = _default_project_working_pack(
-            _active_project_root()
+            _active_project_root(host)
         )
         if explicit is not None:
             host._z2_gt_working_pack_path = str(explicit)
@@ -425,7 +426,7 @@ def set_gt_pack_mounts(
         else ""
     )
     host._z2_gt_mount_config_loaded = True
-    host._z2_gt_mount_context_key = _mount_context_key()
+    host._z2_gt_mount_context_key = _mount_context_key(host)
     invalidate_gt_pack_status_cache(host)
     if persist:
         _persist_mount_payload(host)

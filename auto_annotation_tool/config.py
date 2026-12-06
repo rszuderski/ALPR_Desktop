@@ -117,7 +117,6 @@ def resolve_runtime_device(device: str | int | None = "auto") -> str | int:
     if raw.isdigit():
         return int(raw)
     return device or "cpu"
-    logger.debug(f"Ultralytics/PyTorch pominięty podczas startu GUI: {e}")
 
 try:
     import cv2
@@ -147,7 +146,7 @@ class Config:
     """Centralna konfiguracja aplikacji."""
     
     # Wersja
-    VERSION: str = "1.0.0-dyplom"
+    VERSION: str = "4.5"
     APP_NAME: str = "ALPR Desktop"
 
     # Progi kampanii

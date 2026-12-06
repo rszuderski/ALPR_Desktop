@@ -9,6 +9,8 @@ Pomost datasetowy pozostaje tylko na potrzeby kampanii.
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 import os
 import queue
@@ -236,7 +238,7 @@ class TrainingTab:
 
     def _on_app_close(self, event=None):
         """Persist an interrupted campaign Z4 session when the app is closed from this card."""
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return
         try:
             selected_tab = str(self.parent.select() or "")
@@ -849,7 +851,7 @@ class TrainingTab:
         return Path(CONFIG.get_training_runs_dir(target))
 
     def _rebind_free_mode_training_storage(self, target: str | None = None, reload_history: bool = True):
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(self).project:
             return
 
         normalized_target = CONFIG.normalize_task_target(target or getattr(self, "_step4_dataset_mode", "char"))
@@ -888,7 +890,7 @@ class TrainingTab:
                 return str(path_like)
 
     def _get_training_dataset_hint_text(self) -> str:
-        campaign_active = bool(CAMPAIGN.get_active_project_name())
+        campaign_active = bool(resolve_work_context(self).project)
         selected_target = self._get_selected_training_target()
         workspace_dir = self._format_workspace_relative_path(CONFIG.get_datasets_dir(selected_target))
 
@@ -946,7 +948,6 @@ class TrainingTab:
     def _build_training_dataset_quality_summary(self) -> dict:
         target = self._get_selected_training_target()
         normalized_target = CONFIG.normalize_task_target(target)
-        thresholds = self._get_training_dataset_quality_thresholds(target)
         dataset_yaml = self._resolve_training_dataset_yaml_path()
         if dataset_yaml is None:
             return {
@@ -955,9 +956,7 @@ class TrainingTab:
                 "tone": "muted",
                 "status": "Wybierz wariant",
                 "rows": [
-                    ("Status", "Nie wybrano aktywnego wariantu splitu."),
-                    ("Co zrobić", "Wybierz wariant z listy albo wróć do PZ1 i utwórz nowy split."),
-                    ("Po wyborze", "Pokażemy liczebność train / val / test oraz ocenę próbki."),
+                    ("Wybór", "Wybierz wariant przygotowany w PZ1."),
                 ],
             }
 
@@ -975,65 +974,14 @@ class TrainingTab:
         train_images = int(profile.get("train_images", 0) or 0)
         val_images = int(profile.get("val_images", 0) or 0)
         test_images = int(profile.get("test_images", 0) or 0)
-        total_images = int(profile.get("total_images", 0) or 0)
         total_objects = int(profile.get("total_objects", 0) or 0)
-        created_at = str(profile.get("created_at") or "").strip()
-
-        min_ready = (
-            total_images >= int(thresholds["min_images"])
-            and train_images >= int(thresholds["min_train"])
-            and val_images >= int(thresholds["min_val"])
-            and total_objects >= int(thresholds["min_objects"])
-        )
-        recommended_ready = (
-            total_images >= int(thresholds["recommended_images"])
-            and train_images >= int(thresholds["recommended_train"])
-            and val_images >= int(thresholds["recommended_val"])
-            and total_objects >= int(thresholds["recommended_objects"])
-        )
-
-        if normalized_target == "plate":
-            quality_info = CONFIG.describe_yolo_pose_dataset_quality(total_objects)
-        else:
-            quality_info = CONFIG.describe_yolo_char_dataset_quality(
-                perfect_plates=total_images,
-                char_boxes=total_objects,
-            )
-        quality_label = str(quality_info.get("label", "SŁABY") or "SŁABY").strip()
-        if recommended_ready:
-            tone = "success"
-            status = f"{quality_label}. Materiał wygląda sensownie do treningu."
-            next_step = "Możesz rozpocząć trening albo wrócić do PZ1, jeśli chcesz przygotować inny wariant."
-        elif min_ready:
-            tone = "warning"
-            status = f"{quality_label}. Wystarczy do testowego startu, ale warto powiększyć zbiór."
-            next_step = "Trening jest możliwy, jednak lepszy efekt da większa próbka lub augmentacja."
-        else:
-            tone = "danger"
-            status = f"{quality_label}. Dataset jest za mały na sensowny trening."
-            next_step = "Wróć do PZ1 i przygotuj większy wariant albo zwiększ pulę danych."
-
-        if normalized_target == "plate":
-            sample_text = f"{total_images} obrazów wejściowych"
-            object_row = ("Tablice w anotacjach", f"{total_objects} tablic")
-        else:
-            sample_text = f"{total_images} wyodrębnionych tablic"
-            object_row = ("Boxy znaków", f"{total_objects} boxów znaków")
-
+        composition = z4_training_metrics.dataset_composition_summary(self, dataset_yaml.parent)
         rows = [
-            ("Próbka", f"{sample_text} | {object_row[1]}"),
-            ("Split", f"train {train_images} | val {val_images} | test {test_images}"),
-            ("Utworzono", created_at or "-"),
-            ("Ocena", status),
-            ("Sugestia", next_step),
+            ("Materiał", ("MT — fotografie, " if normalized_target == "plate" else "MZ — wycinki tablic, ") + f"{total_objects} anotacji"),
+            ("Podział", f"train {train_images} | val {val_images} | test {test_images}"),
+            ("Skład train", composition),
         ]
-        return {
-            "visible": True,
-            "title": "Podsumowanie materiału",
-            "tone": tone,
-            "status": status,
-            "rows": rows,
-        }
+        return dict(visible=True, title="Materiał do treningu", tone="muted", status="Wybrano materiał", rows=rows)
 
     def _get_preferred_models_dir(self, target: str | None = None) -> Path:
         normalized_target = CONFIG.normalize_task_target(target or self._get_selected_training_target())
@@ -1066,7 +1014,7 @@ class TrainingTab:
             pass
 
     def _get_selected_training_target(self) -> str:
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(self).project:
             target = self.get_campaign_training_target()
             return target if target in ("char", "plate") else "char"
 
@@ -1074,7 +1022,7 @@ class TrainingTab:
         return target if target in ("char", "plate") else "char"
 
     def _get_locked_campaign_training_target(self) -> str | None:
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return None
 
         target = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
@@ -1086,7 +1034,7 @@ class TrainingTab:
         return value == TrainingStatus.COMPLETED.value
 
     def _get_campaign_history_for_finish_recovery(self) -> TrainingHistory | None:
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return None
 
         runs_dir = CAMPAIGN.get_dir("runs")
@@ -1236,7 +1184,7 @@ class TrainingTab:
         return labels.get(normalized, "Inny")
 
     def _get_training_scope_hint_text(self) -> str:
-        campaign_active = bool(CAMPAIGN.get_active_project_name())
+        campaign_active = bool(resolve_work_context(self).project)
         selected_target = self._get_selected_training_target()
         selected_label = self._format_training_target_label(selected_target)
         try:
@@ -1382,7 +1330,7 @@ class TrainingTab:
             try:
                 if show_custom_row:
                     if not str(custom_row.winfo_manager()):
-                        custom_row.pack(fill=tk.X, padx=10, pady=(0, 9), after=base_combo)
+                        custom_row.pack(fill=tk.X, padx=10, pady=(0, 9), after=getattr(self,'training_model_choice_row',base_combo))
                 else:
                     custom_row.pack_forget()
             except Exception:
@@ -2343,7 +2291,7 @@ class TrainingTab:
         intro_label = getattr(self, "train_dataset_intro_lbl", None)
         if intro_label is not None:
             try:
-                if bool(CAMPAIGN.get_active_project_name()):
+                if bool(resolve_work_context(self).project):
                     text = "Wariant splitu wynika z pracy w bramce. Możesz go zmienić, jeśli chcesz trenować na innym przygotowanym zbiorze."
                 else:
                     text = "Wybierz wariant datasetu przygotowany w PZ1. Trening użyje części train, a walidacja części val."
@@ -2383,7 +2331,9 @@ class TrainingTab:
         if warning_label is not None:
             warning_text = self._get_pose_dataset_size_warning()
             try:
-                warning_label.configure(text=warning_text)
+                # The full explanation remains in the existing validation/log path.
+                # Keep the preparation form focused on the observed limitation.
+                warning_label.configure(text=warning_text.splitlines()[0] if warning_text else "")
             except Exception:
                 pass
 
@@ -3098,24 +3048,6 @@ class TrainingTab:
                 pass
         return
 
-        if self._step4_train_log_visible:
-            if hasattr(self, "step4_train_log_host"):
-                try:
-                    self.step4_train_log_host.grid()
-                except Exception:
-                    pass
-            self.step4_train_log_frame.pack(fill=tk.BOTH, expand=False)
-            if hasattr(self, "btn_toggle_step4_train_log"):
-                self.btn_toggle_step4_train_log.configure(text="Ukryj terminal")
-        else:
-            self.step4_train_log_frame.pack_forget()
-            if hasattr(self, "step4_train_log_host"):
-                try:
-                    self.step4_train_log_host.grid_remove()
-                except Exception:
-                    pass
-            if hasattr(self, "btn_toggle_step4_train_log"):
-                self.btn_toggle_step4_train_log.configure(text="Pokaż terminal")
 
     def _toggle_step4_train_log(self):
         try:

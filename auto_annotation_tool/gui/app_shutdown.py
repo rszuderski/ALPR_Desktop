@@ -221,12 +221,12 @@ def _on_closing(self):
         # In particular, destroying a Toplevel bypasses WM_DELETE_WINDOW.
         self.root._alpr_tools_closing = True
         presenter = getattr(self.root, "_alpr_final_presentation", None)
-        self.root._alpr_pending_phone_close = False
+        self.root._alpr_pending_phone_close = presenter is not None and not presenter.closed
         if presenter is not None and not presenter.closed:
-            if presenter._close() is False:
-                if getattr(presenter, '_phone_wait', False):self.root._alpr_pending_phone_close = True
-                else:raise OSError("Wyświetlarka nie potwierdziła zapisu. Sprawdź komunikat w jej oknie.")
-        _wait_for_integrated_tools(self, time.monotonic() + (210 if self.root._alpr_pending_phone_close else 60))
+            presenter._close()
+        # A camera request, restoration and native STOP all finish asynchronously.
+        # A pending close is not a failed save; keep dispatching their Tk callbacks.
+        _wait_for_integrated_tools(self, time.monotonic() + 210)
     except Exception as exc:
         _tool_close_failed(self, exc)
 
@@ -245,24 +245,23 @@ def _wait_for_integrated_tools(self, deadline):
     try:
         if getattr(self.root, '_alpr_pending_phone_close', False):
             presenter=getattr(self.root, '_alpr_final_presentation', None)
-            if presenter is not None and not presenter.closed and presenter._close() is False:
-                if not getattr(presenter, '_phone_wait', False):raise OSError('Nie zapisano dziennika wyświetlarki.')
-                if time.monotonic()>=deadline:raise TimeoutError('Nie potwierdzono zakończenia zapisu telefonu.')
+            if presenter is not None and not presenter.closed:
+                if getattr(presenter, '_close_error', None):raise OSError(presenter._close_error)
+                if time.monotonic()>=deadline:raise TimeoutError('Wyświetlarka nadal kończy operację lub zapis telefonu. Nie zamknięto Desktopu; poczekaj na jej wynik i ponów zamknięcie.')
+                self.update_status('Zamykam Wyświetlarkę — czekam na zakończenie operacji i zapis…')
                 self.root.after(100,lambda:_wait_for_integrated_tools(self,deadline));return
             self.root._alpr_pending_phone_close=False
+        if not sorter_bridge.request_close():
+            if time.monotonic()>=deadline:raise TimeoutError('Sortownia nadal zapisuje projekt lub szkic. Desktop pozostaje otwarty; sprawdź komunikat zapisu w Sortowni.')
+            self.update_status('Zamykam Sortownię — czekam na zapis projektu i szkicu…')
+            self.root.after(100,lambda:_wait_for_integrated_tools(self,deadline));return
         phone=getattr(self.root,'_alpr_phone_connection',None)
         if phone is not None and not phone.shutdown():
             if time.monotonic()>=deadline:raise TimeoutError('Konektor telefonu nie zakończył zamykania.')
             self.root.after(100,lambda:_wait_for_integrated_tools(self,deadline))
             return
-        if sorter_bridge.request_close():
-            if phone is not None:phone.finish_shutdown()
-            _finish_closing(self)
-            return
-        if time.monotonic() >= deadline:
-            raise TimeoutError("Sortownia nie zakończyła zamykania. Sprawdź jej komunikat zapisu i ponów zamknięcie Desktopu.")
-        self.update_status("Zamykam Sortownię — czekam na zapis projektu i szkicu…")
-        self.root.after(100, lambda: _wait_for_integrated_tools(self, deadline))
+        if phone is not None:phone.finish_shutdown()
+        _finish_closing(self)
     except Exception as exc:
         _tool_close_failed(self, exc)
 

@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Z2 model selection and auto-annotation scope helpers extracted from tab_annotation.py."""
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import json
@@ -423,7 +425,7 @@ def _apply_character_model_selection(self):
 
     try:
         from ..campaign_manager import CAMPAIGN
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(self).project:
             CAMPAIGN.set_global_model("char", effective_path)
             try:
                 campaign_tab = getattr(self.app, "tabs", {}).get("campaign")
@@ -552,7 +554,7 @@ def _get_campaign_project_plate_model_path(self) -> Path | None:
         return None
     try:
         from ..campaign_manager import CAMPAIGN
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return None
         raw_value = str(CAMPAIGN.get_global_model("plate") or "").strip()
     except Exception:
@@ -627,7 +629,7 @@ def _iter_plate_training_history_files(self) -> list[Path]:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
         if active_project:
             project_root = CAMPAIGN.get_project_root(active_project)
             if project_root is not None:
@@ -2059,7 +2061,7 @@ def _build_annotation_input_subset_dir(
     if not self._is_free_mode_session_context():
         try:
             from ..campaign_manager import CAMPAIGN
-            project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+            project_name = str(resolve_work_context(self).project or "").strip()
             staging_root = CAMPAIGN.get_staging_dir("auto_ann")
             if project_name and staging_root is not None:
                 iter_num = int(CAMPAIGN.get_current_iteration_num() or 1)

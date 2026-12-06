@@ -31,7 +31,7 @@ def crop_identity(item: dict) -> str:
 
 def source_group_id(item: dict) -> str:
     provenance = item.get("provenance") or {}
-    for name, value in [("dataset_group", item.get("dataset_group")),
+    for name, value in [("dataset_group", item.get("dataset_group") or provenance.get('dataset_group')),
         ("session_group", item.get("session_group") or provenance.get("session_group")),
         ("source_image_id", provenance.get("source_image_id"))]:
         if value is not None and str(value).strip():
@@ -44,6 +44,26 @@ def relative_path(value) -> str:
     if not str(value or "") or path.is_absolute() or ".." in path.parts or ":" in str(path):
         raise ValueError("Manifest paths must be relative and contained in the dataset")
     return path.as_posix()
+
+
+def connected_source_group_ids(items):
+    """Resolve existing dataset/session/scene relations transitively."""
+    parent={};keys=[]
+    def find(k):
+        parent.setdefault(k,k)
+        if parent[k]!=k:parent[k]=find(parent[k])
+        return parent[k]
+    for item in items:
+        p=item.get('provenance') or {}
+        identifiers=[k+':'+str(v).strip() for k,v in (
+            ('dataset_group',item.get('dataset_group') or p.get('dataset_group')),
+            ('session_group',item.get('session_group') or p.get('session_group')),
+            ('source_image_id',p.get('source_image_id'))) if v and str(v).strip()]
+        identifiers=identifiers or [source_group_id(item)]
+        first=identifiers[0];keys.append(first)
+        for key in identifiers:
+            left,right=find(first),find(key);parent[max(left,right)]=min(left,right)
+    return [find(k) for k in keys]
 
 
 def assignment_sha256(manifest: dict) -> str:
@@ -64,7 +84,20 @@ def build_group_assignment(source_manifest: dict, *, source_dataset_id: str,
     prepared = []
     identities = set()
     names = set()
-    for item in items:
+    scene_groups={}
+    declared_splits=defaultdict(set)
+    connected=connected_source_group_ids(items)
+    for item,group in zip(items,connected):
+        provenance=item.get('provenance') or {}
+        scene=provenance.get('source_image_id')
+        if scene:
+            if scene in scene_groups and scene_groups[scene]!=group:
+                raise ValueError('Sprzeczne grupy wycinków tej samej fotografii: '+str(scene))
+            scene_groups[scene]=group
+        if item.get('split') in ('train','val','test'):
+            declared_splits[group].add(item['split'])
+            if len(declared_splits[group])>1:
+                raise ValueError('Grupa ma sprzeczne przypisania do splitów: '+group)
         identity = crop_identity(item)
         if identity in identities:
             raise ValueError("Duplicate source crop identity: " + identity)
@@ -75,8 +108,8 @@ def build_group_assignment(source_manifest: dict, *, source_dataset_id: str,
             raise ValueError("Ambiguous source image basename")
         names.add(PurePosixPath(image).name)
         prepared.append({"crop_identity": identity, "source_pid": item.get("source_pid") or item.get("pid"),
-            "source_item_id": item.get("pid"), "group_id": source_group_id(item),
-            "dataset_group": source_group_id(item), "source_image_path": image, "source_label_path": label})
+            "source_item_id": item.get("pid"), "group_id": group,
+            "dataset_group": group, "source_image_path": image, "source_label_path": label})
     prepared.sort(key=lambda row: row["crop_identity"])
     splits, image_counts = build_split_entries(prepared, ratios, shuffle_seed=seed)
     rows = []
@@ -95,7 +128,7 @@ def build_group_assignment(source_manifest: dict, *, source_dataset_id: str,
         "source_dataset_id": source_dataset_id, "source_manifest_sha256": source_manifest_sha256,
         "source_contract_sha256": str(source_manifest.get("gold_source_contract_sha256") or ""),
         "seed": int(seed), "ratios": dict(ratios), "grouping_schema": GROUPING_SCHEMA,
-        "grouping_priority": list(GROUPING_PRIORITY), "items": rows, "counts": counts}
+        "grouping_priority": list(GROUPING_PRIORITY), "grouping_policy":"connected_source_relations_v2", "items": rows, "counts": counts}
     manifest["assignment_sha256"] = assignment_sha256(manifest)
     result = validate_group_assignment(manifest, source_manifest=source_manifest)
     if not result["ok"]:
@@ -138,13 +171,15 @@ def validate_group_assignment(manifest: dict, *, source_manifest: dict | None = 
     unexpected = []
     if source_manifest is not None:
         expected = {crop_identity(item): item for item in source_manifest.get("items") or []}
+        expected_groups={crop_identity(item):group for item,group in zip(source_manifest.get('items') or [],
+            connected_source_group_ids(source_manifest.get('items') or []))} if manifest.get('grouping_policy')=='connected_source_relations_v2' else {}
         missing = sorted(set(expected)-set(seen))
         unexpected = sorted(set(seen)-set(expected))
         if missing or unexpected or len(expected)!=len(source_manifest.get("items") or []):
             errors.append("Assignment is not an exact partition of the source")
         for row in manifest.get("items") or []:
             item = expected.get(row.get("crop_identity"))
-            if item and row.get("group_id")!=source_group_id(item):
+            if item and row.get("group_id")!=expected_groups.get(crop_identity(item),source_group_id(item)):
                 errors.append("Group identity differs from source contract")
     counts = {"groups_total":len(groups)}
     for split in ["train","val","test"]:

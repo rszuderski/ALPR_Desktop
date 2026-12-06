@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 from pathlib import Path
 import tkinter as tk
@@ -306,7 +308,7 @@ def _open_pz2_add_images_at(host, *, context: dict) -> bool:
     try:
         annotation_tab._campaign_graph_entry_context = dict(review_context)
         annotation_tab._campaign_context_project_name = str(
-            CAMPAIGN.get_active_project_name() or ""
+            resolve_work_context(host).project or ""
         ).strip()
     except Exception:
         pass
@@ -556,7 +558,7 @@ def _open_pz2_add_az_package(
 def _resolve_active_project_context(host) -> dict | None:
     parent = _parent(host)
     try:
-        project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        project_name = str(resolve_work_context(host).project or "").strip()
         project_root = CAMPAIGN.get_active_project_root_dir()
         iteration_num = int(CAMPAIGN.get_current_iteration_num() or 0)
     except Exception:

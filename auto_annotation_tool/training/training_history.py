@@ -92,6 +92,8 @@ class TrainingRun:
     experiment_id: str = ""
     training_protocol_requested: Dict = field(default_factory=dict)
     training_protocol_snapshot: Dict = field(default_factory=dict)
+    training_budget: Dict = field(default_factory=dict)
+    training_budget_snapshot: Dict = field(default_factory=dict)
     
     def to_dict(self) -> Dict:
         return asdict(self)

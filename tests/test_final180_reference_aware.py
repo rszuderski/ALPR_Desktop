@@ -19,8 +19,6 @@ def no_gt(tmp_path,n=3):
 def native_f2_archive(tmp_path,manifest,run):
     from auto_annotation_tool.ranking.mobile_human_review import MobileReviewSession
     from test_final180_timeline import FIXTURES,mutate_fixture
-    if not (FIXTURES/'r0-positive.alprsession').is_file():
-        pytest.skip('Producer fixture not supplied; set ALPR_TEST_DATA_DIR.')
     image,_=mk.render(None,manifest['layout'],mk.payload(manifest,run.manifest_sha,run.state['run_id'],'e0001','P'))
     s=MobileReviewSession.open(FIXTURES/'r0-positive.alprsession',sidecar_path=tmp_path/'fixture.absent.json')
     record=s.tv_bbox_evidence['rows'][0]['source_image'];old=record['sha256'];buf=io.BytesIO()
@@ -227,7 +225,7 @@ def test_native_tk_browser_import_report_no_gt_and_optional_existing_editor(tmp_
         assert 'GT nieprzypisane' in app.details.get('1.0','end') and not(d/'reference.json').exists()
         app._make_viewer=lambda monitor:pytest.fail('Import must not create a presentation window')
         bundle=read_mobile_report_bundle(archive);browser.current_report=bundle.report;browser.current_bundle=bundle;browser._sync_final_action()
-        assert browser.science_panel.review_action_button.cget('text') == 'Weryfikuj wyniki →'
+        assert browser.science_panel.review_action_button.cget('text') == 'Otwórz ocenę wyników'
         # Native CTA, common real analyzer, actual producer fixture + F2 pixels.
         browser.science_panel.review_action_button.invoke()
         deadline=time.monotonic()+45
@@ -246,7 +244,8 @@ def test_native_tk_browser_import_report_no_gt_and_optional_existing_editor(tmp_
         # F5A/ordinary reports retain their original manual route.
         calls=[];monkeypatch.setattr(manual_module,'open_mobile_sample_review',lambda *a,**k:calls.append(a))
         browser.current_report=bundle.report  # private empty-store refresh may clear selection during the async import
-        browser.current_bundle=NS(validation=NS(ok=True),collection_session=dict(execution=dict(capture_profile='ordinary')),f6_evidence={})
+        browser.current_bundle=NS(validation=NS(ok=True),report=bundle.report,source_archive_sha256=bundle.source_archive_sha256,
+            collection_session=dict(execution=dict(capture_profile='ordinary')),f6_evidence={})
         browser._sync_final_action();browser.open_sample_review();assert len(calls)==1
         assert not errors,errors
     finally:

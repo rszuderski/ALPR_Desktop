@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Campaign cross-tab navigation helpers extracted from tab_campaign.py."""
+from ..workflow_context import resolve_work_context
 
 import json
 import os
@@ -104,10 +105,10 @@ def _step_goto_auto_annotation(
         self.app.update_status(message, "warning")
         return {"ok": False, "message": message, "reason": reason}
 
-    entry_identity = (CAMPAIGN.get_active_project_name(), CAMPAIGN.get_current_iteration_num())
+    entry_identity = (resolve_work_context(self).project, CAMPAIGN.get_current_iteration_num())
 
     def _retry_open():
-        if entry_identity != (CAMPAIGN.get_active_project_name(), CAMPAIGN.get_current_iteration_num()):
+        if entry_identity != (resolve_work_context(self).project, CAMPAIGN.get_current_iteration_num()):
             result = _reject("Anulowano wejście do Z2: zmienił się projekt lub iteracja.")
         else:
             result = _step_goto_auto_annotation(
@@ -127,7 +128,7 @@ def _step_goto_auto_annotation(
             and str(source_context.get("graph_gate_id") or "").strip().upper() == "T02"
         )
     )
-    if not CAMPAIGN.get_active_project_name() or (CAMPAIGN.get_current_step() < 2 and not t02_at_review):
+    if not resolve_work_context(self).project or (CAMPAIGN.get_current_step() < 2 and not t02_at_review):
         return _reject("Najpierw wybierz projekt i zatwierdź bramkę wejścia do E2.")
     if t02_at_review:
         t02_source = resolve_t02_review_source(CAMPAIGN, source_context)
@@ -415,7 +416,7 @@ def _step_goto_auto_annotation(
             if callable(on_complete):
                 on_complete({"ok": ok, "message": message})
 
-        if entry_identity != (CAMPAIGN.get_active_project_name(), CAMPAIGN.get_current_iteration_num()):
+        if entry_identity != (resolve_work_context(self).project, CAMPAIGN.get_current_iteration_num()):
             _hide_nav_overlay()
             _complete(False, "Anulowano wejście do Z2: zmienił się projekt lub iteracja.")
             return
@@ -817,7 +818,7 @@ def _finish_step2_char_and_focus_step3(
     *,
     approve_step2: bool = False,
 ) -> bool:
-    if not CAMPAIGN.get_active_project_name() or CAMPAIGN.get_current_step() < 2:
+    if not resolve_work_context(self).project or CAMPAIGN.get_current_step() < 2:
         return False
 
     source_state = self._get_char_route_source_state()
@@ -966,7 +967,7 @@ def _step_continue_characters_from_ready_source(self, preferred_source_context: 
 
 
 def _step_goto_characters_detect(self, preferred_source_context: dict | None = None):
-    if not CAMPAIGN.get_active_project_name() or CAMPAIGN.get_current_step() < 3:
+    if not resolve_work_context(self).project or CAMPAIGN.get_current_step() < 3:
         return
 
     source_context = dict(preferred_source_context or {})
@@ -976,7 +977,7 @@ def _step_goto_characters_detect(self, preferred_source_context: dict | None = N
 
 
 def _step_goto_characters(self, preferred_source_context: dict | None = None):
-    if not CAMPAIGN.get_active_project_name() or CAMPAIGN.get_current_step() < 3:
+    if not resolve_work_context(self).project or CAMPAIGN.get_current_step() < 3:
         return
 
     source_context = dict(preferred_source_context) if isinstance(preferred_source_context, dict) else {}
@@ -1219,7 +1220,7 @@ def _step_goto_characters(self, preferred_source_context: dict | None = None):
 
 
 def _step_goto_training(self, preferred_subtab: str | None = None):
-    if not CAMPAIGN.get_active_project_name() or CAMPAIGN.get_current_step() < 4:
+    if not resolve_work_context(self).project or CAMPAIGN.get_current_step() < 4:
         return
 
     try:

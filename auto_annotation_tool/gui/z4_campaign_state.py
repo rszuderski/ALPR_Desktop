@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+from ..workflow_context import resolve_work_context
 from ..campaign_manager import CAMPAIGN
 from ..config import (
     CONFIG,
@@ -205,7 +206,7 @@ def _recover_campaign_finish_state_from_history(
     *,
     history: TrainingHistory | None = None,
 ) -> dict:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return {}
 
     try:
@@ -298,7 +299,7 @@ def _recover_campaign_finish_state_from_history(
 
 
 def get_campaign_step4_finish_state(self, *, iteration_target: str | None = None) -> dict:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return {"ready": False, "run_id": "", "target": "", "iteration": 0}
 
     target = str(iteration_target or CAMPAIGN.get_iteration_target() or self.get_campaign_training_target() or "").strip().lower()
@@ -455,7 +456,7 @@ def _build_training_dataset_validation_message(self, dataset_root: Path, msg: st
         )
 
     unlock_note = ""
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         stage_label = "E4T" if target == "plate" else "E4Z" if target == "char" else "E4T/E4Z"
         unlock_note = (
             f"\n\nDopóki trening w {stage_label} nie wystartuje poprawnie, iteracja nie odblokuje zamknięcia T06."
@@ -559,7 +560,7 @@ def get_campaign_step4_readiness(self, *, iteration_target: str | None = None) -
         "project_auto_accepted_images": 0,
     }
 
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         result.update(
             ok=False,
             reason="campaign_inactive",
@@ -953,8 +954,8 @@ def _write_plate_dataset_source_manifest(
     dataset_dir = Path(dataset_dir)
     payload = {
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
-        "project": str(CAMPAIGN.get_active_project_name() or "").strip(),
-        "iteration": int(CAMPAIGN.get_current_iteration_num() or 0) if CAMPAIGN.get_active_project_name() else 0,
+        "project": str(resolve_work_context(self).project or "").strip(),
+        "iteration": int(CAMPAIGN.get_current_iteration_num() or 0) if resolve_work_context(self).project else 0,
         "dataset_dir": str(dataset_dir.resolve()),
         "source_kind": str(source_kind or "").strip(),
         "source_run_dir": "",
@@ -1070,7 +1071,7 @@ def _resolve_plate_training_source_from_dataset(self, dataset_path: Path | None)
 
 
 def _remember_campaign_plate_training_source(self, dataset_path: Path | None) -> None:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return
     if str(self.get_campaign_training_target() or "").strip().lower() != "plate":
         return
@@ -1090,7 +1091,7 @@ def _remember_campaign_training_run_in_registry(
     status: str | None = None,
     target: str | None = None,
 ) -> None:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return
 
     normalized_target = str(target or self.get_campaign_training_target() or "").strip().lower()

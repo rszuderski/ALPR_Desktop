@@ -13,6 +13,25 @@ from ..annotators.plate_model_contract import plate_class_ids
 from .web_slim_scrollbar import WebSlimScrollbar, blend_hex_colors
 
 
+def registered_plate_models():
+    """Use the same model directories and metadata reader as the Z1 catalog."""
+    from ..config import CONFIG
+    from .campaign_step1_assets import _summarize_project_start_model_candidate
+    from .model_display import build_model_display_ref
+    paths={}
+    for root in CONFIG.get_model_search_dirs('plate'):
+        if Path(root).is_dir():
+            for path in Path(root).rglob('*.pt'):paths.setdefault(str(path.resolve()),Path(root))
+    rows=[]
+    for path,root in paths.items():
+        row=_summarize_project_start_model_candidate(None,Path(path),'plate',root)
+        ref=build_model_display_ref(path,target_hint='plate')
+        identity=row['identity'] if row.get('status')=='Pasuje' else 'typ do sprawdzenia po wyborze'
+        row['label']=f"{ref.id} · {identity} · {Path(path).name}"
+        rows.append(row)
+    return sorted(rows,key=lambda row:(not row['target_match'],row['label']))
+
+
 def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | None = None) -> dict | None:
     self = host
     scope_open_visible_state = {
@@ -83,20 +102,20 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     dialog_styler = getattr(self.app, "style_dialog_window", None)
     if callable(dialog_styler):
         try:
-            dialog_styler(dialog, title="Zakres autoanotacji", geometry="760x620", parent=self.frame)
+            dialog_styler(dialog, title="Ustawienia autoanotacji", geometry="760x620", parent=self.frame)
             try:
                 dialog.grab_release()
             except Exception:
                 pass
         except Exception:
             try:
-                dialog.title("Zakres autoanotacji")
+                dialog.title("Ustawienia autoanotacji")
                 dialog.resizable(False, False)
             except Exception:
                 pass
     else:
         try:
-            dialog.title("Zakres autoanotacji")
+            dialog.title("Ustawienia autoanotacji")
             dialog.resizable(False, False)
         except Exception:
             pass
@@ -323,9 +342,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     tk.Label(
         body_content,
         text=(
-            "Najważniejsze i wymagane ustawienie tego okna to model tablic (YOLO Pose). "
-            "Bez niego autoanotacja nie wystartuje. Dopiero po wyborze modelu ustawisz zakres pracy, "
-            "próg pewności, dopasowanie oraz opcjonalne wsparcie pojazdami."
+            "Wybierz model, próg pewności i fotografie. Zatwierdzone anotacje są domyślnie chronione."
         ),
         bg=panel_bg,
         fg=muted,
@@ -335,24 +352,11 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
         wraplength=560,
     ).pack(anchor=tk.W, fill=tk.X, pady=(6, 14))
 
-    tk.Label(
-        body_content,
-        text=(
-            "To okno możesz zostawić otwarte. Jeśli chcesz użyć zaznaczenia z listy, "
-            "zaznacz obrazy po lewej stronie, a przycisk „Uruchom autoanotację” odblokuje się od razu."
-        ),
-        bg=panel_bg,
-        fg=muted,
-        font=("Segoe UI", 9, "italic"),
-        anchor="w",
-        justify=tk.LEFT,
-        wraplength=520,
-    ).pack(anchor=tk.W, fill=tk.X, pady=(0, 14))
 
     progress_var = tk.DoubleVar(master=dialog, value=0.0)
     progress_status_var = tk.StringVar(
         master=dialog,
-        value="Gotowe do uruchomienia autoanotacji.",
+        value="Wybierz model tablic i fotografie do oznaczenia.",
     )
     progress_counts_var = tk.StringVar(master=dialog, value="oczekiwanie na start")
     progress_file_var = tk.StringVar(master=dialog, value="")
@@ -599,29 +603,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
         pady=(2, 14),
     )
 
-    tk.Label(
-        settings_card,
-        text="Model tablic (YOLO Pose)",
-        bg=field_bg,
-        fg=fg,
-        font=("Segoe UI", 9, "bold"),
-        anchor="w",
-        justify=tk.LEFT,
-    ).pack(anchor=tk.W, fill=tk.X)
 
-    tk.Label(
-        settings_card,
-        text=(
-            "Autoanotacja nie ruszy bez aktywnego modelu tablic. Model projektu jest domyślny, "
-            "a opcje awaryjne służą do jednorazowego wskazania pliku .pt."
-        ),
-        bg=field_bg,
-        fg=muted,
-        font=("Segoe UI", 9),
-        anchor="w",
-        justify=tk.LEFT,
-        wraplength=540,
-    ).pack(anchor=tk.W, fill=tk.X, pady=(4, 10))
 
     project_model_path = (
         None
@@ -897,7 +879,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
         padx=10,
         pady=8,
     )
-    model_status_card.pack(fill=tk.X, pady=(0, 10))
+    if not self._is_free_mode_session_context():model_status_card.pack(fill=tk.X, pady=(0, 10))
 
     tk.Label(
         model_status_card,
@@ -1114,6 +1096,13 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
             decision_text = "Autoanotacja nie wystartuje, dopóki nie będzie aktywnego modelu tablic."
             active_tone = "warning"
 
+        if self._is_free_mode_session_context() and active_path is not None:
+            label=next((key for key,row in model_catalog.items() if _same_model_path(active_path,Path(row['path']))),None)
+            if label is None:
+                label=f"Plik zewnętrzny · {active_identity or 'typ do sprawdzenia'} · {active_path.name}"
+                model_catalog[label]={'path':str(active_path)}
+                model_catalog_combo.configure(values=list(model_catalog))
+            model_catalog_var.set(label)
         project_model_status_var.set(project_text)
         active_model_status_var.set(active_text)
         model_decision_status_var.set(decision_text)
@@ -1139,6 +1128,19 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     plate_path_row = tk.Frame(plate_model_mode_host, bg=field_bg, bd=0, highlightthickness=0)
     plate_path_entry = ttk.Entry(plate_path_row, textvariable=modal_plate_path_var)
     plate_path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+    model_catalog_var=tk.StringVar(master=dialog)
+    model_catalog_rows=registered_plate_models() if self._is_free_mode_session_context() else []
+    model_catalog={row['label']:row for row in model_catalog_rows}
+    model_catalog_combo=ttk.Combobox(plate_model_mode_host,textvariable=model_catalog_var,
+                                    state='readonly',values=list(model_catalog),width=62)
+    if self._is_free_mode_session_context():
+        model_catalog_combo.pack(fill=tk.X,pady=(5,3),before=plate_model_hint_lbl)
+        ttk.Button(plate_model_mode_host,text='Szczegóły modelu',command=_show_scope_models_details).pack(anchor=tk.W,before=plate_model_hint_lbl)
+    def select_registered_model(_event=None):
+        row=model_catalog.get(model_catalog_var.get())
+        if row:
+            modal_plate_path_var.set(row['path']);plate_mode_var.set('custom');refresh_scope_choices()
+    model_catalog_combo.bind('<<ComboboxSelected>>',select_registered_model)
 
     def prompt_model_picker_scope_for_file_dialog(model_label: str) -> str | None:
         if self._is_free_mode_session_context():
@@ -1247,7 +1249,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
 
     ttk.Button(
         plate_path_row,
-        text="Wybierz",
+        text="Plik .pt…",
         command=choose_plate_model_for_modal,
     ).pack(side=tk.RIGHT, padx=(5, 0))
 
@@ -2416,7 +2418,8 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
 
         use_project_model = str(plate_mode_var.get() or "").strip().lower() == "project"
         plate_custom_active = not use_project_model
-        emergency_visible = bool(plate_emergency_visible_var.get())
+        emergency_visible = self._is_free_mode_session_context() or bool(plate_emergency_visible_var.get())
+        if self._is_free_mode_session_context():plate_emergency_header.pack_forget();custom_plate_toggle["row"].pack_forget()
         try:
             plate_emergency_btn.configure(
                 text=("Ukryj opcje awaryjne" if emergency_visible else "Pokaż opcje awaryjne")
@@ -2433,7 +2436,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
             pass
         self._set_widget_packed(
             custom_plate_toggle["row"],
-            emergency_visible,
+            emergency_visible and not self._is_free_mode_session_context(),
             anchor=tk.W,
             fill=tk.X,
             pady=(4, 0),
@@ -2443,6 +2446,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
             bool(emergency_visible and plate_custom_active),
             fill=tk.X,
             pady=(4, 0),
+            before=plate_model_hint_lbl,
         )
         self._set_widget_packed(
             plate_adopt_check["row"],
@@ -2484,8 +2488,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
                     )
                 else:
                     hint_text = (
-                        "Ten plik zostanie użyty tylko w bieżącej autoanotacji Z2. "
-                        "Model projektu (MT) pozostanie bez zmian."
+                        "Wybrany model: " + self._get_model_identity_caption(str(modal_plate_path_var.get() or ""))
                     )
                 plate_model_hint_lbl.configure(
                     text=hint_text,
@@ -2541,6 +2544,8 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
             can_continue = bool(live_all_paths)
 
         can_continue = _scope_model_inputs_ready(can_continue)
+        if not bool(getattr(self,"_plate_auto_scope_progress_modal_active",False)):
+            progress_status_var.set("Możesz uruchomić autoanotację." if can_continue else "Wybierz dostępny model tablic i co najmniej jedną fotografię.")
 
         try:
             next_btn.configure(

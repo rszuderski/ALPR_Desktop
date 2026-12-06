@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import hashlib
 import json
@@ -299,7 +301,7 @@ def _persist_review_az_revision_best_effort(
         project_id = None
         iteration_num = None
         active_project = str(
-            CAMPAIGN.get_active_project_name() or ""
+            resolve_work_context(host).project or ""
         ).strip()
         in_campaign = bool(
             getattr(host, "_step3_linear_mode", False)

@@ -103,12 +103,19 @@ class PhoneChannel:
         self.adb=adb;self.serial=serial;self.port=None;self.remote_port=None
         self.token='';self.connection_id='';self.info={};self.lock=threading.Lock();self.active_http=None
         self.requested_frames=False
-    def connect(self):
+        self.camera_owner_id=uuid.uuid4().hex;self.camera_profile=None;self.camera_explicit_retry=False
+        self.last_ui_response=0.
+    def connect(self,*,activate=True):
         device=next((d for d in self.adb.devices() if d['serial']==self.serial),None)
         if device is None:raise PhoneError('Wybrany telefon nie jest podłączony przez USB.')
         if device['state']=='unauthorized':raise PhoneError('Odblokuj telefon i zaakceptuj „Zezwalać na debugowanie USB?”.')
         if device['state']!='device':raise PhoneError('Telefon jest niedostępny: '+device['state'])
-        endpoint=self.adb.activate_preview(self.serial)
+        # Reattach a live control server without enabling images or changing
+        # its native session. Inactive apps may be launched only by the owner.
+        endpoint=self.adb.endpoint(self.serial,allow_inactive=True)
+        if not endpoint.get('active'):
+            if not activate:raise PhoneUnavailable('Aplikacja nie odpowiada. Stan zapisu na telefonie jest nieustalony.')
+            endpoint=self.adb.activate_preview(self.serial)
         self.remote_port=endpoint['port'];self.token=endpoint['token'];self.connection_id=endpoint['connection_id']
         try:
             self.port=int(self.adb.run('-s',self.serial,'forward','tcp:0',f'tcp:{self.remote_port}'))
@@ -119,13 +126,13 @@ class PhoneChannel:
                         connection_id=self.connection_id,drained=self.info.get('drained',False))
         except Exception:
             self.remove_forward();raise
-    def _http(self,path,body=None,*,track=False):
+    def _http(self,path,body=None,*,track=False,timeout=10):
         if self.port is None:raise PhoneError('Telefon jest rozłączony.')
-        connection=http.client.HTTPConnection('127.0.0.1',self.port,timeout=10)
+        connection=http.client.HTTPConnection('127.0.0.1',self.port,timeout=timeout)
         if track:
             with self.lock:self.active_http=connection
         try:
-            raw=json.dumps(dict(body or {},connection_id=self.connection_id)).encode() if body is not None else None
+            raw=json.dumps(dict(body or {},connection_id=self.connection_id,camera_owner_id=self.camera_owner_id)).encode() if body is not None else None
             connection.request('POST' if body is not None else 'GET',path,raw,
                 headers={'Authorization':'Bearer '+self.token,'Content-Type':'application/json','Connection':'close'})
             response=connection.getresponse()
@@ -145,10 +152,39 @@ class PhoneChannel:
             with self.lock:
                 if self.active_http is connection:self.active_http=None
             connection.close()
-    def request_json(self,path,body=None):
-        kind,raw,_=self._http(path,body)
+    def request_json(self,path,body=None,*,timeout=10):
+        kind,raw,_=self._http(path,body,timeout=timeout)
         if kind!='application/json':raise PhoneError('Niezgodny format odpowiedzi USB.')
-        return json.loads(raw)
+        value=json.loads(raw)
+        if path.startswith(('/v1/camera/','/v1/experiment/')):self.last_ui_response=time.monotonic()
+        return value
+
+    def acquire_camera(self,profile):
+        """Explicit Desktop use, never invoked by USB presence monitoring."""
+        state=self.request_json('/v1/camera/status',{});owner=state.get('camera_ownership') or {}
+        if owner.get('protocol')!='alpr.station_camera_ownership.v1':raise PhoneError('Zaktualizuj aplikację telefonu, aby bezpiecznie przełączać ustawienia aparatu.')
+        if owner.get('manual_conflict') and not self.camera_explicit_retry:
+            raise PhoneError('Ustawienia zmieniono na telefonie. Aby ponownie użyć profilu stanowiska, wybierz „Ponów podgląd” w menu połączenia.')
+        if owner.get('active') and not owner.get('release_pending') and owner.get('owner_id')==self.camera_owner_id:
+            if owner.get('station_id')!=profile['station_id']:raise PhoneError('Aparatem steruje inny profil. Rozłącz telefon przed zmianą stanowiska.')
+            return False
+        request=dict(command_id=uuid.uuid4().hex,station_id=profile['station_id'],station_sha256=profile['sha256'],explicit_retry=self.camera_explicit_retry)
+        camera=(profile.get('actual_measurement') or {}).get('camera')
+        if camera:request['camera_setup']=dict(schema='alpr.camera_setup.v1',logical_camera_id=camera['camera_id'],physical_camera_id=camera.get('physical_camera_id'),zoom_ratio=camera['zoom_ratio'])
+        self.pause_images()
+        try:
+            end=time.monotonic()+6
+            while True:
+                try:result=self.request_json('/v1/camera/acquire',request);break
+                except PhoneError as exc:
+                    if not any(reason in str(exc) for reason in ('NO_FRESH_CAMERA_FRAME','CAMERA_RESTORE_PENDING')) or time.monotonic()>=end:raise
+                    time.sleep(.15)
+            actual=result.get('camera_ownership') or {}
+            if not actual.get('active') or actual.get('owner_id')!=self.camera_owner_id or actual.get('station_id')!=profile['station_id']:
+                raise PhoneError('Telefon nie potwierdził przejęcia ustawień aparatu.')
+            self.camera_profile=profile;self.camera_explicit_retry=False
+            return True
+        finally:self.resume_images()
     def frame(self,request):
         self.requested_frames=True;started=time.perf_counter()
         kind,raw,read_ms=self._http('/v1/frame',request,track=True)

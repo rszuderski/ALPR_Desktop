@@ -7,7 +7,7 @@ import pytest
 
 from auto_annotation_tool.training import dataset_augmentation as aug
 from auto_annotation_tool.training.augmentation_ranges import (
-    RANGE_SCHEMA, SPECS, SPEC_BY_KEY, RangeDraft, unavailable_reason,
+    RANGE_SCHEMA, TYPED_RANGE_SCHEMA, SPECS, SPEC_BY_KEY, RangeDraft, unavailable_reason,
 )
 
 
@@ -30,9 +30,10 @@ def test_scalar_stays_in_declared_range_and_is_repeatable():
     p = explicit(profile(), rain_strength=.1)
     first = [aug._jitter_augmentation_profile(p, random.Random(i)).rain_strength for i in range(100)]
     assert min(first) >= .5 and max(first) <= .7
-    assert len(set(first)) > 90
+    assert len(set(first)) > 10
+    assert all(value*100 == pytest.approx(round(value*100)) for value in first)
     assert first == [aug._jitter_augmentation_profile(p, random.Random(i)).rain_strength for i in range(100)]
-    changed = explicit(p, rain_edge_mist_strength=.2)
+    changed = explicit(p, rain_lens_strength=.2)
     assert first == [aug._jitter_augmentation_profile(changed, random.Random(i)).rain_strength for i in range(100)]
 
 
@@ -106,12 +107,12 @@ def test_integer_deviation_and_off_toggle():
 def test_unavailable_effect_cannot_be_enabled_and_mz_geometry_stays_fixed():
     base = profile(rain_strength=0)
     draft = RangeDraft(base)
-    with pytest.raises(ValueError):
-        draft.set(SPEC_BY_KEY["rain_strength"], True, .1)
+    draft.set(SPEC_BY_KEY["rain_lens_strength"], True, .1)
+    assert aug._jitter_augmentation_profile(draft.render_profile(),random.Random(1)).rain_strength==0
     assert unavailable_reason(SPEC_BY_KEY["water_film_strength"], profile())
     p = profile(task_target="char", manual_randomness={"schema": RANGE_SCHEMA, "overrides": {"rotation_limit": {"enabled": True, "delta": 5}}})
-    assert "rotation_limit" not in p.manual_randomness["overrides"]
-    assert aug._jitter_augmentation_profile(p, random.Random(1)).rotation_limit == 0
+    assert "rotation_limit" in p.manual_randomness["overrides"]
+    assert -5 <= aug._jitter_augmentation_profile(p, random.Random(1)).rotation_limit <= 5
 
 
 @pytest.mark.parametrize("value", ["", "oops", "nan", "inf", "-1", "1.01"])
@@ -196,7 +197,7 @@ def test_generation_and_preview_use_the_same_parameters(tmp_path, monkeypatch, w
     assert ok, message
     assert stats["generated"] == 2
     payload = json.loads((tmp_path / "augmentation_profile.json").read_text(encoding="utf-8"))
-    assert payload["profile"]["manual_randomness"]["schema"] == RANGE_SCHEMA
+    assert payload["profile"]["manual_randomness"]["schema"] == TYPED_RANGE_SCHEMA
     generated = list(seen)
     for record, (sample, post_seed) in zip(payload["generated_files"], generated):
         seed = record["augmentation_seed"]

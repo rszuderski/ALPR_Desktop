@@ -116,6 +116,7 @@ from .z2_shared_ui import (
 )
 from .z2_view_models import Step2CtaViewModel, Step2ViewModel
 
+from ..workflow_context import resolve_work_context
 from ..config import CONFIG, logger, YOLO_AVAILABLE, AVAILABLE_DETECT_MODELS, SESSION
 from ..annotators.runtime_factory import validate_pt_model_path_for_runtime
 from ..icons import IconManager
@@ -138,7 +139,7 @@ def ensure_campaign_context_ready_for_active_project(self, *, force: bool = Fals
 
     try:
         from ..campaign_manager import CAMPAIGN
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
     except Exception:
         active_project = ""
 
@@ -850,7 +851,7 @@ def restore_campaign_context_from_project(self) -> bool:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        active_project = CAMPAIGN.get_active_project_name()
+        active_project = resolve_work_context(self).project
         if not active_project:
             self._campaign_context_project_name = ""
             return False
@@ -979,7 +980,7 @@ def _apply_campaign_iteration_model_defaults(self, iteration_target: str | None 
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return
 
         target = str(iteration_target or CAMPAIGN.get_iteration_target() or "").strip().lower()

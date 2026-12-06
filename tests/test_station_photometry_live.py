@@ -63,7 +63,9 @@ class Scheduler:
 def panel():
     p=object.__new__(PhotometryPanel);p.active=True;p.closed=False;p.busy=False;p.preview_job=None;p.preview_count=0;p.view_generation=0;p.pending_close=None
     p.auto_refresh=Value(True);p.state=Value('');p.frame=Scheduler();p.scene={};p._display_frame=Mock()
-    jobs=[];p.owner=NS(busy=False,controls=NS(submit=lambda job:jobs.append(job)),post=lambda fn:fn(),controller=NS(channel=object()))
+    p.station=NS(doc={},update_accept=Mock());p.connection_problem=''
+    jobs=[];p.owner=NS(busy=False,controls=NS(submit=lambda job:jobs.append(job)),post=lambda fn:fn(),
+        controller=NS(channel=object(),connection_epoch=1,require_connection=lambda _:None,connection_valid=lambda _:True))
     return p,jobs
 
 

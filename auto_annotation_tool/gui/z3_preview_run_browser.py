@@ -18,6 +18,48 @@ _RUN_TIMESTAMP_RE = re.compile(r"(?P<date>20\d{6})[_-]?(?P<time>\d{6})(?!\d)")
 _IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
 
 
+def read_preview_candidate(run_dir) -> dict | None:
+    """One read path for the inventory, an explicit folder and refreshed selection."""
+    run_dir = Path(run_dir)
+    path = run_dir / "metadata.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        stamp = path.stat()
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    rows = [row for pid, row in payload.items() if str(pid).strip() and isinstance(row, dict)]
+    if not rows or not (run_dir / "images").is_dir():
+        return None
+    chars_known = all(isinstance(row.get("characters"), list) for row in rows)
+    gold_known = all(isinstance(row.get("gold_state"), dict) and
+                     ("approved" in row["gold_state"] or row["gold_state"].get("excluded") is True) for row in rows)
+    created_at, created_sort = _resolve_run_created_at(run_dir, path)
+    return {
+        "run_dir": run_dir, "images_dir": run_dir / "images", "metadata_path": path,
+        "metadata": payload, "metadata_stamp": (stamp.st_mtime_ns, stamp.st_size),
+        "plate_count": len(rows),
+        "with_chars": sum(bool(row.get("characters")) for row in rows),
+        "character_count": sum(len(row["characters"]) for row in rows) if chars_known else None,
+        "gold_count": sum(bool(row["gold_state"].get("approved")) and not row["gold_state"].get("excluded", False)
+                          for row in rows) if gold_known else None,
+        "excluded_count": sum(bool(row["gold_state"].get("excluded")) for row in rows
+                              if isinstance(row.get("gold_state"), dict)),
+        "crop_registry_count": sum(bool(row.get("crop_id") and row.get("crop_identity_sha256")) for row in rows),
+        "created_at": created_at, "created_sort": created_sort,
+    }
+
+
+def preview_candidate_summary(candidate) -> str:
+    if not candidate:
+        return "Wybierz zapisany materiał."
+    def value(key):
+        number = candidate.get(key)
+        return str(number) if number is not None else "brak zapisu"
+    return f"Tablice: {value('plate_count')} · Zatwierdzone: {value('gold_count')} · Znaki: {value('character_count')}"
+
+
 def collect_free_preview_run_candidates(host) -> list[dict]:
     if bool(getattr(host, "_step3_linear_mode", False)):
         return []
@@ -50,56 +92,9 @@ def collect_free_preview_run_candidates(host) -> list[dict]:
         except Exception:
             continue
 
-        try:
-            payload = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
-        except Exception:
-            continue
-        if not isinstance(payload, dict) or not payload:
-            continue
-
-        plate_count = 0
-        with_chars = 0
-        gold_count = 0
-        excluded_count = 0
-        crop_registry_count = 0
-        for plate_id, row in payload.items():
-            if not str(plate_id or "").strip() or not isinstance(row, dict):
-                continue
-            plate_count += 1
-            chars = row.get("characters")
-            if isinstance(chars, list) and chars:
-                with_chars += 1
-            gold = row.get("gold_state")
-            if isinstance(gold, dict):
-                excluded = bool(gold.get("excluded", False))
-                approved = bool(gold.get("approved", False))
-                if excluded:
-                    excluded_count += 1
-                if approved and not excluded:
-                    gold_count += 1
-            if (
-                str(row.get("crop_id") or "").strip()
-                and str(row.get("crop_identity_sha256") or "").strip()
-            ):
-                crop_registry_count += 1
-
-        if plate_count <= 0:
-            continue
-
-        created_at, created_sort = _resolve_run_created_at(run_dir, metadata_path)
-        candidates.append({
-            "run_dir": run_dir,
-            "metadata_path": metadata_path,
-            "images_dir": images_dir,
-            "metadata": payload,
-            "plate_count": plate_count,
-            "with_chars": with_chars,
-            "gold_count": gold_count,
-            "excluded_count": excluded_count,
-            "crop_registry_count": crop_registry_count,
-            "created_at": created_at,
-            "created_sort": created_sort,
-        })
+        record = read_preview_candidate(run_dir)
+        if record:
+            candidates.append(record)
 
     candidates.sort(
         key=lambda item: (
@@ -114,10 +109,11 @@ def collect_free_preview_run_candidates(host) -> list[dict]:
 def format_preview_run_label(candidate: dict) -> str:
     run_dir = Path(candidate.get("run_dir") or "")
     date_text = str(candidate.get("created_at") or "").strip()
-    plates = int(candidate.get("plate_count", 0) or 0)
-    chars = int(candidate.get("with_chars", 0) or 0)
-    suffix = f"tablice: {plates} | znaki: {chars}/{plates}"
-    return f"{run_dir.name} | {date_text} | {suffix}" if date_text else f"{run_dir.name} | {suffix}"
+    if candidate.get("created_sort"):
+        date_text = _datetime.datetime.fromtimestamp(candidate["created_sort"]).strftime("%d.%m.%Y, %H:%M")
+    # A user-named directory is more useful than an automatically generated ID.
+    title = date_text if _RUN_TIMESTAMP_RE.search(run_dir.name) else run_dir.name
+    return f"{title or run_dir.name} — {candidate.get('plate_count', 'brak zapisu')} tablic"
 
 
 def refresh_preview_run_browser(host, *, force: bool = False) -> list[dict]:
@@ -126,7 +122,12 @@ def refresh_preview_run_browser(host, *, force: bool = False) -> list[dict]:
     if not force and bool(getattr(host, "_extract_preview_run_browser_loaded", False)):
         return list(getattr(host, "_extract_preview_run_candidates", []) or [])
 
+    selected = _get_selected_candidate(host)
     candidates = collect_free_preview_run_candidates(host)
+    if selected and not any(item["run_dir"] == selected["run_dir"] for item in candidates):
+        refreshed = read_preview_candidate(selected["run_dir"])
+        if refreshed:
+            candidates.append(refreshed)
     values = []
     label_map = {}
     for candidate in candidates:
@@ -153,8 +154,9 @@ def refresh_preview_run_browser(host, *, force: bool = False) -> list[dict]:
             pass
 
     current = str(var.get() or "").strip() if var is not None else ""
-    if current not in label_map:
-        current = _preferred_label_for_current_preview(host, label_map) or (values[0] if values else "")
+    if current not in label_map or selected:
+        current = next((label for label, item in label_map.items()
+                        if selected and item["run_dir"] == selected["run_dir"]), "")
         if var is not None:
             try:
                 var.set(current)
@@ -167,6 +169,12 @@ def refresh_preview_run_browser(host, *, force: bool = False) -> list[dict]:
 
 
 def on_preview_run_selection_changed(host, _event=None) -> None:
+    candidate = _get_selected_candidate(host)
+    if candidate:
+        label = host.extract_preview_run_var.get()
+        refreshed = read_preview_candidate(candidate["run_dir"])
+        host._extract_preview_run_label_map[label] = refreshed
+    host._free_preview_key = None
     _render_selected_candidate(host)
     _refresh_action_states(host)
 
@@ -178,7 +186,33 @@ def use_selected_preview_run(host) -> bool:
     return use_preview_run_path(host, candidate["run_dir"])
 
 
-def pick_external_preview_run(host) -> bool:
+def select_saved_preview_candidate(host, selected) -> bool:
+    """Select an explicit saved path for inspection; do not activate or alter its data."""
+    if not str(selected or '').strip():
+        return False
+    candidate = Path(selected)
+    if not host._is_usable_step3_preview_dir(candidate, require_plates=True, check_campaign_inflated=False):
+        return False
+    record = read_preview_candidate(candidate)
+    if record is None:
+        return False
+    label = format_preview_run_label(record)
+    mapping = getattr(host, "_extract_preview_run_label_map", {})
+    # Avoid an ambiguous short label replacing another material.
+    for existing_label, item in list(mapping.items()):
+        if item and item["run_dir"] == candidate:
+            mapping.pop(existing_label)
+    if label in mapping:
+        label += f" — {candidate.name}"
+    host._extract_preview_run_label_map = mapping
+    host._extract_preview_run_label_map[label] = record
+    host.extract_preview_run_combo.configure(values=list(host._extract_preview_run_label_map))
+    host.extract_preview_run_var.set(label)
+    on_preview_run_selection_changed(host)
+    return True
+
+
+def pick_external_preview_run(host, *, activate: bool = True) -> bool:
     try:
         initial_dir = str(host._get_step3_chars_root_dir(ensure_exists=False))
     except Exception:
@@ -186,11 +220,16 @@ def pick_external_preview_run(host) -> bool:
 
     selected = filedialog.askdirectory(
         initialdir=initial_dir or None,
-        title="Wskaż run wyodrębnionych tablic (metadata.json + images)",
+        title="Wybierz folder zapisanych tablic (metadata.json + images)",
         parent=getattr(host, "frame", None),
     )
     if not selected:
         return False
+    if not activate:
+        if not select_saved_preview_candidate(host, selected):
+            messagebox.showwarning("Brak zapisanych tablic", "Wybierz folder zawierający metadata.json oraz obrazy tablic w images.", parent=host.frame)
+            return False
+        return True
     return use_preview_run_path(host, selected)
 
 
@@ -213,8 +252,8 @@ def use_preview_run_path(host, run_dir) -> bool:
 
     if not valid:
         messagebox.showwarning(
-            "Nieprawidłowy run tablic",
-            "Wybrany katalog nie jest gotowym runem PZ1.\n\nWymagane są metadata.json, katalog images/ oraz co najmniej jedna tablica.",
+            "Nieprawidłowy materiał",
+            "Wybierz folder zawierający metadata.json oraz podkatalog images z zapisanymi tablicami.",
             parent=getattr(host, "frame", None),
         )
         return False
@@ -257,7 +296,7 @@ def use_preview_run_path(host, run_dir) -> bool:
 
     messagebox.showerror(
         "Nie otwarto PZ2",
-        "Run został rozpoznany, ale nie udało się otworzyć go w PZ2.",
+        "Materiał został rozpoznany, ale nie udało się otworzyć go w PZ2.",
         parent=getattr(host, "frame", None),
     )
     return False
@@ -296,10 +335,28 @@ def _refresh_action_states(host) -> None:
             btn.configure(state=("normal" if _get_selected_candidate(host) else "disabled"))
         except Exception:
             pass
+    if getattr(host, "_free_source_active", False):
+        from .z3_extraction_tab_ui import refresh_free_extract_view
+        refresh_free_extract_view(host)
 
 
-def _render_selected_candidate(host) -> None:
-    candidate = _get_selected_candidate(host)
+def preparation_profile_text(candidate) -> str:
+    """Report recorded preparation only, never infer it from dimensions or the UI choice."""
+    rows = (candidate or {}).get("metadata", {})
+    profiles = set()
+    for row in rows.values():
+        if isinstance(row, dict):
+            preparation = row.get("image_preparation")
+            profiles.add(str(preparation.get("profile") or "") if isinstance(preparation, dict) else "")
+    labels = {"mz_rectified_v2": "Wspólna rektyfikacja MZ — jeden lub dwa rzędy",
+              "android_mz_single_row_v1": "Android — jednorzędowe", "pz1_legacy_v1": "Dotychczasowe przygotowanie",
+              "": "brak zapisu profilu"}
+    return "Zastosowane przygotowanie: " + "; ".join(labels.get(p, p) for p in sorted(profiles or {""}))
+
+
+def _render_selected_candidate(host, *, candidate=None, explicit=False) -> None:
+    if not explicit:
+        candidate = _get_selected_candidate(host)
     grid = getattr(host, "extract_preview_run_grid", None)
     summary_var = getattr(host, "extract_preview_run_summary_var", None)
     if grid is None:
@@ -315,27 +372,21 @@ def _render_selected_candidate(host) -> None:
     if not candidate:
         if summary_var is not None:
             try:
-                summary_var.set("Brak lokalnych runów PZ1. Możesz użyć źródła spoza listy albo XML + obrazy.")
+                summary_var.set("Podgląd pojawi się po wskazaniu dostępnego materiału po lewej stronie.")
             except Exception:
                 pass
         return
 
     plates = int(candidate.get("plate_count", 0) or 0)
-    with_chars = int(candidate.get("with_chars", 0) or 0)
-    gold = int(candidate.get("gold_count", 0) or 0)
-    excluded = int(candidate.get("excluded_count", 0) or 0)
-    registered = int(candidate.get("crop_registry_count", 0) or 0)
     if summary_var is not None:
         try:
-            summary_var.set(
-                f"Tablice: {plates}  •  z anotacjami znaków: {with_chars}  •  GOLD: {gold}  •  N: {excluded}  •  ID cropu: {registered}/{plates}"
-            )
+            summary_var.set(f"Fotografie źródłowe: {plates}" if candidate.get("source_photographs") else f"Tablice: {plates} · podgląd przykładowych wycinków")
         except Exception:
             pass
 
     metadata = candidate.get("metadata") if isinstance(candidate.get("metadata"), dict) else {}
     plate_ids = [str(pid) for pid, row in metadata.items() if str(pid or "").strip() and isinstance(row, dict)]
-    sample_ids = _select_evenly_spaced(plate_ids, limit=8)
+    sample_ids = _select_evenly_spaced(plate_ids, limit=6)
 
     palette = getattr(getattr(host, "app", None), "palette", {}) or {}
     field = palette.get("field", "#1a1a1a")
@@ -363,7 +414,7 @@ def _render_selected_candidate(host) -> None:
                 with Image.open(image_path) as source:
                     image = _prepare_preview_image(
                         source,
-                        max_size=(520, 180),
+                        max_size=(max(120, (grid.winfo_width() - 40) // 2), 180),
                     )
                 photo = ImageTk.PhotoImage(image)
                 refs.append(photo)
@@ -376,16 +427,17 @@ def _render_selected_candidate(host) -> None:
             tk.Label(card, text="Brak obrazu", bg=field, fg=muted).pack(fill=tk.BOTH, expand=True, padx=4, pady=(8, 2))
 
         chars = row_data.get("characters")
-        char_count = len(chars) if isinstance(chars, list) else 0
-        status = str(row_data.get("status") or "").strip().lower() or "—"
+        char_count = len(chars) if isinstance(chars, list) else "brak zapisu"
+        status = str(row_data.get("status") or "").strip().lower()
+        status = {"perfect": "sprawdzone", "needs_fix": "do poprawy", "unknown": "do sprawdzenia"}.get(status, "")
         tk.Label(
             card,
-            text=f"{pid}  •  znaki: {char_count}  •  status: {status}",
+            text=pid if candidate.get("source_photographs") else f"{pid}\nZnaki: {char_count}" + (f" · {status}" if status else ""),
             bg=field,
             fg=fg,
             anchor="w",
             justify=tk.LEFT,
-            wraplength=500,
+            wraplength=max(120, (grid.winfo_width() - 40) // 2),
             font=("Segoe UI", 8),
         ).pack(fill=tk.X, padx=8, pady=(3, 7))
 
