@@ -21,22 +21,12 @@ if TYPE_CHECKING:
 
 AUTO_REVIEW_FOLLOWUP_TITLE = "Korekta i decyzja"
 AUTO_REVIEW_FOLLOWUP_TEXT = (
-    "Masz gotowy wynik autoanotacji zapisany w runie Z2. Najpierw sprawdź ramki lub poligony tablic, "
-    "popraw błędy i zatwierdź poprawne obrazy statusem [OK]. Status [OK] jest wymagany dla "
-    "„Przejdź do Z3” oraz dla eksportu datasetu YOLO Pose ze splitem, bo obie ścieżki "
-    "operują na danych treningowych. Wyjątkiem jest eksport samych anotacji XML: możesz go wykonać "
-    "po zapisaniu co najmniej jednej tablicy, nawet bez statusu [OK]. Run Z2 pozostaje zapisany, "
-    "więc możesz wrócić do niego z historii runów bez utraty pracy."
+    "Sprawdź obrysy tablic, popraw błędy i zatwierdź poprawne fotografie statusem OK. "
+    "Następnie przygotuj materiał do treningu w Z4 lub tablice do pracy nad znakami w Z3. "
+    "Anotacje XML możesz też wyeksportować do przeniesienia na inny komputer."
 )
-MANUAL_REVIEW_FOLLOWUP_TITLE = "Korekta i decyzja"
-MANUAL_REVIEW_FOLLOWUP_TEXT = (
-    "Masz gotowy ręczny run anotacji tablic zapisany do pliku xml. Jeśli chcesz przejść do pracy "
-    "nad znakami, wybierz „Przejdź do Z3”. Jeśli chcesz trenować model tablic na tym etapie, "
-    "wybierz „Przejdź do eksportu” i wariant datasetu YOLO Pose ze splitem. Run Z2 pozostaje zapisany, "
-    "więc później możesz wrócić do niego z historii runów bez utraty pracy. Status [OK] jest "
-    "wymagany dla wyodrębniania tablic i datasetu YOLO Pose. Eksport samych anotacji XML jest "
-    "wyjątkiem: wystarczy co najmniej jedna zapisana tablica, nawet bez statusu [OK]."
-)
+MANUAL_REVIEW_FOLLOWUP_TITLE = "Korekta i dalsza praca"
+MANUAL_REVIEW_FOLLOWUP_TEXT = AUTO_REVIEW_FOLLOWUP_TEXT
 
 
 def select_free_mode_route(host: "AnnotationTab", route: str) -> None:
@@ -652,6 +642,11 @@ def build_z2_cta_state_free_mode(
                 else "Rozpocznij anotację"
             )
 
+    if route == "auto" and has_existing_run and host._is_z2_auto_flow_completed(route=route,has_existing_run=has_existing_run):
+        start_text = "Przejdź do korekty"
+        start_command = lambda: host._open_existing_run_for_manual_review(from_auto=True,show_dialog=False)
+        start_enabled = not host.is_processing
+
     back_text = "Wstecz"
     next_text = "Dalej"
     if free_mode_screen == "workflow":
@@ -775,115 +770,109 @@ def build_z2_left_panel_copy_payload_free_mode(
         payload["route_tone"] = "muted"
         payload["workflow_conf_title"] = "Ustaw pewność detekcji"
         payload["workflow_conf_hint"] = (
-            "Ten próg dotyczy bieżącego runu anotacji Z2. Po wyborze modelu tablic możesz od razu go dopasować."
+            "Próg określa minimalną pewność wykrycia tablicy. Możesz go ustawić po wyborze modelu."
         )
-        payload["workflow_vehicle_title"] = "Wskaż model pojazdów (YOLO Box)"
+        payload["workflow_vehicle_title"] = "Opcjonalny model pojazdów"
         payload["workflow_vehicle_hint"] = (
-            "Ten model jest opcjonalny. Jeśli go pominiesz, run autoanotacji Z2 wykona tylko autoanotację tablic."
+            "Model pojazdów pomaga ograniczyć poszukiwanie tablic. Możesz go pominąć."
         )
         payload["workflow_input_title"] = "Wskaż folder obrazów"
         payload["workflow_input_hint"] = (
-            "Wybierz folder obrazów. Model tablic, confidence i opcjonalne boxy pojazdów ustawisz przy starcie autoanotacji w modalu."
+            "Wybierz fotografie. Model tablic, próg pewności i opcjonalną pomoc modelu pojazdów ustawisz przed rozpoczęciem."
         )
         payload["workflow_start_title"] = "Uruchom proces autoanotacji"
         payload["workflow_start_intro"] = (
-            "Uruchom model na bieżącym katalogu obrazów. Przy starcie wybierzesz w modalu zakres, model tablic, confidence i ewentualne boxy pojazdów, a po zakończeniu sprawdzisz wynik runu Z2."
+            "Wybierz model i zakres fotografii. Po automatycznym oznaczeniu tablic sprawdzisz i poprawisz wynik."
         )
         if auto_setup_pending:
             payload["workflow_start_title"] = "Ustawienia autoanotacji"
             payload["route_text"] = (
-                "Najpierw przygotujesz ustawienia tego runu autoanotacji. "
-                "Model tablic, confidence i opcjonalne boxy pojazdów wybierzesz w modalu startu."
+                "Przed rozpoczęciem wybierzesz model, próg pewności oraz opcjonalną pomoc modelu pojazdów."
             )
             if str(host.input_dir_var.get() or "").strip():
                 payload["action_text"] = (
-                    "Folder obrazów jest już wskazany. Kliknij Start autoanotacji, aby otworzyć modal ustawień i potwierdzić bieżący run Z2."
+                    "Fotografie są wskazane. Otwórz ustawienia autoanotacji, aby wybrać model i rozpocząć."
                 )
             else:
                 payload["action_text"] = (
-                    "Najpierw wskaż folder obrazów dla tego runu. Potem kliknij Start autoanotacji, aby otworzyć modal ustawień."
+                    "Najpierw wybierz folder fotografii, następnie otwórz ustawienia autoanotacji."
                 )
             payload["workflow_start_intro"] = (
-                "To jest krok przygotowania startu. Sam wybór modelu i pozostałych parametrów wykonasz w modalu autoanotacji."
+                "Przed rozpoczęciem wybierzesz model i ustawienia oznaczania tablic."
             )
         if (not auto_setup_pending) and not bool(str(host.plate_custom_var.get() or "").strip()):
             payload["route_text"] = "Model tablic wybierzesz przy starcie autoanotacji."
-            payload["action_text"] = "Kliknij Start, a w modalu wskażesz zakres pracy i model dla bieżącego runu Z2."
+            payload["action_text"] = "Otwórz ustawienia autoanotacji, aby wybrać model i zakres fotografii."
             payload["workflow_start_intro"] = (
-                "Start otworzy modal ustawień bieżącego runu Z2. Wybierzesz tam zakres obrazów, wymagany model tablic, "
-                "confidence oraz opcjonalne wsparcie modelem pojazdów. Po zatwierdzeniu modala program uruchomi autoanotację, "
-                "a wynik sprawdzisz i poprawisz na liście oraz podglądzie Z2."
+                "W ustawieniach wybierzesz model, próg pewności i zakres fotografii. "
+                "Po automatycznym oznaczeniu tablic sprawdzisz i poprawisz wynik."
             )
         elif auto_vehicle_choice == "skip":
-            payload["route_text"] = "Domyślnie pomijasz boxowanie pojazdów i uruchomisz tylko autoanotację tablic."
+            payload["route_text"] = "Włączone jest wykrywanie samych tablic."
             payload["action_text"] = "Jeśli chcesz dodać pojazdy, odznacz pole pomijania. W następnym kroku wybierzesz wtedy model pojazdów."
             payload["auto_choice_hint"] = "Zaznaczone pole oznacza wariant: tylko tablice."
         else:
-            payload["route_text"] = "Run anotacji Z2 zostanie wykonany dla tablic i pojazdów."
+            payload["route_text"] = "Model pojazdów pomoże w wykrywaniu tablic."
             payload["action_text"] = "W następnym kroku wybierzesz model pojazdów, potem wskażesz folder z obrazami i uruchomisz autoanotację tablic + pojazdów."
             payload["auto_choice_hint"] = "Odznaczone pole oznacza wariant: pojazdy + tablice."
         if auto_setup_pending:
             payload["workflow_start_title"] = "Ustawienia autoanotacji"
             if input_dir_ready:
                 payload["route_text"] = (
-                    "Źródło pracy jest już wskazane. Teraz przechodzisz do ustawień bieżącego runu autoanotacji Z2."
+                    "Fotografie są wskazane. Teraz wybierz ustawienia oznaczania tablic."
                 )
                 payload["action_text"] = (
-                    "Kliknij Start autoanotacji, aby otworzyć modal i wybrać model tablic, confidence oraz opcjonalne boxy pojazdów."
+                    "Otwórz ustawienia autoanotacji, aby wybrać model i próg pewności."
                 )
                 payload["workflow_start_intro"] = (
-                    "Ten krok dotyczy już ustawień runu. Obrazy są gotowe, więc teraz potwierdzisz parametry autoanotacji w modalu startu."
+                    "Fotografie są wskazane. Przed rozpoczęciem wybierzesz model i zakres pracy."
                 )
             else:
                 payload["route_text"] = (
-                    "Najpierw wybierasz źródło pracy dla tego runu Z2, czyli folder obrazów do autoanotacji."
+                    "Najpierw wskaż folder fotografii do oznaczenia."
                 )
                 payload["action_text"] = (
                     "Kliknij przycisk poniżej, aby wskazać folder obrazów. Ustawienia modelu tablic i pozostałych parametrów wybierzesz dopiero po przygotowaniu źródła."
                 )
                 payload["workflow_start_intro"] = (
-                    "To jest jeszcze etap przygotowania źródła pracy. Najpierw wskaż obrazy do autoanotacji, a dopiero potem otworzysz modal ustawień runu."
+                    "Po wyborze fotografii przejdziesz do ustawień autoanotacji."
                 )
         if auto_setup_pending:
             payload["workflow_start_title"] = "Ustawienia autoanotacji"
             if input_dir_ready:
                 payload["route_text"] = (
-                    "Źródło pracy jest już wskazane. Teraz otworzysz modal ustawień autoanotacji dla bieżącego runu Z2."
+                    "Fotografie są wskazane. Otwórz ustawienia autoanotacji."
                 )
                 payload["action_text"] = (
-                    "Kliknij Start autoanotacji, aby wybrać model tablic, confidence i opcjonalne boxy pojazdów."
+                    "Wybierz model tablic, próg pewności i opcjonalną pomoc modelu pojazdów."
                 )
                 payload["workflow_start_intro"] = (
-                    "Obrazy są już gotowe. W następnym kroku potwierdzisz ustawienia autoanotacji w modalu startu."
+                    "W następnym kroku wybierzesz ustawienia autoanotacji."
                 )
             else:
                 payload["route_text"] = (
-                    "Najpierw wskaż obrazy źródłowe dla tego runu Z2. Dopiero potem otworzysz modal ustawień autoanotacji."
+                    "Najpierw wskaż fotografie, następnie przejdź do ustawień autoanotacji."
                 )
                 payload["action_text"] = (
                     "Kliknij przycisk poniżej, aby wybrać folder obrazów do autoanotacji."
                 )
                 payload["workflow_start_intro"] = (
-                    "To jest krok przygotowania źródła pracy. Ustawienia modelu tablic, confidence i opcjonalnych boxów pojazdów potwierdzisz dopiero po wskazaniu obrazów."
+                    "Po wskazaniu fotografii wybierzesz model tablic, próg pewności i opcjonalną pomoc modelu pojazdów."
                 )
         if auto_completed:
             payload["followup_title"] = AUTO_REVIEW_FOLLOWUP_TITLE
             payload["followup_text"] = AUTO_REVIEW_FOLLOWUP_TEXT
             payload["export_text"] = (
-                "Przycisk „Otwórz eksport” przenosi miniflow do kroku Eksport i otwiera dwie ścieżki. "
-                "Eksport anotacji XML pakuje zapisane anotacje tablic i nie wymaga statusu [OK]. "
-                "Eksport datasetu YOLO Pose ze splitem "
-                "korzysta wyłącznie z pozycji oznaczonych statusem [OK] i jest osobną ścieżką "
-                "względem wyodrębniania tablic do Z3/PZ1."
+                "Zatwierdzone anotacje możesz przekazać do przygotowania danych MT w Z4 lub wycinków MZ w Z3. "
+                "Eksport XML służy przenoszeniu zapisanych anotacji i nie wymaga zatwierdzenia wszystkich pozycji."
             )
             if current_step == "auto_start":
                 payload["run_title"] = "Autoanotacja zakończona"
                 payload["route_text"] = (
-                    "Run autoanotacji Z2 jest zapisany. Kliknij Dalej, aby przejść do kroku Korekta "
-                    "i tam sprawdzić wynik, zatwierdzić obrazy [OK] albo otworzyć eksport."
+                    "Wynik autoanotacji jest zapisany. Przejdź do korekty, aby sprawdzić i zatwierdzić anotacje."
                 )
                 payload["action_text"] = (
-                    "Ten krok nie przenosi już automatycznie do korekty. Dalej świadomie otwiera następną kapsułkę miniflow."
+                    "Kliknij „Przejdź do korekty”. Ponowne oznaczanie tablic jest dostępne jako dodatkowa akcja."
                 )
                 payload["workflow_start_intro"] = (
                     "Możesz uruchomić autoanotację ponownie z innymi ustawieniami albo przejść dalej do korekty wyniku."
@@ -891,40 +880,40 @@ def build_z2_left_panel_copy_payload_free_mode(
 
         payload["workflow_input_title"] = "Wska\u017c katalog obraz\u00f3w"
         payload["workflow_start_title"] = "Autoanotacja"
-        payload["workflow_vehicle_title"] = "Model pojazdow do wsparcia tablic (YOLO Box)"
+        payload["workflow_vehicle_title"] = "Opcjonalna pomoc modelu pojazdów"
         payload["workflow_vehicle_hint"] = (
-            "Ten model jest opcjonalny. Sluzy tylko do zawezenia szukania tablic do obszaru pojazdu. "
-            "Boxy pojazdow sa pomocnicze i nie trafiaja do finalnego eksportu YOLO."
+            "Model ogranicza poszukiwanie tablic do obszaru pojazdu. "
+            "Pomocnicze ramki pojazdów nie trafiają do zbioru tablic."
         )
         if auto_setup_pending:
             if input_dir_ready:
-                payload["route_text"] = "Zrodlo pracy jest juz przygotowane dla biezacego runu Z2."
+                payload["route_text"] = "Fotografie są wskazane. Wybierz ustawienia oznaczania tablic."
                 payload["action_text"] = (
-                    "Kliknij Start autoanotacji, aby otworzyc modal i wybrac model tablic, confidence, fit oraz opcjonalne wsparcie pojazdami."
+                    "Otwórz ustawienia autoanotacji, aby wybrać model, próg pewności i zakres fotografii."
                 )
                 payload["workflow_start_intro"] = (
-                    "To jest wlasciwy etap autoanotacji. Start otworzy modal ustawien, a po zatwierdzeniu ruszy proces na liscie i podgladzie Z2."
+                    "Po wyborze ustawień uruchomisz oznaczanie tablic. Wynik będzie dostępny do korekty."
                 )
             else:
-                payload["route_text"] = "Najpierw przygotuj zrodlo pracy dla tego runu Z2."
-                payload["action_text"] = "Kliknij przycisk ponizej, aby wskazac katalog zdjec do autoanotacji."
+                payload["route_text"] = "Najpierw wskaż fotografie do oznaczenia."
+                payload["action_text"] = "Kliknij przycisk poniżej, aby wybrać folder fotografii."
                 payload["workflow_start_intro"] = (
-                    "Ten etap zaczyna sie od wskazania obrazow. Dopiero po ich wyborze przejdziesz dalej do wlasciwej autoanotacji."
+                    "Po wyborze fotografii przejdziesz do ustawień autoanotacji."
                 )
         elif auto_completed and current_step == "auto_start":
             payload["auto_choice_hint"] = ""
         elif auto_vehicle_choice == "skip":
             payload["auto_choice_hint"] = "Zaznaczone pole oznacza wariant: tylko tablice."
         else:
-            payload["route_text"] = "Run Z2 wykona autoanotacje tablic ze wsparciem wykrywania pojazdow."
-            payload["action_text"] = "W tym wariancie najpierw wykrywany jest pojazd, a model tablic szuka tablic tylko w jego obrebie. Boxy pojazdow pozostaja pomocnicze i nie trafiaja do finalnego YOLO."
+            payload["route_text"] = "Model pojazdów pomoże w wykrywaniu tablic."
+            payload["action_text"] = "Tablice będą wyszukiwane wewnątrz wykrytych pojazdów. Pomocnicze ramki pojazdów nie trafiają do zbioru tablic."
             payload["auto_choice_hint"] = "Odznaczone pole oznacza wariant: wsparcie pojazdami dla tablic."
 
     elif route == "manual":
         payload["run_title"] = (
             "Przygotowanie pracy ręcznej"
             if bool(ctx.manual_setup) and not bool(ctx.manual_review_active)
-            else "Ręczna korekta runu Z2"
+            else "Ręczna korekta anotacji"
         )
         payload["badge_text"] = "Aktywny tor: praca ręczna w Z2"
         payload["badge_tone"] = "warning"
@@ -932,60 +921,58 @@ def build_z2_left_panel_copy_payload_free_mode(
         payload["followup_title"] = MANUAL_REVIEW_FOLLOWUP_TITLE
         payload["followup_text"] = MANUAL_REVIEW_FOLLOWUP_TEXT
         payload["export_text"] = (
-            "Krok Eksport ma dwie ścieżki. Eksport anotacji XML pakuje zapisane anotacje tablic "
-            "i nie wymaga statusu [OK]. Eksport datasetu YOLO Pose ze splitem korzysta wyłącznie "
-            "z pozycji oznaczonych statusem [OK] i jest osobną ścieżką względem wyodrębniania tablic."
+            "Zatwierdzone anotacje możesz przekazać do przygotowania danych MT w Z4 lub wycinków MZ w Z3. "
+            "Eksport XML służy przenoszeniu zapisanych anotacji i nie wymaga zatwierdzenia wszystkich pozycji."
         )
         payload["workflow_input_title"] = "Wskaż katalog obrazów"
-        payload["workflow_input_hint"] = "Najpierw wybierz folder obrazów. Ten folder będzie bazą nowego ręcznego runu anotacji Z2."
+        payload["workflow_input_hint"] = "Wybierz folder fotografii, które chcesz oznaczyć ręcznie."
 
         if current_step == "manual_entry":
             if bool(ctx.manual_import):
                 payload["manual_hint"] = (
-                    "Po kliknięciu Dalej wskażesz dowolny run Z2 do korekty. "
-                    "Jeśli leży poza workspace, program bezpiecznie skopiuje go do lokalnego importu."
+                    "Po kliknięciu Dalej wskażesz zapisane anotacje Z2. "
+                    "Dane z zewnętrznego katalogu zostaną skopiowane do lokalnego importu."
                 )
             elif manual_entry_mode == "continue":
                 payload["manual_hint"] = (
-                    "Po kliknięciu Dalej przejdziesz do historii lokalnych runów Z2 "
-                    "i wybierzesz run do wznowienia korekty."
+                    "Po kliknięciu Dalej wybierzesz zapisane anotacje z lokalnej historii."
                 )
             else:
                 payload["manual_hint"] = (
-                    "Po kliknięciu Dalej przejdziesz do tworzenia nowego runu ręcznego Z2."
+                    "Po kliknięciu Dalej przygotujesz nowy zestaw ręcznych anotacji."
                 )
             payload["manual_hint_tone"] = "muted"
 
         if manual_entry_mode == "continue":
             if current_step == "manual_history":
-                payload["workflow_start_title"] = "Otwórz run anotacji do korekty"
-                payload["route_text"] = "Na tym etapie wybierasz run Z2 z lokalnej historii i otwierasz go do dalszej pracy ręcznej."
+                payload["workflow_start_title"] = "Otwórz zapisane anotacje"
+                payload["route_text"] = "Wybierz zapis z lokalnej historii, aby kontynuować korektę."
                 payload["action_text"] = (
-                    "Zaznacz run Z2 z historii i kliknij Dalej, aby otworzyć go w edytorze."
+                    "Zaznacz zapis anotacji i kliknij Dalej, aby otworzyć edytor."
                     if has_manual_history
-                    else "Historia jest pusta. Wróć i wybierz nowy run ręczny albo wskaż dowolny run Z2."
+                    else "Historia jest pusta. Wróć, aby rozpocząć nową anotację lub wskazać zapis z innego katalogu."
                 )
                 payload["manual_hint"] = (
-                    "Podgląd pozostaje wyłączony, dopóki nie otworzysz konkretnego runu Z2 z historii."
+                    "Podgląd pojawi się po otwarciu wybranego zapisu."
                     if has_manual_history
-                    else "Jeśli nie masz jeszcze lokalnej historii runów, cofnij się i wybierz inny sposób wejścia."
+                    else "Brak zapisanych anotacji. Wróć do wyboru źródła."
                 )
                 payload["manual_hint_tone"] = "muted" if has_manual_history else "warning"
                 payload["manual_template_hint"] = (
-                    "Run Z2 do kontynuacji to katalog z annotations.xml i zgodnymi obrazami. "
-                    f"Domyślny katalog runów Z2: {host._get_annotation_run_storage_display_path()}."
+                    "Zapis Z2 to katalog z annotations.xml i odpowiadającymi mu fotografiami. "
+                    f"Katalog zapisów: {host._get_annotation_run_storage_display_path()}."
                 )
                 payload["manual_template_tone"] = "muted"
         elif bool(ctx.manual_import):
-            payload["route_text"] = "Wybrano tor wskazania dowolnego runu Z2 do korekty."
-            payload["action_text"] = "Kliknij Dalej, aby wskazać run Z2 i ewentualnie zaimportować go do lokalnego workspace."
+            payload["route_text"] = "Otworzysz anotacje zapisane w innym katalogu."
+            payload["action_text"] = "Kliknij Dalej, aby wskazać zapis Z2 do korekty."
             payload["manual_hint"] = (
-                "Program przyjmie tylko run Z2 z annotations.xml i zgodnymi obrazami. "
-                "Jeśli taki run leży poza workspace, zostanie bezpiecznie skopiowany do lokalnego runu import_*."
+                "Wskaż katalog z annotations.xml i odpowiadającymi mu fotografiami. "
+                "Dane z zewnętrznego katalogu zostaną skopiowane do lokalnego importu."
             )
             payload["manual_hint_tone"] = "muted"
             payload["manual_template_hint"] = (
-                f"Domyślny katalog runów Z2: {host._get_annotation_run_storage_display_path()}."
+                f"Katalog zapisów: {host._get_annotation_run_storage_display_path()}."
             )
             payload["manual_template_tone"] = "muted"
         else:
@@ -996,30 +983,28 @@ def build_z2_left_panel_copy_payload_free_mode(
             )
             payload["workflow_start_title"] = "Rozpocznij anotację"
             payload["workflow_start_intro"] = (
-                "Ta akcja tworzy nowy ręczny run Z2 i techniczny plik annotations.xml. "
-                "Po przygotowaniu runu program automatycznie przejdzie do kroku Korekta i decyzja — "
-                "bez dodatkowego przycisku Dalej. Eksport samych anotacji będzie możliwy po zapisaniu "
-                "pierwszej ramki; dataset YOLO Pose i wyodrębnianie tablic wymagają pozycji ze statusem [OK]."
+                "Program utworzy osobny zapis i otworzy edytor. XML możesz wyeksportować po zapisaniu "
+                "pierwszej anotacji. Przygotowanie danych treningowych wymaga zatwierdzonych tablic."
             )
             payload["route_text"] = "Ręcznie oznaczysz tablice w wybranym katalogu zdjęć."
-            payload["action_text"] = "Kliknij przycisk poniżej, aby rozpocząć anotację nowego ręcznego runu Z2."
-            payload["manual_hint"] = "Ten tor tworzy nowy run ręcznej anotacji Z2 i nie nadpisuje starszych XML-i."
+            payload["action_text"] = "Kliknij przycisk poniżej, aby rozpocząć ręczne oznaczanie tablic."
+            payload["manual_hint"] = "Nowe anotacje zostaną zapisane osobno; wcześniejsze zapisy pozostaną bez zmian."
             payload["manual_hint_tone"] = "muted"
-            payload["manual_template_hint"] = "Nowy run ręcznej anotacji Z2 nie nadpisuje starszych XML-i i jest zapisywany w workspace Z2."
+            payload["manual_template_hint"] = "Nowe anotacje trafią do osobnego katalogu w lokalnej historii Z2."
             payload["manual_template_tone"] = "muted"
             payload["manual_vehicle_hint"] = (
                 "Opcja przydatna głównie przy trudnych zestawach zdjęć: pojazdy pomagają zorientować się, gdzie szukać tablicy. "
-                "Te boxy są pomocnicze i nie trafiają do finalnego eksportu YOLO tablic."
+                "Pomocnicze ramki pojazdów nie trafiają do zbioru tablic."
             )
             payload["manual_vehicle_tone"] = "muted"
             if vehicle_assist_enabled:
                 payload["workflow_conf_title"] = ""
                 payload["workflow_conf_hint"] = (
-                    "Próg confidence dla wybranego modelu pojazdów. Im wyższy próg, tym mniej pomocniczych boxów trafi do nowego XML."
+                    "Im wyższy próg pewności, tym mniej pomocniczych ramek pojazdów trafi do zapisu."
                 )
-                payload["workflow_vehicle_title"] = "Model pojazdów do pomocniczego boxowania"
+                payload["workflow_vehicle_title"] = "Opcjonalny model pojazdów"
                 payload["workflow_vehicle_hint"] = (
-                    "Model pojazdów posłuży tylko jako wsparcie przy ręcznym rysowaniu tablic. Boxy pojazdów nie trafiają do finalnego eksportu YOLO."
+                    "Model pojazdów pomaga przy ręcznym oznaczaniu tablic. Pomocnicze ramki nie trafiają do zbioru tablic."
                 )
 
         if current_step == "manual_entry" and payload.manual_template_hint:
@@ -1032,11 +1017,11 @@ def build_z2_left_panel_copy_payload_free_mode(
             payload["manual_template_tone"] = "muted"
 
         if current_step == "manual_entry" and manual_entry_mode == "new":
-            payload["route_text"] = "Przygotujesz nowy ręczny run Z2 dla wybranego katalogu obrazów."
+            payload["route_text"] = "Przygotujesz nowy zestaw ręcznych anotacji wybranych fotografii."
             payload["action_text"] = "Kliknij Wybierz obrazy. Po wskazaniu folderu od razu przejdziesz do akcji Rozpocznij anotację."
             payload["manual_hint"] = (
-                "Nowy run zapisze się jako osobny katalog w workspace Z2. "
-                f"Domyślny katalog runów Z2: {host._get_annotation_run_storage_display_path()}."
+                "Anotacje zostaną zapisane w osobnym katalogu. "
+                f"Katalog zapisów: {host._get_annotation_run_storage_display_path()}."
             )
             payload["manual_hint_tone"] = "muted"
             payload["manual_template_hint"] = ""
@@ -1044,8 +1029,8 @@ def build_z2_left_panel_copy_payload_free_mode(
 
         if manual_entry_mode == "new" and gt_enabled:
             gt_note = (
-                "GT znaków: WŁĄCZONE. current_work.alprgt zostanie utworzony albo otwarty "
-                "automatycznie po wskazaniu obrazów; tekst GT i układ 1R/2R uzupełnisz w kroku Korekta."
+                "Referencyjny tekst tablicy i układ jedno- lub dwurzędowy możesz uzupełnić podczas korekty. "
+                "Program zachowa je razem z anotacjami."
             )
             payload["manual_hint"] = (
                 f"{payload.manual_hint}\n\n{gt_note}"

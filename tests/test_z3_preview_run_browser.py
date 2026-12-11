@@ -75,7 +75,7 @@ def test_format_label_is_human_readable():
         "plate_count": 11,
         "with_chars": 3,
     })
-    assert label == "run_001 | 25.09.2026 11:57 | tablice: 11 | znaki: 3/11"
+    assert label == "run_001 — 11 tablic"
 
 
 def test_even_sample_covers_first_middle_last():

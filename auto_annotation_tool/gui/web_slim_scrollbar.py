@@ -65,8 +65,10 @@ class WebSlimScrollbar(tk.Canvas):
 
         if self._orient == tk.VERTICAL:
             kwargs.setdefault("width", thickness)
+            kwargs.setdefault("height", 1)
         else:
             kwargs.setdefault("height", thickness)
+            kwargs.setdefault("width", 1)
 
         super().__init__(
             master,

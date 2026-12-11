@@ -16,12 +16,14 @@ from .az_registry import AZRegistry
 
 
 _READY_STATUSES = {
+    "accepted_external_reference",
     "approved",
     "ok",
     "ready",
     "perfect",
 }
 _PENDING_STATUSES = {
+    "version_selection_required",
     "imported_pending_review",
     "needs_fix",
     "pending_review",
@@ -31,6 +33,7 @@ _PENDING_STATUSES = {
 }
 _EXCLUDED_STATUSES = {
     "excluded",
+    "superseded_by_reference",
 }
 
 
@@ -47,6 +50,8 @@ class AZCampaignResourceState:
     other_count: int
     latest_updated_at: str
     coverage_status: str
+    accepted_external_count: int = 0
+    version_selection_count: int = 0
 
     @property
     def missing_count(self) -> int:
@@ -195,4 +200,6 @@ def summarize_project_az_resource(
         other_count=other,
         latest_updated_at=latest_updated_at,
         coverage_status=coverage_status,
+        accepted_external_count=sum(str(r['effective_status'])=='accepted_external_reference' for r in rows),
+        version_selection_count=sum(str(r['effective_status'])=='version_selection_required' for r in rows),
     )

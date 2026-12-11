@@ -42,6 +42,7 @@ _DATASET_MANIFEST_NAMES = (
     "metadata_manifest.json",
     "augmentation_manifest.json",
     "stage_manifest.json",
+    "scene_classification.json",
     "manifest.json",
 )
 
@@ -211,6 +212,8 @@ def build_model_training_provenance(
         "known_stage_count_minimum": int(lineage_result.known_stage_count_minimum or 0),
         "run_train_images": run_train_images,
         "run_nominal_sample_presentations": run_nominal_sample_presentations,
+        'training_budget':_mapping_copy(_value(run,'training_budget_snapshot')),
+        'training_protocol':_mapping_copy(_value(run,'training_protocol_snapshot')),
         "lineage_nominal_sample_presentations": lineage_nominal_sample_presentations,
         "sample_presentations_known": bool(sample_presentations_known),
         "known_sample_presentations_minimum": int(known_sample_presentations_minimum or 0),
@@ -272,6 +275,10 @@ def build_dataset_training_provenance(
         split_sha = str(split_fingerprint.get("sha256") or "")
         split_file_count = int(split_fingerprint.get("file_count", 0) or 0)
     augmentation_meta = _dataset_augmentation_summary(root, manifests)
+    scene_classification = None
+    if (root / 'scene_classification.json').is_file():
+        from ..ranking.scene_classification import read
+        scene_classification = read(root / 'scene_classification.json')
     identity_payload = {
         "target": resolved_target or "unknown",
         "manifest_sha256": manifest_sha,
@@ -299,6 +306,7 @@ def build_dataset_training_provenance(
             "offline_augmentation_train_added": int(augmentation_meta.get("offline_augmentation_train_added", 0) or 0),
             "split_seed": augmentation_meta.get("split_seed"),
             "manifests": manifests,
+            **({'scene_classification': scene_classification} if scene_classification is not None else {}),
             "source_manifest_name": str(
                 semantic_manifest.get("source_manifest_name") or ""
             ),
@@ -515,12 +523,13 @@ def _dataset_provenance_for_run(
 
     dataset_path = str(fallback_dataset_path or _value(run, "dataset_path", "") or "").strip()
     if dataset_path:
+        reconstructed=build_dataset_training_provenance(dataset_path,target=target,
+            include_content_fingerprint=include_content_fingerprint)
+        if 'scene_classification' in reconstructed:
+            reconstructed['current_dataset_scene_classification']=reconstructed.pop('scene_classification')
+            reconstructed['scene_classification_at_training']='NOT_RECORDED'
         return (
-            build_dataset_training_provenance(
-                dataset_path,
-                target=target,
-                include_content_fingerprint=include_content_fingerprint,
-            ),
+            reconstructed,
             "reconstructed_at_export",
         )
     return (
@@ -1069,11 +1078,24 @@ def build_checkpoint_metric_summary(run_like: Any, *, checkpoint: Path | str | N
     if (frozen_sha and actual_sha == frozen_sha and frozen_epoch is not None and frozen_epoch > 0
             and frozen_source.startswith("checkpoint")):
         epoch, source = frozen_epoch, frozen_source
-    if run and actual_sha and (verify_checkpoint or epoch is None):
+    static_evidence = None
+    if run and actual_sha and verify_checkpoint and not mismatch:
+        from .run_evidence import matched_checkpoint_epoch
+        output = _path_or_none(run.get("output_dir"))
+        if output is not None:
+            static_evidence = matched_checkpoint_epoch(
+                path, output / "train" / "results.csv", expected_sha=frozen_sha or None)
+            if static_evidence["status"] == "VERIFIED":
+                epoch, source = static_evidence["best_epoch"], "checkpoint_metrics_matched_to_results_csv"
+    static_resolved = bool(static_evidence and static_evidence["status"] == "VERIFIED")
+    static_ambiguous = bool(static_evidence and static_evidence["reason"] == "AMBIGUOUS_METRIC_MATCH")
+    if static_ambiguous:
+        epoch, source = None, "unknown"
+    if run and actual_sha and (verify_checkpoint or epoch is None) and not static_resolved and not static_ambiguous:
         checkpoint_epoch = _checkpoint_completed_epoch(path)
         if checkpoint_epoch is not None:
             epoch, source = checkpoint_epoch, "checkpoint"
-    if epoch is None and run and not mismatch:
+    if epoch is None and run and not mismatch and not static_ambiguous:
         epoch = _best_epoch_from_run(run)
         source = _best_epoch_source_from_run(run) if epoch is not None else "unknown"
         if epoch is not None and epoch <= 0:
@@ -1091,6 +1113,9 @@ def build_checkpoint_metric_summary(run_like: Any, *, checkpoint: Path | str | N
         return None
     return {
         "best_epoch": epoch, "best_epoch_source": source,
+        "historical_best_epoch": frozen_epoch,
+        "best_epoch_conflict": epoch is not None and frozen_epoch is not None and epoch != frozen_epoch,
+        "checkpoint_metric_evidence": static_evidence,
         "checkpoint_sha256": actual_sha, "checkpoint_mismatch": mismatch,
         "best_map50": metric("map50", "box_map50", "metrics/mAP50(B)", "metrics/mAP50"),
         "best_map50_95": metric("map50_95", "box_map50_95", "metrics/mAP50-95(B)", "metrics/mAP50-95"),

@@ -7,6 +7,8 @@ The owning class delegates to them, which physically reduces tab_annotation.py
 without changing the state model or the public method names used by callbacks.
 """
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import datetime
@@ -230,7 +232,7 @@ def _sync_t06_approved_run_before_restore_filter(self, run_dir: Path | None, app
     if not normalized_approved:
         return
     try:
-        project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        project_name = str(resolve_work_context(self).project or "").strip()
     except Exception:
         project_name = ""
     try:
@@ -467,7 +469,7 @@ def _restore_preview_from_annotation_run(
             graph_context.get("repair_origin_gate_id")
             or graph_context.get("source_graph_gate_id"),
         )
-        if graph_gate_id == "T04" and repair_origin_gate_id == "T06":
+        if graph_gate_id in {"T04", "T06"} and repair_origin_gate_id == "T06":
             project_approved_filenames = set(self._get_campaign_plate_approved_filenames() or set())
             run_only_approved = set(run_approved_filenames or set()) - project_approved_filenames
             hidden_char_effective_filenames -= run_only_approved
@@ -753,7 +755,7 @@ def _apply_campaign_project_snapshot(self, session_state: dict | None = None, re
     try:
         from ..campaign_manager import CAMPAIGN
 
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
         current_iteration = int(CAMPAIGN.get_current_iteration_num() or 1)
     except Exception:
         return False
@@ -1081,7 +1083,7 @@ def _apply_annotation_run_restore_payload(
     payload_is_auto_annotation = bool(
         str(manifest.get("annotation_run_type") or "").strip().lower() == "auto_annotation"
     )
-    if payload_is_auto_annotation:
+    if payload_is_auto_annotation and not manifest.get('preserves_active_project_pool'):
         try:
             self._mark_auto_plate_origin_for_annotations(annotations)
             self._invalidate_preview_runtime_caches()
@@ -1110,7 +1112,10 @@ def _apply_annotation_run_restore_payload(
             except Exception:
                 same_as_extract_run = False
         if not same_as_extract_run:
-            hidden_char_effective_filenames = self._get_campaign_char_effective_source_hidden_filenames()
+            if 'hidden_char_effective_filenames' in payload:
+                hidden_char_effective_filenames = set(payload['hidden_char_effective_filenames'])
+            else:
+                hidden_char_effective_filenames = self._get_campaign_char_effective_source_hidden_filenames()
             if hidden_char_effective_filenames:
                 hidden_char_effective_count = sum(
                     1
@@ -1132,7 +1137,7 @@ def _apply_annotation_run_restore_payload(
         graph_context.get("repair_origin_gate_id")
         or graph_context.get("source_graph_gate_id"),
     )
-    if graph_gate_id == "T04" and repair_origin_gate_id == "T06":
+    if graph_gate_id in {"T04", "T06"} and repair_origin_gate_id == "T06":
         project_approved_filenames = set(self._get_campaign_plate_approved_filenames() or set())
         run_only_approved = set(run_approved_filenames or set()) - project_approved_filenames
         hidden_char_effective_filenames -= run_only_approved
@@ -1164,6 +1169,7 @@ def _apply_annotation_run_restore_payload(
         filtered_run_approved_filenames = set(run_approved_filenames or set())
         hidden_project_approved_count = 0
     else:
+        complete_active_pool=annotations
         annotations, filtered_run_approved_filenames, hidden_project_approved_count = (
             self._filter_campaign_project_approved_annotations(
                 annotations,
@@ -1174,10 +1180,18 @@ def _apply_annotation_run_restore_payload(
                 preserve_manual_hidden_filenames=preserve_manual_hidden_for_restore,
             )
         )
+        if manifest.get('preserves_active_project_pool'):
+            # Keep reviewed rows addressable by explicit GT/OK filters. The
+            # existing hidden-name set still defines the default repair queue.
+            annotations=complete_active_pool
+            filtered_run_approved_filenames=set(run_approved_filenames or set())
+            hidden_project_approved_count=0
     _mark_apply_phase("filter_project_approved")
 
     if clear_existing_state:
         self._clear_preview_editor_state(clear_dirty=True)
+    from .z2_view_loading import progress
+    progress(self, 'Odtwarzanie stanu AT i GT', len(annotations), len(annotations))
     self.current_annotations = annotations
     self.current_input_dir = image_dir
     self._preview_image_path_map = image_map
@@ -1187,6 +1201,7 @@ def _apply_annotation_run_restore_payload(
     self.current_annotation_run_dir = run_dir
     self.current_annotation_xml_path = xml_path
     self.last_staging_run_dir = run_dir
+    self._restore_plate_model_selection_from_active_run()
     try:
         self._campaign_t06_previous_source_counts = None
     except Exception:
@@ -1275,7 +1290,7 @@ def _apply_annotation_run_restore_payload(
         try:
             project_name = ""
             try:
-                active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+                active_project = str(resolve_work_context(self).project or "").strip()
             except Exception:
                 active_project = ""
             if active_project:
@@ -1374,6 +1389,10 @@ def _apply_annotation_run_restore_payload(
     except Exception:
         active_graph_gate_id = ""
     restore_index = payload.get("restore_index")
+    prepared_list_cache = bool(use_async_list and len(annotations) >= 1200)
+    if prepared_list_cache:
+        self._invalidate_preview_runtime_caches()
+        self._build_preview_list_render_state_cache(list(enumerate(annotations)))
     if active_graph_gate_id == "T05":
         # T06 is a "continue adding plates" gate. Showing the last preview
         # first and then jumping to the first row looks like a visual glitch,
@@ -1603,14 +1622,30 @@ def _apply_annotation_run_restore_payload(
         # The run data is already restored at this point. Painting thousands of
         # rows in the listbox is only a background UI task, so the right panel
         # must not stay in the "loading" gate state until list rendering ends.
-        _finish_restore()
-        self._populate_preview_list_async(
-            preserve_selection=True,
-            render_current=False,
-            batch_size=async_list_batch_size,
-            on_complete=_schedule_t02_post_restore_layout_fit if t02_at_review_context else None,
-            lightweight_summary=bool(t02_at_review_context),
-        )
+        restore_token = int(getattr(self, '_campaign_deferred_run_restore_token', 0))
+        def finish_and_populate():
+            if restore_token != int(getattr(self, '_campaign_deferred_run_restore_token', 0)):
+                return
+            _finish_restore()
+            def populate():
+                if restore_token != int(getattr(self, '_campaign_deferred_run_restore_token', 0)):
+                    return
+                from .z2_view_loading import finish
+                def complete():
+                    finish(self)
+                    if t02_at_review_context:
+                        _schedule_t02_post_restore_layout_fit()
+                self._populate_preview_list_async(
+                    preserve_selection=True, render_current=False,
+                    batch_size=async_list_batch_size,
+                    invalidate_runtime=not prepared_list_cache,
+                    rebuild_state_cache=not prepared_list_cache,
+                    on_progress=lambda done,total: progress(self, 'Przygotowanie listy fotografii', done, total),
+                    on_complete=complete,
+                    lightweight_summary=bool(t02_at_review_context))
+            self.frame.after(20, populate)
+        # Yield between state installation, panel counters and row population.
+        self.frame.after(20, finish_and_populate)
         _mark_apply_phase("schedule_async_list")
     else:
         self._refresh_preview_list(
@@ -1882,6 +1917,8 @@ def _restore_preview_from_session_run(self):
         return False
 
     self._clear_preview_editor_state(clear_dirty=True)
+    from .z2_view_loading import progress
+    progress(self, 'Odtwarzanie stanu AT i GT', len(annotations), len(annotations))
     self.current_annotations = annotations
     self.current_input_dir = image_dir
     self._preview_image_path_map = {}
@@ -2507,7 +2544,10 @@ def _prepare_annotation_run_restore_payload(
     )
     if callable(is_cancelled) and is_cancelled():
         return None
+    from .z2_view_loading import progress
+    progress(self, 'Odczyt anotacji XML')
     annotations = self._parse_cvat_preview_annotations(xml_path)
+    progress(self, 'Rozpoznawanie źródeł i kolejki')
     exclude_restored_vehicle_plate_conflicts(self, annotations, safe_run_dir, manifest)
     if run_is_auto_annotation_for_origin:
         try:
@@ -2659,6 +2699,20 @@ def _prepare_annotation_run_restore_payload(
         return None
     approved_filenames = set(self._load_annotation_run_approved_filenames(safe_run_dir))
     _mark_prepare_phase("approved_filenames")
+    # Identity validation used by filtering/approval is filesystem work. Warm
+    # the existing verification cache in this restore worker, never in Tk's
+    # single long apply callback. No image is decoded here.
+    from .z2_view_loading import verified_image_identity
+    for number, annotation in enumerate(annotations, 1):
+        if number % 200 == 0 or number == len(annotations):
+            if callable(is_cancelled) and is_cancelled():
+                return None
+            progress(self, 'Odtwarzanie tożsamości SHA', number, len(annotations))
+        candidate = Path(annotation.filename)
+        if not candidate.is_absolute():
+            candidate = image_dir / candidate
+        verified_image_identity(self, candidate)
+    _mark_prepare_phase("identity_index")
     total_ms = (time.perf_counter() - prepare_started) * 1000.0
     if total_ms >= 500.0:
         try:
@@ -2688,4 +2742,5 @@ def _prepare_annotation_run_restore_payload(
             else ""
         ),
         "approved_filenames": approved_filenames,
+        "hidden_char_effective_filenames": hidden_char_effective_filenames,
     }

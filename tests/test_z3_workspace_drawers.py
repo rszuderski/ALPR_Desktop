@@ -268,4 +268,3 @@ def test_bottom_actions_tab_centers_in_reserved_source_legend_gap(scene):
     )
 
     assert abs(actual_center_root - expected_center_root) <= 2.0
-

@@ -18,20 +18,21 @@ def test_all_38_supplier_classes(source):
         assert role=='character' and ALPHABET[target]==expected
 
 
-def test_real_supplier_001_unsorted_rows():
-    text='''0 0.521738 0.444362 0.565908 0.522601
-30 0.655829 0.588989 0.015275 0.030324
-31 0.640804 0.590201 0.015792 0.031531
-1 0.613613 0.594357 0.152475 0.050795
-28 0.625358 0.591016 0.012700 0.031531
-35 0.608950 0.591698 0.015100 0.030520
-0 0.928471 0.386011 0.143058 0.161658
-17 0.583888 0.593474 0.016558 0.032306
-16 0.566208 0.593911 0.016833 0.030275
-14 0.671479 0.588469 0.018292 0.031443'''
+def test_synthetic_supplier_unsorted_rows():
+    # Artificial coordinates/text, no supplier GT is distributed.
+    text='''0 .5 .5 .9 .8
+28 .5 .6 .03 .08
+1 .5 .6 .7 .12
+4 .4 .6 .03 .08
+0 .1 .1 .1 .1
+35 .6 .6 .03 .08
+2 .2 .6 .03 .08
+34 .7 .6 .03 .08
+3 .3 .6 .03 .08
+36 .8 .6 .03 .08'''
     result=parse_wasilewski(text,(1920,1080))
     assert len(result['vehicles'])==2 and len(result['plates'])==1
-    plate=result['plates'][0];assert plate['x_ordered_labels']=='OP8143M' and len(plate['characters'])==7
+    plate=result['plates'][0];assert plate['x_ordered_labels']=='ABC1879' and len(plate['characters'])==7
     assert not result['issues'] and plate['quad'] is None
     geometry,characters=prepare_mz(plate,(1920,1080))
     assert geometry['profile']=='bbox_crop' and geometry['scale']==[1,1]
@@ -100,7 +101,10 @@ def test_uc3m_bad_plate_defers_whole_pose_scene_but_valid_crop_survives():
 def test_bbox_outside_crop_is_not_silently_clipped():
     data=uc();data['lps'][0]['characters'][0]['bbox_coord']=[[10,40],[80,100]]
     scene=parse_uc3m(data,(300,150),image_name='x.jpg')
-    with pytest.raises(ReferenceError,match='CHARACTER_OUTSIDE_NATIVE_CROP'):prepare_mz(scene['plates'][0],(300,150))
+    trace,boxes=prepare_mz(scene['plates'][0],(300,150))
+    assert trace['profile']=='bbox_crop'
+    assert trace['fallback_reason']=='rectified_character_envelope_outside_crop'
+    assert boxes[0]['source_bbox']==[10,40,80,100]
 
 
 @pytest.mark.parametrize('box',[[0,0,100,100],[99.99,99.99,100,100],[0,20,1e-7,25]])

@@ -1,0 +1,5 @@
+# Only certificate provisioning needs this; daemon/client use Python ssl + Windows DPAPI.
+cryptography>=44,<47
+# Bundled offline for Python 3.12 / Windows x64; optional installation on other compatible interpreters.
+zeroconf==0.154.1
+pystray==0.19.5

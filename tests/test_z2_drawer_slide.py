@@ -1,7 +1,7 @@
 import tkinter as tk
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from auto_annotation_tool.gui.z2_drawer_slide import PreviewDrawerSlide
 from auto_annotation_tool.gui.app_theme_definitions import get_theme_palette
@@ -18,6 +18,10 @@ class DrawerSlideTests(unittest.TestCase):
         cls.root.destroy()
 
     def setUp(self):
+        session = patch("auto_annotation_tool.config.SESSION")
+        self.session = session.start()
+        self.addCleanup(session.stop)
+        self.session.get.return_value = False
         self.host = tk.Frame(self.root, width=1000, height=700)
         self.panel = tk.Frame(self.host)
         self.status = tk.Label(self.panel, text="T04 / 23")
@@ -63,12 +67,12 @@ class DrawerSlideTests(unittest.TestCase):
         self.assertEqual(self.panel.winfo_manager(), "")
         self.assertIsNone(self.slide._job)
 
-    def test_exit_fs_shows_normal_drawer_without_toggle(self):
+    def test_exit_fs_preserves_hidden_drawer_and_available_toggle(self):
         self.slide.toggle()
         self.advance(0.3)
         self.place(fullscreen=False)
-        self.assertEqual(self.panel.winfo_manager(), "place")
-        self.assertEqual(self.slide.button.winfo_manager(), "")
+        self.assertEqual(self.panel.winfo_manager(), "")
+        self.assertEqual(self.slide.button.winfo_manager(), "place")
         self.place()
         self.assertEqual(self.panel.winfo_manager(), "")
 
@@ -97,11 +101,12 @@ class DrawerSlideTests(unittest.TestCase):
         self.assertIsNone(self.slide._job)
         self.assertNotIn(job, self.root.tk.call("after", "info"))
 
-    def test_non_fs_toggle_does_not_change_panel(self):
+    def test_non_fs_toggle_hides_drawer(self):
         self.place(fullscreen=False)
         self.slide.toggle()
-        self.assertFalse(self.slide.hidden)
-        self.assertIsNone(self.slide._job)
+        self.assertTrue(self.slide.hidden)
+        self.advance(0.3)
+        self.assertEqual(self.panel.winfo_manager(), "")
 
     def test_vertical_tab_follows_drawer_and_finishes_at_right_edge(self):
         self.root.update_idletasks()
@@ -121,4 +126,3 @@ class DrawerSlideTests(unittest.TestCase):
         self.root.update_idletasks()
         reopened_x = int(self.slide.button.place_info()["x"])
         self.assertEqual(reopened_x, open_x)
-

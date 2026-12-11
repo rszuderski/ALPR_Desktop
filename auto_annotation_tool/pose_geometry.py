@@ -228,6 +228,9 @@ def finalize_manual_geometry(det, polygon=None, *, image_size=None, normalize=Tr
     geometry.pop("stored_polygon_xml", None)
     det.attributes["manually_edited"] = "true"
     det.attributes["manual_source"] = "preview"
+    if det.attributes.get('reference_version_conflict')=='true' and normalize:
+        det.attributes['reference_version_choice']='operator_geometry'
+        det.attributes.pop('reference_version_conflict',None)
     return det.polygon
 
 

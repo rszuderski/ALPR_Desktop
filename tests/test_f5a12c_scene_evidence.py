@@ -1,5 +1,6 @@
 """F5A/12C T18-T27: actual producer archives, private copies, native Desktop."""
 from pathlib import Path
+from _private_test_data import private_test_path
 import hashlib
 import json
 import shutil
@@ -10,7 +11,7 @@ from auto_annotation_tool.ranking.mobile_package_experiments import read_mobile_
 from auto_annotation_tool.ranking.mobile_human_review import MobileReviewSession
 from auto_annotation_tool.ranking import mobile_scene_frame_review as scenes, mobile_canvas_review as core
 
-PRODUCER = Path(r'C:\Users\48572\Desktop\plan\F5A_12A_ANDROID_DOWODY_20261104')
+PRODUCER = private_test_path('F5A_12A_ANDROID_DOWODY_20261104')
 GOOD = sorted(p.stem for p in (PRODUCER/'fixtures').glob('*.alprsession'))
 BAD = sorted(p.stem for p in (PRODUCER/'negative').glob('*.alprsession'))
 

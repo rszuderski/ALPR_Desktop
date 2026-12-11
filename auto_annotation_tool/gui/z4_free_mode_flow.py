@@ -3,6 +3,7 @@ from __future__ import annotations
 import tkinter as tk
 from typing import TYPE_CHECKING
 
+from ..workflow_context import resolve_work_context
 from ..campaign_manager import CAMPAIGN
 
 if TYPE_CHECKING:
@@ -15,7 +16,7 @@ def refresh_free_training_route_cards(host: "TrainingTab"):
         return
     try:
         title.configure(
-            text=("Przepływ PZ1 -> PZ2" if not CAMPAIGN.get_active_project_name() else "Wybrany tor treningu")
+            text=("Przepływ PZ1 -> PZ2" if not resolve_work_context(host).project else "Wybrany tor treningu")
         )
     except Exception:
         pass
@@ -48,9 +49,9 @@ def update_step4_notebook_mode(host: "TrainingTab"):
     if not hasattr(host, "main_nb"):
         return
 
-    campaign_active = bool(CAMPAIGN.get_active_project_name())
-    dataset_label = "[PZ1] Wariant splitu"
-    train_label = "[PZ2] Trening na wariancie"
+    campaign_active = bool(resolve_work_context(host).project)
+    dataset_label = "[PZ1] Przygotowanie danych treningowych"
+    train_label = "[PZ2] Trening i analiza modeli"
 
     try:
         host.main_nb.tab(host.tab_train, text=train_label)

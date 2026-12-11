@@ -57,6 +57,33 @@ def _host(paths, metadata):
     return host
 
 
+@pytest.mark.parametrize('reverse',[False,True])
+def test_reviewed_manual_representation_wins_across_crop_geometries(tmp_path,reverse):
+    object_key='img-sha256-'+'a'*64+'/wasilewski:0'
+    own=_approved_crop('own',source_object_key=object_key)
+    external=_approved_crop('external',source_object_key=object_key,plate_image_width=100,plate_image_height=24)
+    review.accept_external_character_reference(external,revision_id='AZR-provider',payload_sha256='e'*64,provider='wasilewski')
+    paths=[_run(tmp_path/'supplier',{'supplier':external}),_run(tmp_path/'manual',{'ours':own})]
+    if reverse:paths.reverse()
+    host=_host(paths,{'ours':own})
+    entries,*_=gold.collect_gold_export_plate_candidates(host,set(),set(),prepare_records=False)
+    assert [entry['pid'] for entry in entries]==['ours']
+    assert gold.build_merged_gold_export_counts(host)['selected_plate_count']==1
+
+
+@pytest.mark.parametrize('prepare_records',[False,True])
+def test_provider_reference_png_is_collected_without_full_ocr(tmp_path,prepare_records):
+    row=_approved_crop('external',plate_image_width=100,plate_image_height=24)
+    row['ground_truth_text']=''
+    review.accept_external_character_reference(row,revision_id='AZR-provider',payload_sha256='e'*64,provider='uc3m')
+    path=_run(tmp_path/'provider',{'crop_sha':row})
+    (path.parent/'images/crop_sha.jpg').rename(path.parent/'images/crop_sha.png')
+    entries,*_=gold.collect_gold_export_plate_candidates(_host([path],{'crop_sha':row}),set(),set(),prepare_records=prepare_records)
+    assert len(entries)==1 and entries[0]['img_src'].suffix=='.png'
+    assert not entries[0]['data']['gold_state']['approved']
+    assert not entries[0]['data'].get('ground_truth_text')
+
+
 @pytest.mark.parametrize("prepare_records", [False, True])
 def test_35_distinct_imported_crops_with_missing_legacy_source_are_all_collected(tmp_path, prepare_records):
     records = {f"plate_{i:06d}": _approved_crop(f"CROP-{i:032X}") for i in range(35)}

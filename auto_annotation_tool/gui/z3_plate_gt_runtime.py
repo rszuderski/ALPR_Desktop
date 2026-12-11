@@ -7,7 +7,7 @@ from tkinter import messagebox, simpledialog
 
 from ..gt_pack import ALPRGTPack
 from ..gt_resource_companions import DEFAULT_WORKING_PACK_NAME
-from ..plate_ground_truth import normalize_plate_ground_truth_text
+from ..plate_ground_truth import normalize_plate_ground_truth_text,ground_truth_reference_metadata
 
 PRODUCER = "auto_annotation_tool.desktop.z3"
 
@@ -30,8 +30,8 @@ def working_pack_path(host) -> Path:
 
 def _plate_id(data):
     attrs = data.get("plate_attributes") or {}
-    return str(data.get("source_annotation_id") or data.get("plate_annotation_id")
-               or attrs.get("plate_annotation_id") or "").strip()
+    return str(data.get("plate_annotation_id") or attrs.get("plate_annotation_id")
+               or data.get("source_annotation_id") or "").strip()
 
 
 def _inherit_plate_history(host, target, data, source, plate_id):
@@ -69,13 +69,16 @@ def _inherit_plate_history(host, target, data, source, plate_id):
         target._merge_plate_record(record)
 
 
-def _apply_reference(host, data, *, plate_id, text, revision_ids, pack_path, source="manual_z3"):
+def _apply_reference(host, data, *, plate_id, text, revision_ids, pack_path, source="manual_z3",reference_metadata=None):
     from .z3_extraction_sources import build_plate_source_gt_hash
     attrs = dict(data.get("plate_attributes") or {})
     attrs.update(plate_annotation_id=plate_id, ground_truth_text=text, ground_truth_source=source)
+    reference=dict(reference_metadata) if reference_metadata is not None else {'ground_truth_completeness':'full'} if source=='manual_z3' else ground_truth_reference_metadata(attrs)
+    attrs.update(reference)
     gt_hash = build_plate_source_gt_hash(str(data.get("source_image_name") or Path(str(data.get("source_image") or "")).name), attrs)
     attrs["source_gt_hash"] = gt_hash
-    data.update(plate_attributes=attrs, source_annotation_id=plate_id,
+    data.setdefault('source_annotation_id',plate_id)
+    data.update(plate_attributes=attrs, plate_annotation_id=plate_id,**reference,
                 ground_truth_text=text, ground_truth_source=source, source_gt_hash=gt_hash,
                 source_gt_revision_ids=list(revision_ids),
                 source_gt_revision_id=revision_ids[0] if len(revision_ids) == 1 else None,
@@ -112,7 +115,9 @@ def save_plate_ground_truth(host, data, text, *, prepare=True):
         if previous_text and not pack.resolve_ground_truth(plate_id).get("resolved"):
             pack.set_ground_truth(plate_id, previous_text,
                                   source=str(data.get("ground_truth_source") or "legacy_explicit_gt"), producer=PRODUCER)
-        revision = pack.set_ground_truth(plate_id, text, source="manual_z3", producer=PRODUCER)
+        reference=ground_truth_reference_metadata(dict(data.get('plate_attributes') or {},**data))
+        reference['ground_truth_completeness']='full'
+        revision = pack.set_ground_truth(plate_id, text, source="manual_z3", producer=PRODUCER,reference_metadata=reference)
     if data.get("ground_truth_text") == text and data.get("source_gt_revision_ids") == [revision["revision_id"]]:
         return revision
     from .z3_review_runtime import mark_review_edit_started, prepare_working_annotation_from_raw
@@ -162,7 +167,7 @@ def refresh_working_ground_truth(host, metadata):
         if ids == data.get("source_gt_revision_ids") and text == data.get("ground_truth_text"):
             continue
         _apply_reference(host, data, plate_id=plate_id, text=text, revision_ids=ids, pack_path=path,
-                         source=revision.get("source") or "manual_z3")
+                         source=revision.get("source") or "manual_z3",reference_metadata=state.get('reference_metadata') or {})
         host._mark_review_edit_started(data)
         data["status"] = "needs_fix"
         changed = True

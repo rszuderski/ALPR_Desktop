@@ -200,11 +200,26 @@ def register_pz1_preview_run(
             row = enriched[item.plate_key]
             row["crop_id"] = crop_id
             row["crop_identity_sha256"] = item.crop_identity_sha256
+            if (row.get('character_geometry_transfer') or {}).get('status')=='validated_external_projection':
+                from .az_revision_store import AZRevisionStore
+                from .pz2_az_adapter import pz2_metadata_to_az_payload
+                from ..gui.z3_review_runtime import accept_external_character_reference
+                payload=pz2_metadata_to_az_payload(row)
+                payload.update(status='perfect',gold_state=dict(approved=False,excluded=False,candidate=False))
+                revision=AZRevisionStore(registry.database).save_revision(crop_id=crop_id,payload=payload,
+                    source_kind='external_reference_geometry_projection',trust_state='accepted_external_reference',
+                    source_status='accepted_external_reference',bind_project_id=project_id,
+                    effective_status='accepted_external_reference' if project_id else None,connection=connection)
+                accept_external_character_reference(row,revision_id=revision.az_revision_id,
+                    payload_sha256=revision.payload_sha256,provider='source_geometry_projection')
             row["crop_identity_schema"] = CROP_IDENTITY_SCHEMA
             row["crop_identity_mode"] = str(
                 item.crop_identity_payload["identity_mode"]
             )
             row["crop_contract_sha256"] = item.crop_contract_sha256
+            if row.get('image_preparation'):
+                row['crop_identity_payload']=item.crop_identity_payload
+                row['crop_contract_version']=item.crop_identity_payload['crop_contract']['contract_version']
             row["artifact_id"] = artifact_id
             row["registry_source_image_id"] = source_image_id
 
@@ -273,14 +288,16 @@ def _prepare_all(
             else PZ1_SINGLE_ROW_HEIGHT
         )
 
+        preparation=raw.get('image_preparation') or {}
         identity_payload = build_pz1_crop_identity(
             source_image_id=source_image_identity,
             source_annotation_id=source_annotation_id,
             source_geometry_hash=source_geometry_hash,
-            rectify=True,
+            rectify=bool(preparation.get('rectification_applied',True)),
             do_deskew=False,
             enhance_contrast=False,
-            interpolation=interpolation,
+            interpolation=preparation.get('interpolation',interpolation),
+            contract_version=('pz1_crop.v2:'+preparation['profile']) if preparation else 'pz1_crop.v1',
             output_width=PZ1_OUTPUT_WIDTH,
             output_height=output_height,
         )

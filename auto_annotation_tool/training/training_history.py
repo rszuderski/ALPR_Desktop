@@ -92,6 +92,10 @@ class TrainingRun:
     experiment_id: str = ""
     training_protocol_requested: Dict = field(default_factory=dict)
     training_protocol_snapshot: Dict = field(default_factory=dict)
+    training_budget: Dict = field(default_factory=dict)
+    training_budget_snapshot: Dict = field(default_factory=dict)
+    # Remote job identity/context is immutable; its liveness belongs to Worker.
+    execution: Dict = field(default_factory=dict)
     
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -321,6 +325,8 @@ class TrainingHistory:
         now = datetime.now()
 
         for run in self.runs.values():
+            if (getattr(run, "execution", {}) or {}).get("mode") in ("remote", "worker"):
+                continue
             status_value = str(getattr(run, "status", "") or "").strip().lower()
             if status_value not in {TrainingStatus.RUNNING.value, TrainingStatus.PENDING.value}:
                 continue
@@ -510,6 +516,7 @@ class TrainingHistory:
         """Laduje historie."""
         try:
             self.runs = self._load_runs_from_file(self.history_file)
+            self._persisted_runs = {rid: run.to_dict() for rid, run in self.runs.items()}
             if not self._reconcile_on_load:
                 # A UI catalog read must not migrate or rewrite other storages.
                 return
@@ -546,15 +553,23 @@ class TrainingHistory:
     def _save(self):
         """Zapisuje historiÄ™."""
         try:
+            from alpr_worker.common import atomic_json, file_lock, read_json
             self.history_file.parent.mkdir(parents=True, exist_ok=True)
-            data = {
-                "version": "1.0",
-                "updated_at": datetime.now().isoformat(),
-                "runs": {rid: run.to_dict() for rid, run in self.runs.items()}
-            }
-            
-            with open(self.history_file, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
+            current = {rid: run.to_dict() for rid, run in self.runs.items()}
+            previous = getattr(self, "_persisted_runs", {})
+            with file_lock(self.history_dir / ".history.lock"):
+                data = read_json(self.history_file, {"version": "1.0", "runs": {}})
+                stored = data.setdefault("runs", {})
+                for rid in previous.keys() - current.keys():
+                    stored.pop(rid, None)
+                for rid, value in current.items():
+                    baseline = previous.get(rid, {})
+                    changes = {key: val for key, val in value.items() if key not in baseline or val != baseline[key]}
+                    if changes:
+                        stored.setdefault(rid, {}).update(changes)
+                data["updated_at"] = datetime.now().isoformat()
+                atomic_json(self.history_file, data)
+            self._persisted_runs = current
                 
         except Exception as e:
             logger.error(f"BĹ‚Ä…d zapisywania: {e}")
@@ -562,6 +577,9 @@ class TrainingHistory:
     def create_run(self, name: str, **kwargs) -> TrainingRun:
         """Tworzy nowy trening."""
         run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+        if run_id in self.runs or (self.history_dir / run_id).exists():
+            import uuid
+            run_id += "_" + uuid.uuid4().hex[:8]
         
         output_dir = self.history_dir / run_id
         output_dir.mkdir(parents=True, exist_ok=True)

@@ -304,6 +304,9 @@ def build_preview_legend_sections(owner):
             "items": [
                 {"tokens": ["A"], "modes": ["tap"], "label": "tablica +/-"},
                 {"tokens": ["Spacja"], "modes": ["tap"], "label": "OK/NOK"},
+                {"tokens": ["Shift+Spacja"], "modes": ["tap"], "label": "przyjmij Pose"},
+                {"tokens": ["X"], "modes": ["hold"], "label": "ROI MT; zwolnij: analizuj"},
+                {"tokens": ["X", "rolka"], "connector": "+", "modes": ["hold", "tap"], "label": "rozmiar ROI"},
                 {"tokens": ["R"], "modes": ["tap"], "label": "kadr tablicy"},
             ],
         },
@@ -526,9 +529,6 @@ def _bind_preview_controls_interactive_items(owner, canvas) -> None:
 
 def refresh_preview_controls_legend(owner):
     if not bool(getattr(owner, "_startup_ui_ready", False)):
-        return
-    if not bool(getattr(owner, "_preview_fullscreen_active", False)):
-        owner._hide_preview_controls_legend_overlay()
         return
     if not bool(getattr(owner, "_preview_controls_legend_visible", True)):
         owner._hide_preview_controls_legend_overlay()

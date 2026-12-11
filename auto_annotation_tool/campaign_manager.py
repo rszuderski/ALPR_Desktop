@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 Menadżer Kampanii ALPR (Active Learning Wizard) - Wersja Multi-Project.
@@ -432,6 +432,19 @@ class CampaignManager:
             except Exception:
                 continue
 
+        # Imported project photos already have a durable native manifest and
+        # local artifacts. Expose its unfinished members to the existing repair
+        # gates without copying the entire pool into a second physical stage.
+        manifest=self.load_ingest_manifest(iter_value,project_name)
+        if manifest.get('external_resource_import') and not manifest.get('resource_import_in_progress'):
+            approved={r['image_name'].casefold() for r in self.list_plate_approved_entries(project_name)}
+            pending=[r['name'] for r in manifest.get('selected_images',[]) if r['name'].casefold() not in approved]
+            images_dir=Path(manifest.get('source_dir') or '')
+            if pending and images_dir.is_dir():
+                return dict(ok=True,image_count=len(pending),images_dir=str(images_dir),
+                    stage_dir=str(stage_root/f'Iteracja_{iter_value:03d}'),iteration=iter_value,
+                    source_scope='project_resource_pool',pending_names=pending,
+                    source_run=str(self.state['projects'][project_name].get('project_start_plate_source_run') or ''))
         return {
             "ok": False,
             "image_count": 0,
@@ -1942,7 +1955,10 @@ class CampaignManager:
 
         if status_value == TrainingStatus.COMPLETED.value:
             _close_terminal_step4_session(status_value)
-        elif status_value in recoverable_statuses:
+        elif status_value in recoverable_statuses and not (
+            status_value in {"pending", "running"}
+            and (getattr(run, "execution", {}) or {}).get("mode") == "remote"
+        ):
             _set_recoverable_step4_training_session(
                 status_value,
                 payload,
@@ -2241,6 +2257,10 @@ class CampaignManager:
         except Exception:
             iter_value = 1
         cache_key = (project_name, int(iter_value))
+        native_manifest=self.load_ingest_manifest(iter_value,project_name)
+        if native_manifest.get('external_resource_import'):
+            from .campaign_image_identity import photograph_sha256
+            return len({photograph_sha256(row) for row in native_manifest.get('selected_images',[])}-{''})
         cached_count = self._iteration_image_count_cache.get(cache_key)
         if isinstance(cached_count, int):
             return int(cached_count)
@@ -2374,6 +2394,10 @@ class CampaignManager:
         except Exception:
             iter_value = 1
         cache_key = (project_name, int(iter_value))
+        native_manifest=self.load_ingest_manifest(iter_value,project_name)
+        if native_manifest.get('external_resource_import'):
+            from .campaign_image_identity import photograph_sha256
+            return len({photograph_sha256(row) for row in native_manifest.get('selected_images',[])}-{''})
         cached_count = self._iteration_image_count_cache.get(cache_key)
         if isinstance(cached_count, int):
             return int(cached_count)
@@ -2943,6 +2967,53 @@ class CampaignManager:
             return None
         return state_dir / "plate_approved_set.json"
 
+    def photograph_identity_key(self, entry=None, *, source_image_path=None, project_name=None):
+        """Resolve native photograph SHA, using paths only to locate/hash bytes."""
+        from .campaign_image_identity import photograph_sha256,ImageHashIndex
+        sha=photograph_sha256(entry)
+        if sha:return 'img-sha256-'+sha
+        source_image_path=source_image_path or (entry or {}).get('source_image_path')
+        if not source_image_path:return ''
+        state=self.get_project_state_dir(project_name)
+        if state is None:return ''
+        cache=getattr(self,'_photograph_identity_indexes',None)
+        if cache is None:cache={};self._photograph_identity_indexes=cache
+        index=cache.setdefault(str(state),ImageHashIndex(state/'image_hash_index.json')) if str(state) not in cache else cache[str(state)]
+        try:sha=index.fingerprint(source_image_path)
+        except (OSError,ValueError):return ''
+        ingest=self.get_ingest_manifest_path(project_name=project_name)
+        stamp=(str(ingest),ingest.stat().st_mtime_ns) if ingest and ingest.is_file() else None
+        aliases=getattr(self,'_photograph_identity_aliases',{})
+        if aliases.get('stamp')!=stamp:
+            manifest=self.load_ingest_manifest(project_name=project_name) if stamp else {}
+            aliases=dict(stamp=stamp,by_sha={r['content_sha256']:photograph_sha256(r) for r in manifest.get('selected_images',[]) if r.get('content_sha256')})
+            self._photograph_identity_aliases=aliases
+        return 'img-sha256-'+aliases.get('by_sha',{}).get(sha,sha)
+
+    def _normalize_plate_identity_entries(self, entries, project_name):
+        from .campaign_image_identity import photograph_sha256
+        native=self.load_ingest_manifest(project_name=project_name) or {}
+        rasters={photograph_sha256(r):r.get('content_sha256') for r in native.get('selected_images',[])}
+        normalized={}
+        for old_key,entry in entries.items():
+            if not isinstance(entry,dict):continue
+            row=dict(entry);key=self.photograph_identity_key(row,project_name=project_name)
+            if not key:
+                # Preserve unresolved history, but never match it automatically.
+                normalized[old_key]=row;continue
+            aliases=list(row.get('legacy_entry_keys') or [])
+            if old_key!=key and old_key not in aliases:aliases.append(old_key)
+            row.update(entry_key=key,source_image_id=key,legacy_entry_keys=aliases)
+            if not row.get('source_file_sha256') and rasters.get(key.removeprefix('img-sha256-')):
+                row['source_file_sha256']=rasters[key.removeprefix('img-sha256-')]
+            previous=normalized.get(key)
+            if previous and previous.get('plates')!=row.get('plates'):
+                # Keep conflicting snapshots for explicit operator reconciliation.
+                variant=key+'#snapshot:'+hashlib.sha256(json.dumps(row.get('plates'),sort_keys=True).encode()).hexdigest()
+                row['entry_key']=variant;normalized[variant]=row;continue
+            normalized[key]=row
+        return normalized
+
     def load_plate_approved_set(self, project_name: str = None) -> Dict[str, Any]:
         project_name = self._resolve_project_name(project_name)
         if not project_name:
@@ -2972,6 +3043,7 @@ class CampaignManager:
         entries = payload.get("entries", {})
         if not isinstance(entries, dict):
             entries = {}
+        entries = self._normalize_plate_identity_entries(entries, project_name)
 
         result = {
             "project": project_name,
@@ -3492,6 +3564,7 @@ class CampaignManager:
         self,
         entries: List[Dict[str, Any]],
         project_name: str = None,
+        *, preserve_approval_timestamp: bool = True,
     ) -> Dict[str, Any]:
         project_name = self._resolve_project_name(project_name)
         if not project_name:
@@ -3513,17 +3586,47 @@ class CampaignManager:
                 continue
 
             image_name = str(raw_entry.get("image_name", "") or "").strip()
-            entry_key = str(raw_entry.get("entry_key", "") or "").strip().lower() or image_name.lower()
+            entry_key = self.photograph_identity_key(raw_entry,project_name=project_name)
+            actual_key = self.photograph_identity_key(source_image_path=raw_entry.get('source_image_path'),project_name=project_name)
+            if actual_key and entry_key and actual_key!=entry_key:
+                raise ValueError('Tożsamość SHA-256 AT nie pasuje do fotografii źródłowej.')
             if not image_name or not entry_key:
                 continue
 
             normalized = dict(raw_entry)
             normalized["entry_key"] = entry_key
             normalized["image_name"] = image_name
+            normalized['source_image_id']=entry_key
+            if not normalized.get('source_file_sha256') and actual_key:
+                from .campaign_image_identity import ImageHashIndex
+                normalized['source_file_sha256']=self._photograph_identity_indexes[str(self.get_project_state_dir(project_name))].fingerprint(raw_entry['source_image_path'])
 
             existing_entry = stored_entries.get(entry_key)
             if not isinstance(existing_entry, dict):
                 existing_entry = {}
+            unchanged=all(existing_entry.get(field)==normalized.get(field) for field in ('plates','width','height'))
+            if not unchanged and preserve_approval_timestamp and all(existing_entry.get(f)==normalized.get(f) for f in ('width','height')):
+                # Import provenance enrichment is not a new operator approval.
+                # Keep the accepted snapshot and its history for metadata-only
+                # changes in the display XML.
+                def reference_content(plates):
+                    import copy
+                    value=copy.deepcopy(plates)
+                    for plate in value or []:
+                        for key in ('source_annotation_id','external_source_polygon','external_text_reference','external_geometry_issues'):
+                            (plate.get('attributes') or {}).pop(key,None)
+                    return value
+                previous_plates=existing_entry.get('plates') or []
+                new_plates=normalized.get('plates') or []
+                identity_agrees=len(previous_plates)==len(new_plates) and all(
+                    not (a.get('attributes') or {}).get('source_annotation_id') or
+                    (a.get('attributes') or {}).get('source_annotation_id')==(b.get('attributes') or {}).get('source_annotation_id')
+                    for a,b in zip(previous_plates,new_plates))
+                if identity_agrees and reference_content(previous_plates)==reference_content(new_plates):
+                    normalized['plates']=existing_entry.get('plates');unchanged=True
+            if preserve_approval_timestamp and unchanged and existing_entry.get('approved_at'):
+                normalized['approved_at']=existing_entry['approved_at']
+            normalized['legacy_entry_keys']=list(dict.fromkeys(list(existing_entry.get('legacy_entry_keys') or [])+list(normalized.get('legacy_entry_keys') or [])))
 
             first_iteration = (
                 existing_entry.get("first_approved_iteration")
@@ -3548,6 +3651,16 @@ class CampaignManager:
                 normalized["first_approved_at"] = first_approved_at
 
             if entry_key in stored_entries:
+                if not unchanged:
+                    # Preserve the actual previous native snapshot, including
+                    # operator decisions, when an active component is changed.
+                    import copy
+                    history=copy.deepcopy(existing_entry.get('approval_history') or [])
+                    snapshot={k:copy.deepcopy(v) for k,v in existing_entry.items() if k!='approval_history'}
+                    if snapshot not in history:history.append(snapshot)
+                    normalized['approval_history']=history
+                elif existing_entry.get('approval_history'):
+                    normalized['approval_history']=existing_entry['approval_history']
                 updated += 1
             else:
                 added += 1
@@ -3582,6 +3695,7 @@ class CampaignManager:
         project_name: str = None,
         *,
         approved_from_run: str | None = None,
+        source_image_ids: List[str] | None = None,
     ) -> Dict[str, Any]:
         project_name = self._resolve_project_name(project_name)
         if not project_name:
@@ -3596,7 +3710,17 @@ class CampaignManager:
             for name in list(image_names or [])
             if self._normalize_image_set_name(name)
         }
-        if not wanted_names:
+        from .campaign_image_identity import photograph_sha256
+        wanted_keys={self.photograph_identity_key(dict(source_image_id=value),project_name=project_name) for value in (source_image_ids or [])}-{''}
+        native=self.load_ingest_manifest(project_name=project_name) or {}
+        by_name={}
+        for row in native.get('selected_images',[]):
+            name=self._normalize_image_set_name(row.get('name'))
+            by_name.setdefault(name,set()).add(self.photograph_identity_key(row,project_name=project_name))
+        for name in wanted_names:
+            candidates=by_name.get(name,set())-{''}
+            if len(candidates)==1:wanted_keys.update(candidates)
+        if not wanted_keys:
             return {"ok": True, "removed": 0, "total": 0}
 
         run_token = ""
@@ -3616,9 +3740,7 @@ class CampaignManager:
             if not isinstance(entry, dict):
                 continue
 
-            entry_name = self._normalize_image_set_name(entry.get("image_name", ""))
-            key_name = self._normalize_image_set_name(entry_key)
-            if entry_name not in wanted_names and key_name not in wanted_names:
+            if self.photograph_identity_key(entry,project_name=project_name) not in wanted_keys:
                 continue
 
             if run_token:
@@ -3697,6 +3819,8 @@ class CampaignManager:
         if manifest_path is None:
             return None
         from .campaign_image_identity import save_manifest_with_identity
+        from .input_collections import prepare
+        manifest.update(prepare(manifest))
         try:
             approved_entries = self.list_plate_approved_entries(project_name) or []
         except (AttributeError, TypeError):
@@ -3709,6 +3833,7 @@ class CampaignManager:
         if prepared is not None:
             manifest.clear()
             manifest.update(prepared)
+            self._input_collection_revision=getattr(self,'_input_collection_revision',0)+1
             try:
                 self._ingest_manifest_cache.clear()
                 self._iteration_image_count_cache.clear()
@@ -3942,6 +4067,7 @@ class CampaignManager:
         progress_callback=None,
         selected_source_metadata: List[Dict[str, Any]] | None = None,
         iteration_num: int | None = None,
+        input_collection: Dict[str, Any] | None = None,
     ) -> Path | None:
         project_name = self._resolve_project_name(project_name)
         if not project_name:
@@ -4081,6 +4207,14 @@ class CampaignManager:
             "Kończę zapis JSON i odświeżam pamięć podręczną projektu.",
             force=True,
         )
+        from .input_collections import prepare
+        previous=self.load_ingest_manifest(iteration,project_name)
+        if not previous and iteration>1:previous=self.load_ingest_manifest(iteration-1,project_name)
+        manifest['input_collections']=dict(previous.get('input_collections') or {})
+        if input_collection:
+            manifest['input_collections'][input_collection['id']]=dict(input_collection)
+            for row in manifest['selected_images']:row['collection_ids']=[input_collection['id']]
+        manifest.update(prepare(manifest))
         manifest_path = self.save_ingest_manifest(manifest, iteration, project_name, progress_callback=_progress)
         _progress(
             100,

@@ -9,6 +9,8 @@ Pomost datasetowy pozostaje tylko na potrzeby kampanii.
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 import os
 import queue
@@ -157,13 +159,11 @@ def _build_training_metric_reference_text(self) -> str:
     target = self.get_campaign_training_target()
     if target == "plate":
         return (
-            "Progi w tabeli są orientacyjne. Dla tablic najważniejsze jest pose mAP50-95, "
-            "a loss porównuj tylko między epokami tego samego treningu."
+            "MT: metryki lokalizacji ramki i narożników są rozdzielone. Straty porównuj między epokami tego samego treningu."
         )
 
     return (
-        "Progi w tabeli są orientacyjne. Najważniejsze jest mAP50-95, "
-        "a loss porównuj tylko między epokami tego samego treningu."
+        "MZ: metryki dotyczą detekcji znaków. Straty porównuj między epokami tego samego treningu."
     )
 
 def _refresh_training_metric_reference(self):
@@ -716,6 +716,7 @@ def _build_training_resource_report_rows(self, report: dict | None) -> list[tupl
 def _set_training_resource_sample(self, sample: dict | None):
     tree = getattr(self, "train_resource_tree", None)
     _set_training_status_tree_rows(self, tree, _build_training_resource_sample_rows(self, sample))
+    z4_fine_tune_protocol.refresh_monitor(self)
 
 def _set_training_resource_report(self, report: dict | None):
     tree = getattr(self, "train_resource_tree", None)
@@ -760,68 +761,31 @@ def _build_training_run_detail_rows(self, run) -> list[tuple[str, str]]:
     created_at = _format_run_datetime(getattr(run, "created_at", None))
     started_at = _format_run_datetime(getattr(run, "started_at", None))
 
-    def _metric_float(row: dict, keys: tuple[str, ...]) -> float | None:
-        if not isinstance(row, dict):
-            return None
-        for key in keys:
-            try:
-                value = row.get(key)
-            except Exception:
-                value = None
-            if value is None or value == "":
-                continue
-            try:
-                return float(value)
-            except Exception:
-                continue
-        return None
+    from ..training.run_evidence import run_identity
+    evidence = getattr(self, "_run_details_evidence", None)
+    if not isinstance(evidence, dict) or tuple(evidence.get("identity", ())) != run_identity(run):
+        evidence = {}
+    best = evidence.get("best") or {}
+    epoch = best.get("best_epoch") if best.get("status") == "VERIFIED" else None
+    best_weights_detail = best_weights
+    if best_weights != "-":
+        best_weights_detail += (f" | epoka {epoch} (checkpoint + CSV, SHA OK)" if epoch is not None
+                                else " | epoka N/A — checkpoint niezweryfikowany")
+    requested = evidence.get("requested") or {}
+    requested_lr = requested.get("lr0", getattr(run, "lr0", None))
+    effective = evidence.get("effective") or {}
+    effective_lr = effective.get("lr0") if effective.get("status") == "VERIFIED" else None
+    lr_rows = [
+        ("LR zadany", (f"{float(requested_lr):.6g}" if requested_lr is not None else "N/A")
+         + (" — args.yaml" if "lr0" in requested else " — zapis historii")),
+        ("LR efektywny", (f"{float(effective_lr):.6g} — {effective.get('optimizer')} / worker_stdout.log"
+                          if effective_lr is not None else "N/A — brak zweryfikowanego zapisu logu")),
+    ]
+    if evidence.get("checkpoint", {}).get("status") == "VERIFIED":
+        lr_rows.append(("SHA checkpointu", evidence["checkpoint"]["sha256"]))
+    if evidence.get("error"):
+        lr_rows.append(("Kontrola źródeł", "N/A — " + str(evidence["error"])))
 
-    def _best_weights_epoch_text() -> str:
-        rows = [row for row in list(getattr(run, "metrics_history", []) or []) if isinstance(row, dict)]
-        if not rows:
-            return ""
-
-        metric_keys = (
-            "map50_95",
-            "pose_map50_95",
-            "box_map50_95",
-            "metrics/mAP50-95(B)",
-            "metrics/mAP50-95(P)",
-            "metrics/mAP50-95",
-        )
-        scored_rows: list[tuple[float, dict]] = []
-        for row in rows:
-            score = _metric_float(row, metric_keys)
-            if score is not None:
-                scored_rows.append((score, row))
-
-        if not scored_rows:
-            fallback_keys = (
-                "map50",
-                "pose_map50",
-                "box_map50",
-                "metrics/mAP50(B)",
-                "metrics/mAP50(P)",
-                "metrics/mAP50",
-            )
-            for row in rows:
-                score = _metric_float(row, fallback_keys)
-                if score is not None:
-                    scored_rows.append((score, row))
-
-        if not scored_rows:
-            return ""
-
-        _score, best_row = max(scored_rows, key=lambda item: item[0])
-        epoch_value = _metric_float(best_row, ("epoch", "Epoch"))
-        if epoch_value is None:
-            return ""
-        try:
-            return f" | epoka {int(epoch_value)}"
-        except Exception:
-            return f" | epoka {epoch_value:g}"
-
-    best_weights_detail = f"{best_weights}{_best_weights_epoch_text()}" if best_weights != "-" else best_weights
     resumable = self._is_history_run_resume_allowed(run)
     technically_resumable = self._is_history_run_resumable(run)
     status = str(getattr(run, "status", "") or "").lower()
@@ -837,7 +801,7 @@ def _build_training_run_detail_rows(self, run) -> list[tuple[str, str]]:
         resume_hint = "TAK - zaznacz ten run w historii, kliknij PPM i wybierz `Wznów trening`."
     elif technically_resumable:
         resume_hint = ("NIE - w kampanii można wznowić tylko najnowszy run aktywnego toru."
-                       if CAMPAIGN.get_active_project_name() else "NIE - przełącz Z4 na tor tego runu przed wznowieniem.")
+                       if resolve_work_context(self).project else "NIE - przełącz Z4 na tor tego runu przed wznowieniem.")
     elif checkpoint_exists:
         resume_hint = "NIE - bieżący status runu nie pozwala na wznowienie."
     else:
@@ -877,6 +841,26 @@ def _build_training_run_detail_rows(self, run) -> list[tuple[str, str]]:
     protocol_rows = []
     requested_protocol = dict(getattr(run, "training_protocol_requested", None) or {})
     protocol_snapshot = dict(getattr(run, "training_protocol_snapshot", None) or {})
+    from ..training.online_augmentation import ARG_FIELDS
+    recipe = requested_protocol.get('online_augmentation') or {}
+    evidence = protocol_snapshot.get('augmentation_runtime') or {}
+    protocol_rows.append(('Augmentacja żądana', (recipe.get('profile','')+' | '+', '.join(
+        f'{k}={requested_protocol[k]}' for k in ARG_FIELDS if k in requested_protocol)) if recipe else
+        'N/D — brak pełnej receptury historycznej; nie podstawiono współczesnych wartości.'))
+    protocol_rows.append(('Augmentacja potwierdzona', (evidence.get('profile','')+' | '+', '.join(
+        f'{k}={v}' for k,v in evidence.get('arguments',{}).items())) if evidence else
+        'N/D — brak zapisu zainicjalizowanych transformacji.'))
+    if evidence.get('optimizer'):
+        protocol_rows.append(('Optymalizator rzeczywisty', str(evidence['optimizer'])))
+    transforms=evidence.get('pipelines',{}).get('train',{}).get('transforms',[])
+    wrapper=next((n for n in transforms if n.get('name')=='Albumentations'),None)
+    if wrapper:
+        children=[n for n in transforms if n.get('path','').startswith(wrapper['path']+'/')]
+        protocol_rows.append(('Dodatkowe transformacje train', ', '.join(f"{n['name']} p={n['parameters'].get('p','N/D')}" for n in children) or 'Brak — pusta kompozycja Albumentations.'))
+    if protocol_snapshot.get('resume_recipe'):
+        protocol_rows.append(('Receptura wznowienia', str(protocol_snapshot['resume_recipe'])))
+    if protocol_snapshot.get('deviation_reason'):
+        protocol_rows.append(('Zmiana wykonania',protocol_snapshot['deviation_reason']))
     if requested_protocol:
         protocol_rows.append((
             "Protokół żądany",
@@ -889,7 +873,7 @@ def _build_training_run_detail_rows(self, run) -> list[tuple[str, str]]:
     actual_protocol = dict(protocol_snapshot.get("actual") or protocol_snapshot.get("effective") or {})
     if actual_protocol:
         protocol_rows.append((
-            "Protokół efektywny",
+            "Argumenty rozstrzygnięte (przed inicjalizacją)" if protocol_snapshot.get('capture_source')=='model_train_arguments' else "Protokół efektywny",
             " | ".join(
                 f"{key}={actual_protocol.get(key)}"
                 for key in ("memory_policy","batch","batch_size","imgsz","img_size","lr0","amp","mosaic","cache","workers","plots","seed","optimizer","ram_safe_applied","attempt_label")
@@ -910,10 +894,10 @@ def _build_training_run_detail_rows(self, run) -> list[tuple[str, str]]:
             "Ustawienia",
             (
                 f"rozdzielczość wejściowa {int(getattr(run, 'img_size', 0) or 0)} px | "
-                f"rozmiar partii {int(getattr(run, 'batch_size', 0) or 0)} | "
-                f"współczynnik uczenia {float(getattr(run, 'lr0', 0.0) or 0.0):.4f}"
+                f"rozmiar partii {int(getattr(run, 'batch_size', 0) or 0)}"
             ),
         ),
+        *lr_rows,
         *protocol_rows,
         ("Urządzenie", self._shorten_training_text(device_text, 28)),
         ("Najlepsze wagi", best_weights_detail),
@@ -990,6 +974,7 @@ def _build_training_run_metric_rows(self, run, *, target=None) -> list[tuple[str
     return rows
 
 def _set_train_live_metrics(self, metrics: dict | None):
+    z4_fine_tune_protocol.refresh_monitor(self)
     tree = getattr(self, "train_live_metrics_tree", None)
     rows = self._build_training_metric_rows(metrics)
     if not rows:
@@ -1014,7 +999,7 @@ def _set_train_live_metrics(self, metrics: dict | None):
         styled_rows.append(
             (
                 (metric_name, value, band, range_text),
-                _training_status_tag_from_text(self, band),
+                "training_info",
             )
         )
     try:
@@ -1357,7 +1342,15 @@ def _build_training_recommendation_rows(self) -> tuple[str, str, list[tuple[str,
 def _refresh_training_recommendation_table(self):
     if not getattr(self, "_train_recommendation_cells", None):
         return
-    hardware_text, model_text, rows, note_text = self._build_training_recommendation_rows()
+    from . import z4_mz_experiment
+    if z4_mz_experiment.is_active(self):
+        protocol=self._mz_protocol;training=protocol['training']
+        hardware_text='Urządzenie protokołu: '+str(training['device'])
+        model_text=''
+        rows=[(label,str(training[key])) for label,key in (('Epoki','epochs'),('Batch','batch'),('Rozdzielczość','imgsz'),('LR','lr0'))]
+        note_text='Parametry zapisane w protokole. Zmiana wymaga przygotowania nowego porównania.'
+    else:
+        hardware_text, model_text, rows, note_text = self._build_training_recommendation_rows()
     hardware_label = getattr(self, "train_recommendation_hardware_label", None)
     self._set_training_widget_text(hardware_label, hardware_text)
     model_label = getattr(self, "train_recommendation_model_label", None)
@@ -1377,7 +1370,7 @@ def _refresh_training_recommendation_table(self):
         if current_text is not None:
             self._set_training_widget_text(row.get("current"), str(current_text))
         if row.get("card") is not None:
-            self._set_training_widget_text(row.get("recommended"), f"Rekomendacja: {recommended_text}")
+            self._set_training_widget_text(row.get("recommended"), f"Protokół: {recommended_text}" if z4_mz_experiment.is_active(self) else f"Rekomendacja: {recommended_text}")
         else:
             self._set_training_widget_text(row.get("recommended"), str(recommended_text))
 
@@ -1705,7 +1698,7 @@ def _validate_training_source_lightweight(self) -> dict:
         return result
     dataset_root = yaml_path.parent
     result.update(yaml_path=yaml_path, dataset_root=dataset_root)
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         selected_root = dataset_root.resolve()
         choices = getattr(self, "_dataset_variant_choices", ()) or ()
         known_roots = []
@@ -1716,7 +1709,7 @@ def _validate_training_source_lightweight(self) -> dict:
                 known_roots.append((candidate.parent if candidate.name.lower() == "data.yaml" else candidate).resolve())
         from . import z4_mz_experiment
         frozen_path = (
-            str(self._mz_protocol.get("dataset", {}).get("path") or "").strip()
+            str(z4_mz_experiment.selected_dataset(self._mz_protocol,self.mz_variant_var.get()).get("path") or "").strip()
             if z4_mz_experiment.is_active(self) else ""
         )
         # A frozen experiment input is not an ordinary PZ1 split variant.
@@ -1803,7 +1796,7 @@ def _validate_active_training_source_for_pz2(self) -> dict:
         except Exception:
             pass
     selected_target = self._get_selected_training_target()
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         if not self._is_free_training_dataset_variant_selected(dataset_root):
             result["message"] = (
                 "Wybierz aktywny wariant splitu z listy PZ2 albo utwórz go w PZ1. "
@@ -1813,7 +1806,7 @@ def _validate_active_training_source_for_pz2(self) -> dict:
 
     inferred_target = self._infer_dataset_target(str(dataset_root))
     if inferred_target and inferred_target != selected_target:
-        target_context = "tor" if CAMPAIGN.get_active_project_name() else "typ datasetu"
+        target_context = "tor" if resolve_work_context(self).project else "typ datasetu"
         result["message"] = (
             f"Wybrany dataset należy do innego {target_context} niż aktywny trening.\n\n"
             f"Aktywny {target_context}: {self._format_training_target_label(selected_target)}\n"
@@ -1946,7 +1939,7 @@ def _char_classification_dataset_message(self) -> str:
     )
 
 def _get_pinned_step4_result_state(self) -> dict:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return {}
 
     try:
@@ -2288,7 +2281,7 @@ def _validate_training_base_model_target_compatibility(
     return True, ""
 
 def _ensure_new_training_uses_final_base_model(self) -> bool:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return False
     if bool(getattr(self, "_step4_sanitizing_base_model_selection", False)):
         return False
@@ -2359,8 +2352,12 @@ def _refresh_training_start_state(self):
 
     from . import z4_mz_experiment
     z4_mz_experiment.refresh_controls(self)
+    z4_fine_tune_protocol.refresh_monitor(self)
 
 def _build_training_start_gate_message(self, *, ready: bool) -> tuple[str, str, str]:
+    from . import z4_mz_experiment
+    if z4_mz_experiment.is_active(self) and not self._mz_protocol.get('training',{}).get('online_augmentation'):
+        return ('Uzupełnij protokół', 'Brak zapisu pełnej augmentacji treningowej. Utwórz nową wersję protokołu.', 'warning')
     if getattr(self, "_training_start_in_progress", False):
         return "Przygotowanie treningu", "Trwa sprawdzanie danych i przygotowanie modelu.", "warning"
     pinned_state = _get_pinned_step4_result_state(self)
@@ -2380,8 +2377,7 @@ def _build_training_start_gate_message(self, *, ready: bool) -> tuple[str, str, 
             return (
                 "Gotowe do dotrenowania",
                 (
-                    f"Kliknięcie rozpocznie nowy run od modelu z runu {run_label}. "
-                    "Poprzedni model zostaje bez zmian; wynik nowego treningu wybierzesz jawnie po zakończeniu."
+                    f"Nowy trening od {run_label}. Poprzedni model pozostanie bez zmian."
                 ),
                 "success",
             )
@@ -2480,6 +2476,8 @@ def _refresh_training_start_gate(self, *, ready: bool):
     if status_label is None and hint_label is None:
         return
     status_text, hint_text, tone = self._build_training_start_gate_message(ready=ready)
+    if ready and hasattr(self,'ft_aug_profile_var'):
+        hint_text += '\nPlan augmentacji: '+self.ft_aug_profile_var.get()+'.'
     palette = getattr(self.app, "palette", {}) or {}
     tone_colors = {
         "success": (
@@ -2520,7 +2518,7 @@ def _training_base_model_context(self) -> dict:
         target = "char"
 
     try:
-        iteration = int(CAMPAIGN.get_current_iteration_num() or 0) if CAMPAIGN.get_active_project_name() else 0
+        iteration = int(CAMPAIGN.get_current_iteration_num() or 0) if resolve_work_context(self).project else 0
     except Exception:
         iteration = 0
     iteration_label = f"IT{iteration}" if iteration > 0 else "tryb swobodny"
@@ -2631,7 +2629,7 @@ def _resolve_step4_fine_tune_parent_run(self):
 
 
 def _sync_step4_fine_tune_parent_selection(self) -> None:
-    if bool(getattr(self, "_step4_setting_fine_tune_base", False)):
+    if bool(getattr(self, "_step4_setting_fine_tune_base", False) or getattr(self, "_mz_applying_protocol", False)):
         return
     if not str(getattr(self, "_step4_fine_tune_parent_run_id", "") or "").strip():
         return
@@ -2642,7 +2640,7 @@ def _sync_step4_fine_tune_parent_selection(self) -> None:
 def _resolve_selected_training_base_model_training_state(self) -> dict:
     from . import z4_mz_experiment
     if z4_mz_experiment.is_active(self):
-        return {"label":"OFICJALNY CHECKPOINT", "detail":"Oficjalny checkpoint protokołu", "tone":"success"}
+        return {"label":"CHECKPOINT RODZICA" if self._mz_protocol.get('schema')==z4_mz_experiment.SYNTHETIC_PAIR_SCHEMA else "OFICJALNY CHECKPOINT", "detail":z4_mz_experiment.frozen_model_origin(self), "tone":"success"}
     context = _training_base_model_context(self)
     prefix = str(context.get("prefix") or "").strip()
     base_key = str(getattr(self, "base_model_var", tk.StringVar()).get() or "").strip()
@@ -2835,9 +2833,7 @@ def _refresh_training_base_model_identity_ui(self):
         if caption_label is not None:
             caption_label.configure(
                 text=(
-                    f"{context.get('iteration_label', 'IT')} • trenujesz {context.get('target_detail', 'model')}. "
-                    "To wagi startowe nowego runu. Ukończone modele projektu znajdziesz obok "
-                    "w Historii treningów; tam wybierzesz wynik bramki albo punkt dotrenowania."
+                    "Wagi startowe nowego treningu. Wznowienie ze stanem optymalizatora jest osobną akcją w historii."
                 )
             )
     except Exception:
@@ -2877,7 +2873,7 @@ def _refresh_training_base_model_identity_ui(self):
         custom_model = ""
         from . import z4_mz_experiment
         if z4_mz_experiment.is_active(self):
-            origin_text = "Oficjalny checkpoint protokołu"
+            origin_text = z4_mz_experiment.frozen_model_origin(self)
         elif self._is_custom_base_model_key(base_key):
             custom_model = str(getattr(self, "base_custom_var", tk.StringVar()).get() or "").strip()
             selected_text = Path(custom_model).name if custom_model else "-"
@@ -3069,7 +3065,7 @@ def _resolve_selected_training_base_model_info(self, *, lightweight: bool = Fals
 def _build_selected_training_base_model_identity_lines(self) -> list[str]:
     from . import z4_mz_experiment
     if z4_mz_experiment.is_active(self):
-        return [_resolve_selected_training_base_model_display(self), "Oficjalny checkpoint protokołu"]
+        return [_resolve_selected_training_base_model_display(self), z4_mz_experiment.frozen_model_origin(self)]
     model_path, info = self._resolve_selected_training_base_model_info()
     if model_path is None or not info:
         return []

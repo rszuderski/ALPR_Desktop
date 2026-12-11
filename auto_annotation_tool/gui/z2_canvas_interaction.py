@@ -597,15 +597,14 @@ def _stabilize_preview_layout_after_resize(
     if attempt >= 8 or next_stable >= 2:
         self._restore_preview_layout_view_after_resize()
         try:
-            if bool(getattr(self, "_preview_fullscreen_active", False)):
-                setattr(self, "_preview_fullscreen_overlay_ready", True)
-                setattr(self, "_preview_fullscreen_transition_active", False)
-                setattr(self, "_preview_controls_legend_current_width", 0.0)
-                setattr(self, "_preview_controls_legend_current_height", 0.0)
-                setattr(self, "_preview_controls_legend_render_key", None)
-                self._place_preview_legend_overlay(refresh=True)
-                self._place_preview_overlay_dock(force_render=True)
-                self._place_preview_campaign_gate_overlay(force_render=True)
+            setattr(self, "_preview_fullscreen_overlay_ready", True)
+            setattr(self, "_preview_fullscreen_transition_active", False)
+            setattr(self, "_preview_controls_legend_current_width", 0.0)
+            setattr(self, "_preview_controls_legend_current_height", 0.0)
+            setattr(self, "_preview_controls_legend_render_key", None)
+            self._place_preview_legend_overlay(refresh=True)
+            self._place_preview_overlay_dock(force_render=True)
+            self._place_preview_campaign_gate_overlay(force_render=True)
         except Exception:
             pass
         self._cancel_preview_layout_restore_jobs()
@@ -761,6 +760,8 @@ def _preview_shortcuts_enabled(self, event=None, allow_when_fullscreen: bool = F
             target_widget = None
     if bool(getattr(target_widget, "_z2_inline_gt_entry", False)):
         return False
+    if target_widget is not None and target_widget.winfo_class() in {'Entry','TEntry','Text','TCombobox','Spinbox','TSpinbox'}:
+        return False
 
     if allow_when_fullscreen and bool(getattr(self, "_preview_fullscreen_active", False)):
         return True
@@ -835,11 +836,14 @@ def _sync_left_column_pane_layout(self, *, show_preview: bool, compact_layout: b
         self._is_free_mode_session_context()
         and not show_preview
     )
+    compact_workstation = bool(show_preview and getattr(self, '_compact_z2_workstation', False))
 
     try:
         left_frame.grid_rowconfigure(0, weight=(1 if free_mode_expand_top else 0))
         left_frame.grid_rowconfigure(1, weight=(1 if show_preview else 0))
         left_frame.grid_rowconfigure(1, minsize=0)
+        if compact_workstation or show_preview and not getattr(self, '_preview_list_population_active', False):
+            left_frame.grid_rowconfigure(0, minsize=0)
         if not show_preview:
             left_frame.grid_rowconfigure(0, minsize=0)
     except Exception:
@@ -855,6 +859,8 @@ def _sync_left_column_pane_layout(self, *, show_preview: bool, compact_layout: b
                 else ("ew" if compact_layout and show_preview else ("nsew" if show_preview else "ew"))
             ),
         )
+        if compact_workstation:
+            top_shell.grid_remove()
     except Exception:
         pass
 
@@ -874,7 +880,12 @@ def _sync_left_column_pane_layout(self, *, show_preview: bool, compact_layout: b
         pass
 
 def _bind_preview_shortcuts(self):
+    from .z2_auto_run_result import accept_selected_proposal_shortcut
     bindings = (
+        ('<KeyPress-x>',lambda e:self._mt_assist.key_press(e)),
+        ('<KeyPress-X>',lambda e:self._mt_assist.key_press(e)),
+        ('<KeyRelease-x>',lambda e:self._mt_assist.key_release(e)),
+        ('<KeyRelease-X>',lambda e:self._mt_assist.key_release(e)),
         ("<Button-2>", self._on_preview_middle_click_zoom_shortcut),
         ("<ButtonRelease-2>", self._on_preview_middle_click_zoom_shortcut),
         ("<Up>", self._on_preview_arrow_up_shortcut),
@@ -900,6 +911,7 @@ def _bind_preview_shortcuts(self):
         ("<KeyPress-y>", self._on_preview_toggle_super_correction_shortcut),
         ("<KeyPress-Y>", self._on_preview_toggle_super_correction_shortcut),
         ("<KeyPress-space>", self._on_preview_toggle_image_approval_shortcut),
+        ('<Shift-KeyPress-space>',lambda event:accept_selected_proposal_shortcut(self,event)),
         ("<KeyPress-q>", self._on_preview_prev_shortcut),
         ("<KeyPress-Q>", self._on_preview_prev_shortcut),
         ("<KeyPress-e>", self._on_preview_next_shortcut),
@@ -918,6 +930,11 @@ def _bind_preview_shortcuts(self):
         getattr(self, "preview_canvas", None),
         getattr(self, "preview_listbox", None),
     )
+    self.preview_canvas.bind('<Motion>',lambda e:self._mt_assist.motion(e),add='+')
+    self.preview_canvas.bind('<FocusOut>',lambda e:self._mt_assist.cancel_roi(),add='+')
+    self.frame.bind_all('<FocusOut>',lambda e:self._mt_assist.cancel_roi() if self._mt_assist.roi else None,add='+')
+    self.preview_canvas.mt_roi_wheel_handler=self._mt_assist.wheel
+    self.preview_canvas.mt_roi_redraw_handler=self._mt_assist.draw_roi
     for sequence, handler in bindings:
         for widget in preview_widgets:
             if widget is not None:
@@ -972,6 +989,7 @@ def _on_preview_middle_click_zoom_shortcut(self, event=None):
         return "break"
 
 def _on_preview_edit_modifier_press(self, event=None):
+    if getattr(getattr(self,'_mt_assist',None),'roi',None):return 'break'
     if not self._preview_shortcuts_enabled(event, allow_when_fullscreen=True):
         return None
     self._set_preview_corner_drag_modifier(True)
@@ -1042,6 +1060,7 @@ def _on_preview_fit_shortcut(self, event=None):
     return "break"
 
 def _on_preview_focus_zoom_modifier_press(self, event=None):
+    if getattr(getattr(self,'_mt_assist',None),'roi',None):return 'break'
     if not self._preview_shortcuts_enabled(event, allow_when_fullscreen=True):
         return None
     if bool(getattr(self, "_preview_focus_zoom_modifier_down", False)):
@@ -1240,6 +1259,7 @@ def _on_preview_toggle_super_correction_shortcut(self, event=None):
     return self._toggle_preview_super_correction(event)
 
 def _on_preview_toggle_image_approval_shortcut(self, event=None):
+    if int(getattr(event,'state',0) or 0)&0x1:return None
     if not self._preview_shortcuts_enabled(event, allow_when_fullscreen=True):
         return None
     if self._preview_shortcut_is_duplicate(event, "preview-toggle-image-approval"):
@@ -1359,6 +1379,8 @@ def _is_preview_fullscreen_toggle_hit(self, canvas_x: float, canvas_y: float) ->
     return x1 <= float(canvas_x) <= x2 and y1 <= float(canvas_y) <= y2
 
 def _on_preview_escape_shortcut(self, event=None):
+    assist=getattr(self,'_mt_assist',None)
+    if assist and assist.cancel_roi():return 'break'
     if not bool(getattr(self, "_preview_fullscreen_active", False)):
         return None
     self._set_preview_fullscreen(False)
@@ -1575,9 +1597,6 @@ def _place_preview_legend_overlay(
         return
 
     fullscreen = bool(getattr(self, "_preview_fullscreen_active", False))
-    if not fullscreen:
-        self._hide_preview_controls_legend_overlay()
-        return
     if width_override is not None:
         overlay_width = float(width_override or 0.0)
     elif fullscreen and self._is_preview_controls_legend_expanded():
@@ -1823,7 +1842,7 @@ def _set_preview_fullscreen(self, active: bool):
         self._preview_force_fit_after_resize = True
         self._preview_polygon_focus_restore_state = None
         self._preview_focus_target = None
-        self._preview_controls_legend_fullscreen_expanded = False
+        self._preview_controls_legend_fullscreen_expanded = bool(getattr(self,'_preview_controls_legend_inline_expanded',False))
         self._preview_controls_legend_current_width = 0.0
         self._preview_controls_legend_current_height = 0.0
     else:
@@ -1852,6 +1871,7 @@ def _set_preview_fullscreen(self, active: bool):
         self._preview_force_fit_after_resize = True
         # Return the same panels to their saved column widths after sliding in.
         self._preview_fullscreen_active = False
+        self._preview_controls_legend_inline_expanded = bool(getattr(self,'_preview_controls_legend_fullscreen_expanded',False))
         self._set_annotation_process_log_visibility(bool(getattr(self, "_preview_fullscreen_restore_log_visible", False)))
         self._preview_controls_legend_current_width = 0.0
         self._preview_controls_legend_current_height = 0.0

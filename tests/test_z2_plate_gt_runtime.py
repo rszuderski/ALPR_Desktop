@@ -70,7 +70,7 @@ def test_refresh_reads_gt_from_selected_plate_only():
     runtime.refresh_plate_gt_editor(host)
 
     assert host.plate_gt_var.get() == "BBB222"
-    assert host.plate_gt_context_var.get() == "Tablica 2/2 | GT: BBB222"
+    assert host.plate_gt_context_var.get() == "Tablica 2/2 | GT pełne: BBB222"
     assert host.plate_gt_entry.options["state"] == "normal"
     assert host.plate_gt_clear_btn.options["state"] == "normal"
 

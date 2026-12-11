@@ -11,7 +11,13 @@ import pytest
 from auto_annotation_tool.gui.mobile_analysis import METRICS,MetricEligibility
 from auto_annotation_tool.gui.mobile_analysis_export import make_figure,figure_plan,DEFAULT_FIGURES
 from auto_annotation_tool.gui.mobile_analysis_presentation import LABELS,BOUNDED,bar_label,format_value,report_sections
-OUT=Path(__file__).resolve().parents[1]/'output/Z4_READABLE_CHARTS_20261102_001'
+from _private_test_data import private_test_path
+OUT=private_test_path('output/Z4_READABLE_CHARTS_20261102_001')
+
+@pytest.fixture(autouse=True)
+def require_frozen_chart_evidence():
+    if not all((OUT/name).is_file() for name in ('analysis_before.json','baseline.json')):
+        pytest.skip('Frozen chart evidence not supplied; set ALPR_TEST_DATA_DIR.')
 
 def real_cohort():
     p=json.loads((OUT/'analysis_before.json').read_text(encoding='utf-8'));sessions=[]

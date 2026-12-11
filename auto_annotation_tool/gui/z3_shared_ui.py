@@ -6,6 +6,7 @@ from pathlib import Path
 from tkinter import ttk, messagebox
 from typing import TYPE_CHECKING
 
+from ..workflow_context import in_campaign_context, resolve_work_context
 from ..campaign_manager import CAMPAIGN
 from ..config import logger
 from .web_slim_scrollbar import blend_hex_colors
@@ -18,6 +19,37 @@ from .z3_view_models import (
 
 if TYPE_CHECKING:
     from .tab_character_annotation import CharacterAnnotationTab
+
+
+def capture_z3_presentation(root):
+    """Keep the existing project layout when a tab is reused across modes."""
+    widgets, layout = [], []
+    def visit(parent):
+        for widget in parent.winfo_children():
+            settings = {key: widget.cget(key) for key in ("text", "command", "width", "wraplength") if key in widget.keys()}
+            widgets.append((widget, settings))
+            visit(widget)
+        for widget in parent.pack_slaves():
+            layout.append((widget, "pack", widget.pack_info()))
+        for widget in parent.grid_slaves():
+            layout.append((widget, "grid", widget.grid_info()))
+    visit(root)
+    return widgets, layout
+
+
+def restore_z3_presentation(snapshot):
+    widgets, layout = snapshot
+    for widget, settings in widgets:
+        if not widget.winfo_exists():
+            continue
+        manager = widget.winfo_manager()
+        if manager in ("pack", "grid"):
+            getattr(widget, manager + "_forget")()
+        if settings:
+            widget.configure(**settings)
+    for widget, manager, options in layout:
+        if widget.winfo_exists():
+            getattr(widget, manager)(**options)
 
 
 def create_step3_widgets(host: "CharacterAnnotationTab") -> None:
@@ -36,7 +68,7 @@ def create_step3_widgets(host: "CharacterAnnotationTab") -> None:
     )
 
     host.tab_dataset = ttk.Frame(host.main_nb)
-    host.main_nb.add(host.tab_dataset, text="[PZ3] Integracje i dataset (YOLO)")
+    host.main_nb.add(host.tab_dataset, text="[PZ3] Tworzenie zbioru znaków")
     host._build_lazy_subtab_placeholder(
         host.tab_dataset,
         "PZ3 zostanie przygotowane przy pierwszym wejściu do eksportu datasetu znaków.",
@@ -73,42 +105,14 @@ def build_lazy_subtab_placeholder(host: "CharacterAnnotationTab", parent, messag
 
 
 def is_step3_campaign_runtime(host: "CharacterAnnotationTab") -> bool:
-    # Aktywny projekt jest źródłem prawdy dla kontekstu Z3.
-    # Lokalna flaga może być stale po restore/restart i nie może wpuścić
-    # trybu swobodnego do aktywnego projektu.
-    try:
-        active_project = bool(
-            str(CAMPAIGN.get_active_project_name() or "").strip()
-        )
-    except Exception:
-        active_project = False
-
-    if not active_project:
-        return False
-
-    try:
-        host._step3_linear_mode = True
-    except Exception:
-        pass
-
-    try:
-        app = getattr(host, "app", None)
-        if app is not None:
-            app.campaign_free_mode = False
-            set_campaign_mode = getattr(app, "set_campaign_mode", None)
-            if callable(set_campaign_mode):
-                set_campaign_mode(True)
-    except Exception:
-        pass
-
-    return True
+    return in_campaign_context(host)
 
 
 def get_step3_pz2_intro_text(host: "CharacterAnnotationTab") -> str:
     if is_step3_campaign_runtime(host):
         return (
-            "Praca nad znakami ma dwa proste kroki. Najpierw sprawdź ramki i znaki na tablicach oraz zatwierdź poprawne próbki. "
-            "Gdy masz wystarczającą liczbę zatwierdzonych tablic, przejdź dalej i utwórz zbiór znaków."
+            "Q/E — poprzednia/następna tablica. O — zatwierdź własną korektę. "
+            "Zaakceptowane referencje zewnętrzne pozostają gotowe."
         )
     return (
         "Sprawdź ramki i znaki na wyodrębnionych tablicach, a gotowe próbki zatwierdź. "
@@ -161,14 +165,14 @@ def ensure_detect_tab_built(host: "CharacterAnnotationTab") -> bool:
     campaign_controlled_preview = False
     try:
         campaign_controlled_preview = bool(
-            CAMPAIGN.get_active_project_name()
+            resolve_work_context(host).project
             and getattr(host, "_step3_linear_mode", False)
         )
     except Exception:
         campaign_controlled_preview = False
 
     try:
-        if CAMPAIGN.get_active_project_name() and not campaign_controlled_preview:
+        if resolve_work_context(host).project and not campaign_controlled_preview:
             phase_start = time.perf_counter()
             host._restore_preview_context_from_project(require_plates=True)
             restore_ms = (time.perf_counter() - phase_start) * 1000.0
@@ -771,186 +775,135 @@ def build_step3_pz3_dataset_mode_view_model(
 ) -> Step3Pz3DatasetModeViewModel:
     in_campaign = is_step3_campaign_runtime(host)
 
-    mode = "perfect"
-
-    perfect_selected = mode == "perfect"
-
-    if perfect_selected:
-        try:
-            host._get_active_preview_context()
-        except Exception:
-            pass
-        selected_strategies = host._get_selected_gold_export_strategy_buckets()
-        selected_sources = host._get_selected_gold_export_source_buckets()
-        export_pool = host._build_campaign_aware_gold_export_counts(
+    try:
+        host._get_active_preview_context()
+    except Exception:
+        pass
+    selected_strategies = host._get_selected_gold_export_strategy_buckets()
+    selected_sources = host._get_selected_gold_export_source_buckets()
+    export_pool = host._build_campaign_aware_gold_export_counts(
+        selected_strategies=selected_strategies,
+        selected_sources=selected_sources,
+    )
+    selected_plate_count = int(export_pool.get("selected_plate_count", 0) or 0)
+    selected_char_count = int(export_pool.get("selected_char_count", 0) or 0)
+    export_readiness_message = ""
+    try:
+        export_readiness = host._get_step3_yolo_export_readiness_snapshot(
             selected_strategies=selected_strategies,
             selected_sources=selected_sources,
         )
-        selected_plate_count = int(export_pool.get("selected_plate_count", 0) or 0)
-        selected_char_count = int(export_pool.get("selected_char_count", 0) or 0)
-        export_readiness_message = ""
-        try:
-            export_readiness = host._get_step3_yolo_export_readiness_snapshot(
-                selected_strategies=selected_strategies,
-                selected_sources=selected_sources,
-            )
-            export_ready = bool(export_readiness.get("ok"))
-            export_readiness_message = str(
-                export_readiness.get("message", "") or ""
-            ).strip()
-        except Exception:
-            export_ready = bool(selected_plate_count > 0 and selected_char_count > 0)
-        existing_dataset_status, existing_dataset_status_tone = _get_pz3_existing_dataset_status_from_summary(host)
-        try:
-            preview_context = host._get_active_preview_context()
-        except Exception:
-            preview_context = {
-                "ready": False,
-                "message": "Nie udało się odczytać aktywnego preview PZ2.",
-                "preview_dir": None,
-                "plate_count": 0,
-            }
-        preview_ready = bool(preview_context.get("ready"))
-        if preview_ready:
-            preview_dir = preview_context.get("preview_dir")
-            preview_name = preview_dir.name if isinstance(preview_dir, Path) else str(preview_dir or "aktywny wynik")
-            source_preview_text = f"Wynik PZ2: {preview_name}."
-            source_preview_tone = "success"
-        else:
-            source_preview_text = str(preview_context.get("message") or "Brak aktywnego wyniku PZ2.")
-            source_preview_tone = "warning"
+        export_ready = bool(export_readiness.get("ok"))
+        export_readiness_message = str(
+            export_readiness.get("message", "") or ""
+        ).strip()
+    except Exception:
+        export_ready = bool(selected_plate_count > 0 and selected_char_count > 0)
+    existing_dataset_status, existing_dataset_status_tone = _get_pz3_existing_dataset_status_from_summary(host)
+    try:
+        preview_context = host._get_active_preview_context()
+    except Exception:
+        preview_context = {
+            "ready": False,
+            "message": "Nie udało się odczytać aktywnego preview PZ2.",
+            "preview_dir": None,
+            "plate_count": 0,
+        }
+    preview_ready = bool(preview_context.get("ready"))
+    if preview_ready:
+        preview_dir = preview_context.get("preview_dir")
+        preview_name = preview_dir.name if isinstance(preview_dir, Path) else str(preview_dir or "aktywny wynik")
+        source_preview_text = f"Wynik PZ2: {preview_name}."
+        source_preview_tone = "success"
+    else:
+        source_preview_text = str(preview_context.get("message") or "Brak aktywnego wyniku PZ2.")
+        source_preview_tone = "warning"
 
-        if selected_plate_count > 0 or selected_char_count > 0:
-            source_pool_text = "Materiał do datasetu: gotowy. Zakres wynika z aktualnych ustawień eksportu."
-            source_pool_tone = "success" if export_ready else "warning"
-        else:
-            source_pool_text = (
-                "Materiał do datasetu: brak gotowego zakresu. Wróć do PZ2 i doprowadź tablice "
-                "do stanu gotowego i zatwierdź je albo wczytaj poprawki z CVAT."
-            )
-            source_pool_tone = "warning"
-        source_next_text = (
-            "Następny krok: utwórz źródłowy dataset znaków. Zakres poniżej zmieniaj tylko świadomie."
-            if export_ready
+    if selected_plate_count > 0 or selected_char_count > 0:
+        source_pool_text = "Materiał do datasetu: gotowy. Zakres wynika z aktualnych ustawień eksportu."
+        source_pool_tone = "success" if export_ready else "warning"
+    else:
+        source_pool_text = (
+            "Materiał do datasetu: brak gotowego zakresu. Wróć do PZ2 i doprowadź tablice "
+            "do stanu gotowego i zatwierdź je albo wczytaj poprawki z CVAT."
+        )
+        source_pool_tone = "warning"
+    source_next_text = (
+        "Następny krok: utwórz źródłowy dataset znaków. Zakres poniżej zmieniaj tylko świadomie."
+        if export_ready
+        else (
+            "Następny krok: przygotuj wynik PZ2 z wyodrębnionymi tablicami. PZ3 nie wybiera "
+            "źródła samodzielnie."
+            if not preview_ready
             else (
-                "Następny krok: przygotuj wynik PZ2 z wyodrębnionymi tablicami. PZ3 nie wybiera "
-                "źródła samodzielnie."
-                if not preview_ready
-                else (
-                    export_readiness_message
-                    or (
-                        "Następny krok: wróć do PZ2 i uzupełnij poprawne boxy znaków. Dataset wymaga "
-                        "zatwierdzonych tablic z co najmniej jednym poprawnym znakiem."
-                        if selected_plate_count > 0
-                        else "Następny krok: wróć do sprawdzania znaków i zatwierdź co najmniej jedną tablicę."
-                    )
+                export_readiness_message
+                or (
+                    "Następny krok: wróć do PZ2 i uzupełnij poprawne boxy znaków. Dataset wymaga "
+                    "zatwierdzonych tablic z co najmniej jednym poprawnym znakiem."
+                    if selected_plate_count > 0
+                    else "Następny krok: wróć do sprawdzania znaków i zatwierdź co najmniej jedną tablicę."
                 )
             )
         )
-        source_next_tone = "muted" if export_ready else "warning"
-        return Step3Pz3DatasetModeViewModel(
-            in_campaign=in_campaign,
-            mode="perfect",
-            dataset_source_title="",
-            dataset_source_intro="",
-            source_preview_text=source_preview_text,
-            source_preview_tone=source_preview_tone,
-            source_pool_text=source_pool_text,
-            source_pool_tone=source_pool_tone,
-            source_next_text=source_next_text,
-            source_next_tone=source_next_tone,
-            show_dataset_source_cards=False,
-            perfect_selected=True,
-            existing_selected=False,
-            perfect_badge_text="PZ2",
-            perfect_title_text="Materiał z PZ2",
-            perfect_desc_text="Źródłem są wyodrębnione tablice, które zostały sprawdzone i zatwierdzone.",
-            existing_badge_text="Z4",
-            existing_title_text="Warianty w Z4",
-            existing_desc_text="Gotowe datasety i ich warianty wybierzesz w Z4.",
-            show_existing_dataset_panel=False,
-            cvat_option2_title="Stan materiału z PZ2",
-            cvat_option2_tone="success",
-            cvat_option2_desc=(
-                "Do zbioru wejdą tylko tablice sprawdzone i zatwierdzone, z poprawnymi ramkami znaków. "
-                "Wariant treningowy i podział danych przygotujesz później."
-            ),
-            show_gold_filters=True,
-            split_title="",
-            split_label="",
-            primary_export_label="UTWÓRZ ZBIÓR ZNAKÓW",
-            primary_export_command_id="run_yolo_gold_export",
-            primary_export_enabled=export_ready,
-            primary_export_columnspan=1,
-            show_classifier_export=True,
-            classifier_export_enabled=bool(selected_char_count > 0),
-            action_hint=(
-                (
-                    "Brama PZ3: materiał jest gotowy do utworzenia datasetu."
-                    if in_campaign
-                    else "Źródłowy dataset: materiał z aktualnej puli jest gotowy."
-                )
-                if export_ready
-                else (
-                    export_readiness_message
-                    or (
-                        "Brak zatwierdzonych tablic gotowych do utworzenia zbioru."
-                        if in_campaign
-                        else "Brak zatwierdzonych tablic gotowych do utworzenia zbioru."
-                    )
-                )
-            ),
-            action_hint_tone=("muted" if export_ready else "warning"),
-            existing_dataset_status=existing_dataset_status,
-            existing_dataset_status_tone=existing_dataset_status_tone,
-        )
-
-    source_dir_raw = str(host.pz3_existing_dataset_var.get() or "").strip()
-    source_info = host._inspect_pz3_dataset_source_dir(Path(source_dir_raw) if source_dir_raw else None)
-    status_tone = "success" if source_info.get("ok") else ("warning" if source_dir_raw else "muted")
-    action_hint = "Gotowe datasety i warianty treningowe obsługuje Z4."
-    action_tone = status_tone if source_info.get("ok") else "muted"
-
+    )
+    source_next_tone = "muted" if export_ready else "warning"
     return Step3Pz3DatasetModeViewModel(
         in_campaign=in_campaign,
-        mode="existing",
+        mode="perfect",
         dataset_source_title="",
-        dataset_source_intro=(
-            "Ten krok korzysta ze sprawdzonych i zatwierdzonych tablic oraz z ręcznych poprawek. "
-            "Gotowe warianty treningowe i podział danych przygotujesz w kolejnym etapie."
-        ),
-        source_preview_text="Ten tryb został przeniesiony do Z4.",
-        source_preview_tone="muted",
-        source_pool_text="W PZ3 zostaje tylko budowa datasetu źródłowego znaków.",
-        source_pool_tone="muted",
-        source_next_text="Wybierz źródło w Z4, jeśli chcesz pracować na gotowym datasecie.",
-        source_next_tone="muted",
-        show_dataset_source_cards=True,
-        perfect_selected=False,
-        existing_selected=True,
+        dataset_source_intro="",
+        source_preview_text=source_preview_text,
+        source_preview_tone=source_preview_tone,
+        source_pool_text=source_pool_text,
+        source_pool_tone=source_pool_tone,
+        source_next_text=source_next_text,
+        source_next_tone=source_next_tone,
+        show_dataset_source_cards=False,
+        perfect_selected=True,
+        existing_selected=False,
         perfect_badge_text="PZ2",
         perfect_title_text="Materiał z PZ2",
         perfect_desc_text="Źródłem są wyodrębnione tablice, które zostały sprawdzone i zatwierdzone.",
         existing_badge_text="Z4",
         existing_title_text="Warianty w Z4",
         existing_desc_text="Gotowe datasety i ich warianty wybierzesz w Z4.",
-        show_existing_dataset_panel=True,
-        cvat_option2_title="Warianty w Z4",
-        cvat_option2_tone="default",
-        cvat_option2_desc="Ten tryb jest przeniesiony do Z4. W PZ3 tworzysz tylko źródłowy dataset znaków.",
-        show_gold_filters=False,
+        show_existing_dataset_panel=False,
+        cvat_option2_title="Stan materiału z PZ2",
+        cvat_option2_tone="success",
+        cvat_option2_desc=(
+            "Do zbioru wejdą tylko tablice sprawdzone i zatwierdzone, z poprawnymi ramkami znaków. "
+            "Wariant treningowy i podział danych przygotujesz później."
+        ),
+        show_gold_filters=True,
         split_title="",
         split_label="",
-        primary_export_label="WRÓĆ DO ŹRÓDŁOWEGO DATASETU PZ3",
+        primary_export_label="UTWÓRZ ZBIÓR ZNAKÓW",
         primary_export_command_id="run_yolo_gold_export",
-        primary_export_enabled=False,
-        primary_export_columnspan=2,
-        show_classifier_export=False,
-        action_hint=action_hint,
-        action_hint_tone=action_tone,
-        existing_dataset_status=str(source_info.get("message") or ""),
-        existing_dataset_status_tone=status_tone,
+        primary_export_enabled=export_ready,
+        primary_export_columnspan=1,
+        show_classifier_export=True,
+        classifier_export_enabled=bool(selected_char_count > 0),
+        action_hint=(
+            (
+                "Brama PZ3: materiał jest gotowy do utworzenia datasetu."
+                if in_campaign
+                else "Źródłowy dataset: materiał z aktualnej puli jest gotowy."
+            )
+            if export_ready
+            else (
+                export_readiness_message
+                or (
+                    "Brak zatwierdzonych tablic gotowych do utworzenia zbioru."
+                    if in_campaign
+                    else "Brak zatwierdzonych tablic gotowych do utworzenia zbioru."
+                )
+            )
+        ),
+        action_hint_tone=("muted" if export_ready else "warning"),
+        existing_dataset_status=existing_dataset_status,
+        existing_dataset_status_tone=existing_dataset_status_tone,
     )
+
 
 
 def build_step3_extract_workflow_view_model(
@@ -997,8 +950,8 @@ def build_step3_extract_workflow_view_model(
                 "PZ1 pokazuje tutaj tabelę kontrolną źródła i wynik wyodrębniania, ale nie wymaga ponownej pracy."
             )
             source_hint = (
-                "Sprawdź tabelę i przejdź do PZ2. Jeśli chcesz świadomie przygotować inny zestaw wyodrębnionych tablic, wróć do wyboru "
-                "i użyj kafla 'Wskaż własne źródło'."
+                "Sprawdź tabelę i przejdź do PZ2. Aby użyć innego materiału, wróć do wyboru i naciśnij "
+                "„Fotografie + anotacje XML…” albo „Otwórz gotowe tablice…”."
             )
         else:
             source_intro = (
@@ -1006,8 +959,8 @@ def build_step3_extract_workflow_view_model(
                 "Nie wskazujesz tutaj ręcznie folderu runu, XML ani obrazów; PZ1 tylko pokazuje, co zostało przejęte."
             )
             source_hint = (
-                "Jeśli chcesz pracować na innym gotowym runie PZ1, XML albo innym katalogu obrazów, wróć do wyboru i użyj kafla "
-                "'Wskaż własne źródło'."
+                "Aby użyć innego materiału, wróć do wyboru i naciśnij "
+                "„Fotografie + anotacje XML…” albo „Otwórz gotowe tablice…”."
             )
     else:
         source_intro = (
@@ -1225,6 +1178,10 @@ def refresh_extract_step_nav_buttons(
     host: "CharacterAnnotationTab",
     vm: Step3ExtractWorkflowViewModel | None = None,
 ):
+    from .z3_extraction_tab_ui import _free_source_view, refresh_free_extract_view
+    if _free_source_view(host):
+        refresh_free_extract_view(host)
+        return
     workflow_vm = vm or host._get_step3_extract_workflow_view_model()
     nav_row = getattr(host, "extract_step_nav_row", None)
     prev_btn = getattr(host, "extract_step_back_btn", None)
@@ -1429,6 +1386,8 @@ def refresh_pz3_status_panel_ui(
                 pass
 
     btn = getattr(host, "btn_finish_step3", None)
+    from .z3_cvat_tab_ui import refresh_free_pz3_view
+    refresh_free_pz3_view(host)
     btn_frame = getattr(host, "btn_finish_step3_frame", None)
     card_frame = getattr(host, "step3_finish_card", None)
     action_card = getattr(host, "step3_finish_action_card", None)
@@ -1508,8 +1467,6 @@ def refresh_pz3_status_panel_ui(
             logger.debug(f"Nie udało się odświeżyć panelu statusu PZ3: {exc}")
         except Exception:
             pass
-
-
 def refresh_pz3_dataset_source_card(
     host: "CharacterAnnotationTab",
     card_info,
@@ -1576,10 +1533,6 @@ def refresh_pz3_dataset_source_card(
 def refresh_pz3_dataset_mode_ui(host: "CharacterAnnotationTab"):
     vm = host._get_step3_pz3_dataset_mode_view_model()
     dataset_source_lf = getattr(host, "_pz3_dataset_source_lf", None)
-    dataset_source_cards = getattr(host, "_pz3_dataset_source_cards", None)
-    dataset_source_perfect_card = getattr(host, "_pz3_dataset_source_perfect_card", None)
-    dataset_source_existing_card = getattr(host, "_pz3_dataset_source_existing_card", None)
-    dataset_source_card_state = getattr(host, "_pz3_dataset_source_card_state", {}) or {}
 
     try:
         if dataset_source_lf is not None:
@@ -1623,155 +1576,27 @@ def refresh_pz3_dataset_mode_ui(host: "CharacterAnnotationTab"):
         )
 
     try:
-        if dataset_source_cards is not None:
-            if not bool(vm.show_dataset_source_cards):
-                if str(dataset_source_cards.winfo_manager()):
-                    dataset_source_cards.pack_forget()
-            elif not str(dataset_source_cards.winfo_manager()):
-                dataset_source_cards.pack(fill=tk.X)
-    except Exception:
-        pass
-
-    if dataset_source_perfect_card is not None:
-        refresh_pz3_dataset_source_card(
-            host,
-            dataset_source_perfect_card,
-            selected=bool(vm.perfect_selected),
-            hovered=bool(dataset_source_card_state.get("perfect_hovered", False)),
-            badge_text=str(vm.perfect_badge_text or ""),
-            title_text=str(vm.perfect_title_text or ""),
-            desc_text=str(vm.perfect_desc_text or ""),
-        )
-    if dataset_source_existing_card is not None:
-        refresh_pz3_dataset_source_card(
-            host,
-            dataset_source_existing_card,
-            selected=bool(vm.existing_selected),
-            hovered=bool(dataset_source_card_state.get("existing_hovered", False)),
-            badge_text=str(vm.existing_badge_text or ""),
-            title_text=str(vm.existing_title_text or ""),
-            desc_text=str(vm.existing_desc_text or ""),
-        )
-
-    if bool(vm.perfect_selected):
-        if str(host.pz3_existing_dataset_panel.winfo_manager()):
-            host.pz3_existing_dataset_panel.pack_forget()
-        try:
-            host.cvat_option2_title_lbl.configure(text=str(vm.cvat_option2_title or ""))
-        except Exception:
-            pass
-        host._set_inline_status_label_state(
-            host.cvat_option2_title_lbl,
-            tone=str(vm.cvat_option2_tone or "muted"),
-            emphasis=str(vm.cvat_option2_tone or "").strip().lower() == "success",
-        )
-        host._set_inline_status_label_state(host.cvat_option2_desc_lbl, text=str(vm.cvat_option2_desc or ""), tone="muted", emphasis=False)
-        try:
-            goldpack_lf = getattr(host, "gold_export_goldpack_lf", None) or getattr(host, "gold_export_filters_lf", None)
-            if bool(vm.show_gold_filters) and goldpack_lf is not None:
-                goldpack_lf.grid()
-            elif goldpack_lf is not None and str(goldpack_lf.winfo_manager()):
-                goldpack_lf.grid_remove()
-        except Exception:
-            pass
-        try:
-            if str(host.gold_export_split_lf.winfo_manager()):
-                host.gold_export_split_lf.grid_remove()
-        except Exception:
-            pass
-        try:
-            host.btn_yolo_gold_export.configure(
-                text=str(vm.primary_export_label or ""),
-                command=(
-                    host._run_yolo_gold_export
-                    if str(vm.primary_export_command_id or "") == "run_yolo_gold_export"
-                    else host._run_pz3_existing_dataset_split
-                ),
-                style="Accent.TButton",
-                state=(tk.NORMAL if bool(vm.primary_export_enabled) else tk.DISABLED),
-            )
-            host.btn_yolo_gold_export.grid_configure(
-                column=0,
-                columnspan=max(1, int(vm.primary_export_columnspan or 1)),
-                padx=((0, 4) if int(vm.primary_export_columnspan or 1) == 1 else (0, 0)),
-            )
-        except Exception:
-            pass
-        try:
-            if bool(vm.show_classifier_export) and not str(host.btn_char_classifier_export.winfo_manager()):
-                host.btn_char_classifier_export.grid(row=0, column=1, sticky="ew", padx=(4, 0), ipady=4)
-            elif (not bool(vm.show_classifier_export)) and str(host.btn_char_classifier_export.winfo_manager()):
-                host.btn_char_classifier_export.grid_remove()
-        except Exception:
-            pass
-        try:
-            host.btn_char_classifier_export.configure(
-                state=(tk.NORMAL if bool(vm.classifier_export_enabled) else tk.DISABLED)
-            )
-        except Exception:
-            pass
-        host._set_inline_status_label_state(
-            host.pz3_dataset_action_hint_lbl,
-            text=str(vm.action_hint or ""),
-            tone=str(vm.action_hint_tone or "muted"),
-            emphasis=False,
-        )
-        # Źródło/gotowość PZ3 mogły właśnie zmienić się po wczytaniu preview
-        # albo po zmianie filtrów. Lewy panel i prawy Status PZ3 muszą być
-        # odświeżane w tej samej transakcji UI.
-        refresh_status = getattr(host, "_refresh_pz3_status_panel_ui", None)
-        if callable(refresh_status):
-            try:
-                refresh_status()
-            except Exception:
-                pass
-        return
-
-    if bool(vm.show_existing_dataset_panel) and not str(host.pz3_existing_dataset_panel.winfo_manager()):
-        host.pz3_existing_dataset_panel.pack(fill=tk.X, pady=(10, 0))
-
-    try:
         host.cvat_option2_title_lbl.configure(text=str(vm.cvat_option2_title or ""))
     except Exception:
         pass
     host._set_inline_status_label_state(
         host.cvat_option2_title_lbl,
-        tone=str(vm.cvat_option2_tone or "default"),
+        tone=str(vm.cvat_option2_tone or "muted"),
         emphasis=str(vm.cvat_option2_tone or "").strip().lower() == "success",
     )
     host._set_inline_status_label_state(host.cvat_option2_desc_lbl, text=str(vm.cvat_option2_desc or ""), tone="muted", emphasis=False)
-    host._set_inline_status_label_state(
-        host.pz3_existing_dataset_status_lbl,
-        text=str(vm.existing_dataset_status or ""),
-        tone=str(vm.existing_dataset_status_tone or "muted"),
-        emphasis=False,
-    )
     try:
         goldpack_lf = getattr(host, "gold_export_goldpack_lf", None) or getattr(host, "gold_export_filters_lf", None)
-        if not bool(vm.show_gold_filters) and goldpack_lf is not None and str(goldpack_lf.winfo_manager()):
-            goldpack_lf.grid_remove()
-        elif bool(vm.show_gold_filters) and goldpack_lf is not None:
+        if bool(vm.show_gold_filters) and goldpack_lf is not None:
             goldpack_lf.grid()
-    except Exception:
-        pass
-    try:
-        if str(host.gold_export_split_lf.winfo_manager()):
-            host.gold_export_split_lf.grid_remove()
-    except Exception:
-        pass
-    try:
-        if not bool(vm.show_classifier_export):
-            host.btn_char_classifier_export.grid_remove()
+        elif goldpack_lf is not None and str(goldpack_lf.winfo_manager()):
+            goldpack_lf.grid_remove()
     except Exception:
         pass
     try:
         host.btn_yolo_gold_export.configure(
             text=str(vm.primary_export_label or ""),
-            command=(
-                host._run_yolo_gold_export
-                if str(vm.primary_export_command_id or "") == "run_yolo_gold_export"
-                else host._run_pz3_existing_dataset_split
-            ),
+            command=host._run_yolo_gold_export,
             style="Accent.TButton",
             state=(tk.NORMAL if bool(vm.primary_export_enabled) else tk.DISABLED),
         )
@@ -1782,18 +1607,36 @@ def refresh_pz3_dataset_mode_ui(host: "CharacterAnnotationTab"):
         )
     except Exception:
         pass
+    try:
+        if bool(vm.show_classifier_export) and not str(host.btn_char_classifier_export.winfo_manager()):
+            host.btn_char_classifier_export.grid(row=0, column=1, sticky="ew", padx=(4, 0), ipady=4)
+        elif (not bool(vm.show_classifier_export)) and str(host.btn_char_classifier_export.winfo_manager()):
+            host.btn_char_classifier_export.grid_remove()
+    except Exception:
+        pass
+    try:
+        host.btn_char_classifier_export.configure(
+            state=(tk.NORMAL if bool(vm.classifier_export_enabled) else tk.DISABLED)
+        )
+    except Exception:
+        pass
     host._set_inline_status_label_state(
         host.pz3_dataset_action_hint_lbl,
         text=str(vm.action_hint or ""),
         tone=str(vm.action_hint_tone or "muted"),
         emphasis=False,
     )
+    # Źródło/gotowość PZ3 mogły właśnie zmienić się po wczytaniu preview
+    # albo po zmianie filtrów. Lewy panel i prawy Status PZ3 muszą być
+    # odświeżane w tej samej transakcji UI.
     refresh_status = getattr(host, "_refresh_pz3_status_panel_ui", None)
     if callable(refresh_status):
         try:
             refresh_status()
         except Exception:
             pass
+    return
+
 
 
 def refresh_pz3_dataset_card(host: "CharacterAnnotationTab"):

@@ -13,6 +13,7 @@ import time
 import queue
 
 from ..config import CONFIG, logger, TK_AVAILABLE, SESSION
+from ..workflow_context import in_campaign_context, resolve_work_context
 from ..icons import IconManager
 from .web_slim_scrollbar import blend_hex_colors
 
@@ -392,6 +393,19 @@ class AutoAnnotationApp:
             insertbackground=self.palette["console_fg"],
             highlightthickness=0
         )
+        from ..training.resource_monitor import desktop_resource_sampler, format_desktop_resources
+        self.resources_status=tk.Label(self.info_panel_frame,font=('Segoe UI',8),anchor='e',bd=0)
+        self.resources_status.pack(side=tk.RIGHT,padx=(8,10),pady=4)
+        def display_resources(snapshot):
+            self.resources_status.configure(text=format_desktop_resources(snapshot,compact=True),
+                bg=self.palette['console_bg'],fg=self.palette['console_fg'])
+        self._desktop_resources=desktop_resource_sampler(root)
+        self._desktop_resources.subscribe(self.resources_status,display_resources)
+        from .app_tooltips import schedule_simple_tooltip,hide_simple_tooltip
+        self.resources_status.bind('<Enter>',lambda event:schedule_simple_tooltip(
+            self,self.resources_status,format_desktop_resources(self._desktop_resources.snapshot)),add='+')
+        for event_name in ('<Leave>','<Destroy>'):
+            self.resources_status.bind(event_name,lambda event:hide_simple_tooltip(self),add='+')
         self.status_text.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 10), pady=4)
         self.status_text.insert(tk.END, self._format_help_panel_message(self.default_status_message))
         self.status_text.config(state=tk.DISABLED)
@@ -902,21 +916,7 @@ class AutoAnnotationApp:
             pass
 
     def _is_free_mode_session_context(self) -> bool:
-        try:
-            from ..campaign_manager import CAMPAIGN
-            active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
-        except Exception:
-            active_project = ""
-
-        # Aktywny projekt jest źródłem prawdy dla kontekstu kampanii.
-        # Flaga campaign_free_mode bywa stanem przejściowym po wyjściu z projektu
-        # i nie może nadpisywać aktywnego projektu.
-        if active_project:
-            if bool(getattr(self, "campaign_free_mode", False)):
-                self.campaign_free_mode = False
-            return False
-
-        return True
+        return not in_campaign_context(self)
 
     def _load_active_main_tab_preference(self) -> str:
         return "campaign" if "campaign" in self.tabs else "annotation"
@@ -1324,6 +1324,10 @@ class AutoAnnotationApp:
         except Exception as e:
             logger.error(f"Krytyczny błąd budowania zakładek GUI: {e}")
 
+    def _open_research_dataset_from_menu(self):
+        from .z4_research_dataset import open_package_dialog
+        return open_package_dialog(self.root)
+
     def _create_menu(self):
         palette = self.palette
 
@@ -1428,6 +1432,7 @@ class AutoAnnotationApp:
             "Plik",
             lambda: [
                 {"kind": "command", "label": "Historia projektu", "command": self.show_project_history_dialog},
+                {"kind": "command", "label": "Otw\u00f3rz pakiet badawczy", "command": self._open_research_dataset_from_menu},
                 {"kind": "separator"},
                 {"kind": "command", "label": "Wyjdź z projektu / trybu kampanii", "command": self._exit_campaign_mode_anytime},
                 {"kind": "separator"},
@@ -1443,8 +1448,26 @@ class AutoAnnotationApp:
         )
 
         make_menu_button(
-            "Integracje",
+            "Narzędzia",
             lambda: [
+                {"kind": "command", "label": "Stanowiska obliczeniowe…", "command": self._open_compute_stations},
+                {"kind": "command", "label": "Zasoby projektu…", "command": self._open_project_resources_from_menu},
+                {
+                    "kind": "command",
+                    "label": "Sortownia fotografii",
+                    "command": self._open_photo_sorter_from_menu,
+                },
+                {
+                    "kind": "command",
+                    "label": "Wyświetlarka TV",
+                    "command": self._open_tv_presentation_from_menu,
+                },
+                {
+                    "kind": "command",
+                    "label": "Konektor USB — ustawienia zaawansowane",
+                    "command": self._open_phone_connection_from_menu,
+                },
+                {"kind": "separator"},
                 {
                     "kind": "command",
                     "label": "Eksport mobilny",
@@ -1494,6 +1517,13 @@ class AutoAnnotationApp:
             pady=3
         )
         self.menu_theme_badge.pack(side=tk.RIGHT)
+        from .phone_connection import owner_for
+        self.phone_toolbar_button=owner_for(self.root).toolbar_icon(self.menu_bar_frame)
+        self.phone_toolbar_button.configure(bg=palette['panel'],activebackground=palette['panel'])
+        self.phone_toolbar_button.pack(side=tk.RIGHT,padx=(4,4))
+        from .compute_toolbar import toolbar_icon
+        self.compute_toolbar_button=toolbar_icon(self,self.menu_bar_frame)
+        self.compute_toolbar_button.pack(side=tk.RIGHT,padx=(4,4))
 
     def _paint_mobile_export_menu_loader(self, loader: tk.Toplevel, progress_canvas: tk.Canvas, progress: float) -> None:
         try:
@@ -1735,6 +1765,112 @@ class AutoAnnotationApp:
         except Exception:
             _open_after_menu_event()
         return None
+
+    def _open_project_resources_from_menu(self):
+        from ..campaign_manager import CAMPAIGN
+        from .project_resource_import_ui import open_project_panel
+        if not CAMPAIGN.get_active_project_name():
+            self.update_status("Otwórz projekt w Z1, aby zarządzać jego zasobami.")
+            return
+        self._ensure_tab_loaded("campaign",select=False)
+        return open_project_panel(self.tabs["campaign"])
+
+    def _open_compute_stations(self):
+        from .compute_stations import open_manager
+        return open_manager(self)
+
+    def _open_photo_sorter_from_menu(self):
+        if self._closing_in_progress:return None
+        from .phone_connection import owner_for
+        owner=owner_for(self.root)
+        owner.bridge.material_received=lambda payload:owner.post(lambda:self._receive_sorter_training_material(payload))
+        owner.bridge.presentation_received=lambda payload:owner.post(lambda:self._receive_sorter_presentation(payload))
+        presenter=getattr(self.root,'_alpr_final_presentation',None)
+        station=getattr(presenter,'station_window',None)
+        if station is not None and not presenter.closed:
+            if station.operation_in_progress():
+                self.update_status('Trwa pomiar lub zatwierdzanie stanowiska. Poczekaj na wynik przed otwarciem Sortowni.');return None
+            return station.launch_sorter()
+        from ..ranking import sorter_bridge
+        try:
+            from .phone_connection import owner_for
+            sorter_bridge.set_preview_owner(owner_for(self.root).bridge.environment)
+            process = sorter_bridge.launch()
+            self.update_status("Sortownia fotografii — ostatni projekt i profil stanowiska.")
+            return process
+        except (OSError, ValueError) as exc:
+            return self.themed_info("Sortownia fotografii", str(exc), parent=self.root, tone="error")
+
+    def _receive_sorter_training_material(self,payload):
+        from pathlib import Path
+        if self._closing_in_progress:raise ValueError('Desktop kończy pracę. Materiał pozostaje zapisany w Sortowni.')
+        from ..workflow_context import resolve_work_context
+        if resolve_work_context(self).project:
+            raise ValueError('Opuść aktywną kampanię przed otwarciem niezależnego materiału treningowego.')
+        self._ensure_tab_loaded('annotation',select=True)
+        host=self.tabs['annotation']
+        if host.is_processing:raise ValueError('Z2 nadal przetwarza fotografie. Poczekaj na zakończenie.')
+        if not host._ensure_preview_edits_saved('otwarcie fotografii z Sortowni'):raise ValueError('Zachowaj bieżące poprawki Z2 przed otwarciem materiału.')
+        host._set_workflow_route_state('auto',campaign_context=False)
+        host._auto_route_settings_pending=True
+        host.workflow_step_var.set('auto_input')
+        if not host._switch_annotation_input_dir(Path(payload['images_dir']),show_hint=False):
+            raise ValueError('Nie udało się otworzyć zapisanych fotografii w Z2.')
+        host._sorter_material_binding=payload
+        self.select_tab('annotation')
+        self.update_status(f"Z2: otwarto {len(payload['images'])} fotografii z etykietami i grupami scen Sortowni.")
+        return True
+
+    def _open_phone_connection_from_menu(self):
+        if self._closing_in_progress:return None
+        from .phone_connection import owner_for
+        return owner_for(self.root).show()
+
+    def _receive_sorter_presentation(self, material_id):
+        """Open the registered frozen material at the native TV preparation screen."""
+        from ..campaign_manager import CAMPAIGN
+        from .final180_tv import open_from_desktop
+        from ..project_resource_import import sorter_scope_context
+        from ..ranking.photo_material import DirectoryMaterial
+        if self._closing_in_progress or not CAMPAIGN.get_active_project_name():
+            raise ValueError("Otwórz projekt z zamrożonym materiałem w Z1.")
+        viewer=open_from_desktop(self.root)
+        if not viewer.material_actions_available():
+            raise ValueError("Wyświetlarka wykonuje operację. Zakończ ją przed zmianą materiału.")
+        project=CAMPAIGN.get_active_project_name()
+        def read_material():
+            _,context=sorter_scope_context(CAMPAIGN)
+            if material_id!=context['material_id'] or project!=context['binding']['project_key']:
+                raise ValueError("Materiał Sortowni nie odpowiada zamrożonemu materiałowi otwartego projektu.")
+            def progress(done,total):
+                def show(value):
+                    if not viewer.closed and viewer._selection_generation==generation:viewer.status.set(value)
+                viewer.queue.put((show,f'Weryfikacja fotografii: {done}/{total} ({done*100//total}%)',None))
+            return DirectoryMaterial(context['binding']['frozen_material'],progress=progress)
+        viewer._selection_generation+=1
+        generation=viewer._selection_generation
+        viewer._selection_loading=True
+        viewer.status.set("Weryfikacja fotografii i referencji zamrożonego materiału…")
+        viewer.refresh_plan()
+        def failed(exc):
+            if not viewer.closed and viewer._selection_generation==generation:
+                viewer._selection_loading=False
+                viewer.status.set(str(exc))
+                viewer.refresh_plan()
+        def ready(material):
+            if viewer.closed or generation!=viewer._selection_generation:return
+            if CAMPAIGN.get_active_project_name()!=project:
+                failed("Zmieniono aktywny projekt.");return
+            viewer.use_material(material)
+        viewer.background(read_material,ready,failed)
+
+    def _open_tv_presentation_from_menu(self):
+        if self._closing_in_progress:return None
+        from .final180_tv import open_from_desktop
+        try:
+            return open_from_desktop(self.root)
+        except Exception as exc:
+            return self.themed_info("Wyświetlarka TV", str(exc), parent=self.root, tone="error")
 
     def _open_mobile_report_browser_from_menu(self):
         try:
@@ -2138,6 +2274,8 @@ class AutoAnnotationApp:
         self._help_panel_expanded = expanded
 
         panel_bg = palette["surface_info"] if expanded else palette["console_bg"]
+        if getattr(self,'resources_status',None) is not None:
+            self.resources_status.configure(bg=panel_bg,fg=palette['console_fg'])
         overlay_bg = palette["surface_info"]
         overlay_border = palette["accent"]
         text_fg = palette["console_fg"]
@@ -2856,11 +2994,9 @@ class AutoAnnotationApp:
 
         from ..campaign_manager import CAMPAIGN
 
-        active = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active = resolve_work_context(self).project
         active_step_tab_key = None
 
-        if active and bool(getattr(self, "campaign_free_mode", False)):
-            self.campaign_free_mode = False
 
         # Brak aktywnego projektu = pełna swoboda.
         if not active:
@@ -2989,11 +3125,9 @@ class AutoAnnotationApp:
         except Exception:
             return
 
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = resolve_work_context(self).project
         if not active_project:
             return
-        if bool(getattr(self, "campaign_free_mode", False)):
-            self.campaign_free_mode = False
 
         if bool(getattr(self, "_campaign_nav_guard_in_progress", False)):
             return
@@ -3126,10 +3260,8 @@ class AutoAnnotationApp:
             try:
                 annotation_tab = getattr(self, "tabs", {}).get("annotation")
                 from ..campaign_manager import CAMPAIGN
-                active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+                active_project = resolve_work_context(self).project
                 if active_project:
-                    if bool(getattr(self, "campaign_free_mode", False)):
-                        self.campaign_free_mode = False
                     ensure_context = (
                         getattr(annotation_tab, "ensure_campaign_context_ready_for_active_project", None)
                         if annotation_tab is not None
@@ -3171,7 +3303,7 @@ class AutoAnnotationApp:
             try:
                 from ..campaign_manager import CAMPAIGN
 
-                active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+                active_project = resolve_work_context(self).project
             except Exception:
                 active_project = ""
             if not active_project:

@@ -117,6 +117,17 @@ class ZoomableCanvas(tk.Canvas):
             max(1, int(self.winfo_height() or 1)),
         )
 
+    def refresh_view_after_resize(self,event=None):
+        """Keep a fitted view fitted; preserve an operator's explicit zoom/pan."""
+        job=getattr(self,'_resize_view_job',None)
+        if job:self.after_cancel(job)
+        def finish():
+            self._resize_view_job=None
+            if self.original_image is None:return
+            if getattr(self,'_view_fitted',False):self.fit_to_view()
+            else:self._update_display()
+        self._resize_view_job=self.after(100,finish)
+
     def _get_full_image_size(self):
         if self.original_image is None:
             return 0.0, 0.0
@@ -246,6 +257,7 @@ class ZoomableCanvas(tk.Canvas):
 
     def set_image_fit_to_view(self, pil_image, *, interaction_fast: bool = False):
         """Set a new image and render it already fitted to the canvas."""
+        self._view_fitted=True
         self._cancel_zoom_animation()
         self._cancel_deferred_display()
         self._middle_click_zoom_restore_state = None
@@ -552,6 +564,9 @@ class ZoomableCanvas(tk.Canvas):
     
     def _on_mousewheel(self, event):
         """Obsługa zoom'u kółkiem myszy."""
+        roi_handler=getattr(self,'mt_roi_wheel_handler',None)
+        if roi_handler and roi_handler(event):return 'break'
+        self._view_fitted=False
         if self.original_image is None:
             return
 
@@ -627,6 +642,7 @@ class ZoomableCanvas(tk.Canvas):
             return False
 
     def _animate_zoom_to(self, anchor_canvas_x: float, anchor_canvas_y: float, target_zoom: float, *, duration_ms: int = 170):
+        self._view_fitted=False
         if self.original_image is None:
             return
 
@@ -833,6 +849,7 @@ class ZoomableCanvas(tk.Canvas):
         )
     
     def _on_pan_motion(self, event):
+        self._view_fitted=False
         """Przeciąganie widoku (ruch myszy z LPM)."""
         event = self._normalize_pointer_event(event)
         if self._delegate_interaction("drag", event):
@@ -908,36 +925,6 @@ class ZoomableCanvas(tk.Canvas):
         return
         
         # Skaluj obraz
-        new_width = int(self.original_image.width * self.zoom_level)
-        new_height = int(self.original_image.height * self.zoom_level)
-        
-        if new_width <= 0 or new_height <= 0:
-            return
-        
-        # BILINEAR zapewnia płynniejszy zoom niż LANCZOS w interaktywnym podglądzie.
-        scaled = self.original_image.resize(
-            (new_width, new_height),
-            Image.Resampling.BILINEAR
-        )
-        
-        # Konwertuj do PhotoImage
-        self.photo_image = ImageTk.PhotoImage(scaled)
-        
-        # Wyczyść canvas
-        self.delete("all")
-        
-        # Umieść obraz na canvas (z offsetem z pan'u)
-        self.image_id = self.create_image(
-            self.pan_data['x'],
-            self.pan_data['y'],
-            image=self.photo_image,
-            anchor="nw"  # Northwest = górny lewy róg
-        )
-        
-        # Aktualizuj scroll region
-        self.configure(scrollregion=self.bbox("all"))
-
-        self._draw_overlay()
 
     def _update_display_visible_region(self, interaction_fast: bool = False):
         """Renderuj tylko widoczny fragment obrazu zamiast skalowac calosc."""
@@ -1153,6 +1140,10 @@ class ZoomableCanvas(tk.Canvas):
             except Exception:
                 pass
 
+        roi_renderer = getattr(self, "mt_roi_redraw_handler", None)
+        if callable(roi_renderer):
+            roi_renderer()
+
         if self.show_info and not skip_info:
             vx = self.canvasx(10)
             vy = self.canvasy(10)
@@ -1254,6 +1245,7 @@ class ZoomableCanvas(tk.Canvas):
         return True
 
     def set_view(self, zoom_level: float, origin_x: float, origin_y: float, redraw: bool = True):
+        self._view_fitted=False
         """Ustaw zoom i origin obrazu w jednym kroku."""
         return self.set_view_state(
             {
@@ -1298,6 +1290,7 @@ class ZoomableCanvas(tk.Canvas):
 
     def fit_to_view(self):
         """Dopasuj cały obraz do aktualnego rozmiaru canvasa i wycentruj go."""
+        self._view_fitted=True
         if self.original_image is None:
             return
 

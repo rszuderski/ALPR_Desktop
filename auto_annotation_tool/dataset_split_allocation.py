@@ -80,7 +80,16 @@ def build_split_entries(
         positive_targets = [name for name in eligible if counts.get(name, 0) > 0]
         eligible = positive_targets or eligible[:1]
         # Keep each acquisition session together, accepting approximate split ratios.
-        for group in sorted(groups.values(), key=len, reverse=True):
+        pending=[]
+        for group in groups.values():
+            frozen={entry.get('split') for entry in group if isinstance(entry,dict) and entry.get('split') in ('train','val','test')}
+            if len(frozen)>1:raise ValueError('Grupa ma sprzeczne chronione podziały.')
+            if frozen:
+                target=next(iter(frozen))
+                if target not in split_entries:raise ValueError('Podział nie obejmuje chronionego splitu '+target)
+                split_entries[target].extend(group)
+            else:pending.append(group)
+        for group in sorted(pending, key=len, reverse=True):
             # Compare relative fill, not absolute deficit: otherwise an 80%
             # train target absorbs every multi-crop group before val/test get
             # any, systematically restricting holdouts to singleton sources.

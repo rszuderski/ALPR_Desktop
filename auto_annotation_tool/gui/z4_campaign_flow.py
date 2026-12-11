@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..workflow_context import resolve_work_context
 from ..campaign_manager import CAMPAIGN
 from ..config import CONFIG, logger
 from ..training import TrainingHistory, YOLOPoseTrainer, TrainingStatus
@@ -106,7 +107,39 @@ def _current_iteration_step4_dataset_record(target: str | None) -> dict:
     counts = _step4_dataset_record_counts(record)
     if int(counts.get("total", 0) or 0) <= 0:
         return {}
+    if normalized_target=='char' and not char_variant_matches_pz3_source(record,_current_iteration_pz3_source_contract()):
+        return {}
     return dict(record)
+
+
+def char_variant_matches_pz3_source(record, source):
+    """An old variant remains in history, but cannot stand in for a new PZ3 pool."""
+    if not record or not source:return True
+    source_path=source.get('dataset_path')
+    variant_path=record.get('dataset_path')
+    if not source_path or not variant_path:return True
+    try:
+        import json
+        from functools import lru_cache
+        # Cache only the small signature, never another copy of the large pool.
+        reader=getattr(char_variant_matches_pz3_source,'_reader',None)
+        if reader is None:
+            @lru_cache(maxsize=16)
+            def reader(path,size,mtime):
+                with open(path,encoding='utf-8-sig') as stream:data=json.load(stream)
+                return data.get('source_contract_sha256') or data.get('gold_source_contract_sha256')
+            char_variant_matches_pz3_source._reader=reader
+        def signature(path):
+            stat=path.stat();return reader(str(path),stat.st_size,stat.st_mtime_ns)
+        actual=signature(Path(source_path)/'metadata_manifest.json')
+        expected=signature(Path(variant_path)/'split_assignment_manifest.json')
+        if actual and expected:return actual==expected
+    except (OSError,ValueError):pass
+    original=record.get('source_dataset') or record.get('source_yaml')
+    if not original:return True # legacy records without a source binding retain their existing contract
+    path=Path(original)
+    if path.name.lower()=='data.yaml':path=path.parent
+    return path.resolve()==Path(source_path).resolve()
 
 
 def _resolve_step4_dataset_record_root(record: dict | None) -> Path | None:
@@ -206,7 +239,7 @@ def _apply_campaign_project_base_model_selection(host: "TrainingTab", target: st
 def build_step4_dataset_workflow_view_model(
     host: "TrainingTab",
 ) -> Step4DatasetWorkflowViewModel:
-    campaign_active = bool(CAMPAIGN.get_active_project_name())
+    campaign_active = bool(resolve_work_context(host).project)
     locked_target = host._get_locked_campaign_training_target()
     route_locked = campaign_active and locked_target in ("char", "plate")
     mode = getattr(host, "_step4_dataset_mode", "char")
@@ -411,7 +444,7 @@ def build_step4_dataset_workflow_view_model(
 def build_step4_training_inputs_view_model(
     host: "TrainingTab",
 ) -> Step4TrainingInputsViewModel:
-    campaign_active = bool(CAMPAIGN.get_active_project_name())
+    campaign_active = bool(resolve_work_context(host).project)
     current_base_key = str(getattr(host, "base_model_var", None).get() or "").strip()
     current_custom_value = str(getattr(host, "base_custom_var", None).get() or "").strip()
     show_project_custom_row = bool(host._is_custom_base_model_key(current_base_key))
@@ -430,7 +463,7 @@ def build_step4_training_inputs_view_model(
 def build_step4_campaign_navigation_view_model(
     host: "TrainingTab",
 ) -> Step4CampaignNavigationViewModel:
-    campaign_active = bool(CAMPAIGN.get_active_project_name())
+    campaign_active = bool(resolve_work_context(host).project)
     train_unlocked = bool(getattr(host, "_step4_train_unlocked", False))
     route_selected = bool(getattr(host, "_step4_route_selected", False))
     dataset_tab_visible = bool(getattr(host, "_step4_dataset_tab_visible", False))
@@ -600,7 +633,7 @@ def open_campaign_step4_entry(
     iteration_target: str | None = None,
     preferred_subtab: str | None = None,
 ) -> dict:
-    if not CAMPAIGN.get_active_project_name() or int(CAMPAIGN.get_current_step() or 0) < 4:
+    if not resolve_work_context(host).project or int(CAMPAIGN.get_current_step() or 0) < 4:
         return {"ok": False, "reason": "campaign_inactive"}
 
     target = str(iteration_target or CAMPAIGN.get_iteration_target() or "").strip().lower()
@@ -1111,7 +1144,7 @@ def restore_step4_campaign_project_state(host: "TrainingTab"):
     _perf_mark("navigation")
 
     try:
-        campaign_active = bool(CAMPAIGN.get_active_project_name())
+        campaign_active = bool(resolve_work_context(host).project)
         if campaign_active and bool(getattr(host, "_step4_train_unlocked", False)):
             host._ensure_step4_train_tab_built()
             target_tab = host.tab_train
@@ -1123,7 +1156,7 @@ def restore_step4_campaign_project_state(host: "TrainingTab"):
     _perf_mark("tab_select")
 
     try:
-        if bool(CAMPAIGN.get_active_project_name()) and bool(getattr(host, "_step4_train_unlocked", False)):
+        if bool(resolve_work_context(host).project) and bool(getattr(host, "_step4_train_unlocked", False)):
             host._select_step4_analysis_tab(host.hist_tab)
     except Exception:
         pass
@@ -1141,7 +1174,7 @@ def restore_step4_campaign_project_state(host: "TrainingTab"):
 
 
 def return_to_campaign_from_step4(host: "TrainingTab"):
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(host).project:
         return
 
     try:
@@ -1198,7 +1231,7 @@ def return_to_campaign_from_step4(host: "TrainingTab"):
 
 
 def finish_campaign_step4(host: "TrainingTab"):
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(host).project:
         return False
     target = str(CAMPAIGN.get_iteration_target() or host.get_campaign_training_target() or "").strip().lower()
 
@@ -1329,7 +1362,7 @@ def finish_campaign_step4(host: "TrainingTab"):
 
 
 def complete_campaign_project(host: "TrainingTab"):
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(host).project:
         return
 
     if not host._step4_campaign_finish_ready:
@@ -1382,7 +1415,7 @@ def complete_campaign_project(host: "TrainingTab"):
         pass
 
     try:
-        project_name = CAMPAIGN.get_active_project_name()
+        project_name = resolve_work_context(host).project
         if project_name:
             host.app.update_status(
                 f"Projekt '{project_name}' został oznaczony jako zakończony.",
@@ -1435,7 +1468,7 @@ def complete_campaign_step4_if_needed(host: "TrainingTab", target: str) -> bool:
     if target not in ("char", "plate"):
         return False
 
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(host).project:
         return False
 
     try:
@@ -1614,6 +1647,10 @@ def poll_training_completion(host: "TrainingTab"):
             return
 
         host._training_completion_poll_job = None
+        if (getattr(getattr(host.trainer, "current_run", None), "execution", {}) or {}).get("mode") == "remote":
+            host._load_history()
+            host._refresh_training_start_state()
+            return  # immutable receipt owns registration, never the active campaign
         promoted = promote_trained_model_to_campaign_if_needed(host)
 
         try:
@@ -1638,14 +1675,14 @@ def poll_training_completion(host: "TrainingTab"):
         except Exception:
             pass
 
-        campaign_active = bool(CAMPAIGN.get_active_project_name())
+        campaign_active = bool(resolve_work_context(host).project)
         can_finish_step4 = campaign_active and bool(host.current_run_id)
         run_failed = bool(run_status == TrainingStatus.FAILED.value)
 
         if run_status == TrainingStatus.PAUSED.value:
             host._step4_campaign_finish_ready = False
             try:
-                if CAMPAIGN.get_active_project_name():
+                if resolve_work_context(host).project:
                     CAMPAIGN.set_step4_finish_state(False)
             except Exception:
                 pass
@@ -1672,7 +1709,7 @@ def poll_training_completion(host: "TrainingTab"):
         if run_failed:
             host._step4_campaign_finish_ready = False
             try:
-                if CAMPAIGN.get_active_project_name():
+                if resolve_work_context(host).project:
                     CAMPAIGN.set_step4_finish_state(False)
             except Exception:
                 pass
@@ -1725,7 +1762,7 @@ def poll_training_completion(host: "TrainingTab"):
         else:
             host._step4_campaign_finish_ready = False
             try:
-                if CAMPAIGN.get_active_project_name():
+                if resolve_work_context(host).project:
                     CAMPAIGN.set_step4_finish_state(False)
             except Exception:
                 pass
@@ -1775,7 +1812,7 @@ def poll_training_completion(host: "TrainingTab"):
         host._pending_campaign_model_type = None
         host._step4_campaign_finish_ready = False
         try:
-            if CAMPAIGN.get_active_project_name():
+            if resolve_work_context(host).project:
                 CAMPAIGN.set_step4_finish_state(False)
         except Exception:
             pass

@@ -99,6 +99,9 @@ def canonicalize_az_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
     if expected_text:
         result["expected_text"] = expected_text
+    from ..plate_ground_truth import ground_truth_reference_metadata
+    reference=ground_truth_reference_metadata(payload.get('text_reference_metadata') or {})
+    if reference:result['text_reference_metadata']=reference
     return result
 
 

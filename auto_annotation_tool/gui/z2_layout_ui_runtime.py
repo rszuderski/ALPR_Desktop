@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Z2 panel layout, workflow-card and filter UI helpers extracted from tab_annotation.py."""
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import json
@@ -171,6 +173,12 @@ def _sync_left_panel_scrollregion(self, event=None):
         return
     try:
         canvas.configure(scrollregion=canvas.bbox("all"))
+        content = getattr(self, "left_settings_content", None)
+        frame = getattr(self, "main_left_frame", None)
+        if content is not None and frame is not None and getattr(self, "current_annotations", None):
+            requested = max(80, min(content.winfo_reqheight(), int(max(400, frame.winfo_height()) * .25)))
+            if int(canvas.cget("height")) != requested:
+                canvas.configure(height=requested)
     except Exception:
         pass
 
@@ -388,15 +396,14 @@ def _build_z2_free_export_status_state(self) -> dict:
         current_matches_run = False
     if current_matches_run and getattr(self, "current_annotations", None):
         current_images_with_plates, current_total_plates = self._count_plate_annotations(self.current_annotations)
-        if int(current_total_plates or 0) > int(total_plates or 0):
-            images_with_plates = int(current_images_with_plates or 0)
-            total_plates = int(current_total_plates or 0)
+        images_with_plates = int(current_images_with_plates or 0)
+        total_plates = int(current_total_plates or 0)
     approval_state = self._get_run_plate_strict_approved_state(run_dir)
     approved_images = int(approval_state.get("approved_images", 0) or 0)
     approved_plates = int(approval_state.get("approved_plates", 0) or 0)
     total_images = int(approval_state.get("total_images", 0) or 0)
     skipped_images = max(0, int(total_images or 0) - int(approved_images or 0))
-    dataset_min_approved_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
+    dataset_min_approved_plates = 1
     dataset_missing_approved_plates = max(
         0,
         int(dataset_min_approved_plates) - int(approved_plates or 0),
@@ -545,6 +552,8 @@ def _get_main_pane_width_limits(self) -> tuple[int, int]:
         int(left_counter_req),
     )
     left_min = max(280, min(420, left_base_req))
+    if len(getattr(self, '_resource_list_filters', ())) == 7:
+        left_min=max(left_min,int(getattr(self, '_resource_column_min_width', 0)))
     right_min = max(260, min(280, right_content_req + right_scrollbar_req + 16))
     return int(left_min), int(right_min)
 
@@ -1199,7 +1208,8 @@ def _filter_preview_list_entries(
 ) -> list[tuple[int, ImageAnnotation]]:
     from .z2_gt_readiness import annotation_gt_readiness, missing_required_gt
     from .z2_gt_review import missing_gt_filter_active
-    filtered_entries = list(entries or [])
+    from .resource_list_presentation import matches
+    filtered_entries = [(i,ann) for i,ann in (entries or []) if matches(self,ann)]
 
     t02_scope_filenames = _get_t02_review_scope_filenames(self)
     if t02_scope_filenames:
@@ -1218,7 +1228,10 @@ def _filter_preview_list_entries(
         # The repair filter must also reveal previously approved rows and must
         # not hide missing GT behind confidence/fit thresholds.
         return [(idx, ann) for idx, ann in filtered_entries if annotation_gt_readiness(ann)["missing"]]
-    if not self._is_free_mode_session_context():
+    reveal_reviewed = bool(len(getattr(self,'_resource_list_filters',()))==7 and
+        (self._resource_list_filters[6].get()!='Wszystkie' or self._resource_list_filters[4].get()!='Wszystkie'
+         or self._resource_group_var.get()=='Zatwierdzenie'))
+    if not self._is_free_mode_session_context() and not reveal_reviewed:
         try:
             project_approved_lookup = set(self._get_campaign_hidden_project_approved_filenames_runtime() or set())
         except Exception:
@@ -1444,7 +1457,7 @@ def _build_z2_action_context(self) -> Z2ActionContext:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not self._is_free_mode_session_context() and CAMPAIGN.get_active_project_name():
+        if not self._is_free_mode_session_context() and resolve_work_context(self).project:
             campaign_step = int(CAMPAIGN.get_current_step() or 0)
             iteration_target = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
             project_plate_model = str(CAMPAIGN.get_global_model("plate") or "").strip()

@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 import os
 import queue
@@ -129,15 +131,17 @@ def _build_dataset_tab(self):
     top = ttk.Frame(root)
     top.pack(fill=tk.BOTH, expand=True)
 
-    self.step4_route_panel_frame = tk.Frame(top, bd=0, highlightthickness=1)
-    self.step4_route_panel_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
-    self.step4_route_panel_frame.configure(width=252)
-    self.step4_route_panel_frame.pack_propagate(False)
+    self.step4_route_panel_frame = tk.Canvas(top, bd=0, highlightthickness=0,
+        width=round(256 * self.frame.winfo_fpixels('1i') / 96))
+    self.step4_route_panel_frame.pack(side=tk.LEFT, fill=tk.Y)
     self.step4_dataset_top = top
 
-    left = ttk.LabelFrame(self.step4_route_panel_frame, text=" Typ datasetu ", padding=10)
-    left.pack(fill=tk.BOTH, expand=True)
-    self.step4_route_choice_frame = left
+    left = tk.Frame(self.step4_route_panel_frame, bd=0, padx=12, pady=10)
+    self.step4_route_intro_host = left
+    self.step4_route_choice_frame = tk.Label(left, text="Typ datasetu", anchor="w",
+        font=("Segoe UI Semibold", 11), bd=0)
+    self.step4_route_choice_frame.pack(anchor=tk.W, pady=(0, 8))
+    self._step4_route_intro_window = self.step4_route_panel_frame.create_window(0, 0, window=left, anchor="nw")
 
     self.step4_route_intro_lbl = ttk.Label(
         left,
@@ -154,8 +158,7 @@ def _build_dataset_tab(self):
     route_initial_badge_fg = route_palette.get("muted", "#c7c7c7")
     route_initial_badge_border = route_palette.get("panel_border", route_palette.get("border", "#3c3c3c"))
 
-    self.step4_plate_route_card = tk.Frame(left, bd=0, highlightthickness=1, padx=10, pady=8)
-    self.step4_plate_route_card.pack(fill=tk.X, pady=(0, 10))
+    self.step4_plate_route_card = tk.Frame(self.step4_route_panel_frame, bd=0, highlightthickness=0, padx=12, pady=12)
     self.step4_plate_route_title_row = tk.Frame(self.step4_plate_route_card, bd=0, highlightthickness=0)
     self.step4_plate_route_title_row.pack(fill=tk.X)
     self.step4_plate_route_title_lbl = tk.Label(
@@ -199,8 +202,7 @@ def _build_dataset_tab(self):
         command=lambda: self._set_step4_dataset_mode("plate")
     )
 
-    self.step4_char_route_card = tk.Frame(left, bd=0, highlightthickness=1, padx=10, pady=8)
-    self.step4_char_route_card.pack(fill=tk.X)
+    self.step4_char_route_card = tk.Frame(self.step4_route_panel_frame, bd=0, highlightthickness=0, padx=12, pady=12)
     self.step4_char_route_title_row = tk.Frame(self.step4_char_route_card, bd=0, highlightthickness=0)
     self.step4_char_route_title_row.pack(fill=tk.X)
     self.step4_char_route_title_lbl = tk.Label(
@@ -271,9 +273,25 @@ def _build_dataset_tab(self):
             except Exception:
                 pass
 
-    right = ttk.Frame(top)
-    right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-    self.step4_mode_right_host = right
+    surface = tk.Canvas(top, bd=0, highlightthickness=0, width=1, height=1)
+    surface.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    self.step4_mode_right_host = surface
+    right = tk.Frame(surface, bd=0, padx=12, pady=10)
+    self.step4_mode_body = right
+    self._step4_mode_body_window = surface.create_window(1, 1, window=right, anchor="nw")
+    # Each edge is drawn once. The shared edge opens only at the selected card.
+    self._step4_route_surface_items = {}
+    for mode, widgets in self._step4_route_choice_cards.items():
+        self._step4_route_surface_items[mode] = (
+            self.step4_route_panel_frame.create_polygon(0, 0, 1, 0, 1, 1, outline=""),
+            self.step4_route_panel_frame.create_line(0, 0, 1, 0, width=1),
+            self.step4_route_panel_frame.create_window(1, 1, window=widgets['frame'], anchor="nw"))
+    self._step4_mode_outline_items = (surface.create_line(0, 0, 1, 0, width=1),
+                                      surface.create_line(0, 0, 1, 0, width=1))
+    from .z4_shared_ui import layout_step4_route_surface
+    for widget in (self.step4_route_panel_frame, surface, left,
+                   self.step4_plate_route_card, self.step4_char_route_card):
+        widget.bind('<Configure>', lambda _event: layout_step4_route_surface(self), add='+')
 
     def _sync_step4_dataset_right_wraps(_event=None):
         try:
@@ -320,7 +338,8 @@ def _build_dataset_tab(self):
 
     right.bind("<Configure>", _schedule_step4_dataset_right_wraps, add="+")
 
-    header = ttk.LabelFrame(right, text=" Aktywny typ datasetu ", padding=10)
+    header = ttk.LabelFrame(right, text=" Aktywny typ datasetu ", padding=(0, 0, 0, 10),
+                            style="Step4RouteHeader.TLabelframe")
     header.pack(fill=tk.X)
     self.ds_mode_header_frame = header
 
@@ -435,7 +454,7 @@ def _build_dataset_tab(self):
             )
         value_cell.grid(row=row_index, column=1, sticky="nsew")
         self._step4_dataset_summary_rows[key] = (label_cell, value_cell)
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         try:
             self.step4_dataset_summary_frame.pack_forget()
         except Exception:
@@ -586,6 +605,10 @@ def _build_dataset_tab(self):
     )
     self.btn_step4_back.grid(row=0, column=0, sticky="w")
     self.btn_step4_back.configure(padding=(8, 2), width=NAV_BUTTON_WIDTH)
+    self.btn_saved_dataset_browser = ttk.Button(self.step4_builder_nav,
+        text="Przeglądaj zapisane datasety…",
+        command=lambda: z4_dataset_builder._open_ready_plate_dataset_browser(self, browse_only=True))
+    self.btn_saved_dataset_browser.grid(row=0, column=1, sticky="w", padx=(10, 0))
 
     self.btn_toggle_step4_log = ttk.Button(
         self.step4_builder_tools,
@@ -615,7 +638,7 @@ def _build_dataset_tab(self):
     HELP.bind_help(self.btn_hide_step4_log, "tr_builder_log")
     HELP.bind_help(self.btn_step4_next, "tr_builder_next")
 
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         initial_mode = self.get_campaign_training_target()
     else:
         initial_mode = "plate"

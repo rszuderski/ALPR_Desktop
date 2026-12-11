@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 import math
 import threading
@@ -448,7 +450,8 @@ def _collect_preview_neighbor_image_paths(host: "CharacterAnnotationTab", center
         neighbor_pid = str(pid_map[int(neighbor_idx)] or "").strip()
         if not neighbor_pid:
             continue
-        img_path = preview_root / f"{neighbor_pid}.jpg"
+        from .z3_paths import preview_image_path
+        img_path = preview_image_path(host,neighbor_pid)
         if not img_path.exists():
             continue
         image_paths.append(img_path)
@@ -935,6 +938,10 @@ def rebuild_preview_listbox(
                     _clear_select_suppression()
         else:
             host._update_preview_record_source_label(None)
+            if not host._listbox_pid_by_index and hasattr(host,'preview_canvas'):
+                host.preview_canvas.delete('all')
+                host._preview_active_pid=None
+                host._preview_render_state={}
 
         host._update_preview_info_label()
 
@@ -1033,7 +1040,8 @@ def get_preview_status_presentation(
 
     gold_state = source_data.get("gold_state") if isinstance(source_data, dict) else {}
     excluded = bool(gold_state.get("excluded", False)) if isinstance(gold_state, dict) else False
-    if excluded:
+    annotation_selection=(source_data or {}).get('annotation_selection') or {}
+    if excluded or annotation_selection.get('active') is False:
         ready_for_approval = False
 
     decision_text = "DO KONTROLI"
@@ -1041,10 +1049,24 @@ def get_preview_status_presentation(
     action_text = ""
     frame_expected_count = len(inherited_z2_number) if inherited_z2_number else 0
 
-    if excluded:
+    if annotation_selection.get('requires_version_selection'):
+        decision_text='WYBÓR WERSJI AZ';decision_tone='warning'
+        action_text='Wybierz aktywną referencję tego obiektu w menu listy.'
+    elif annotation_selection.get('active') is False:
+        decision_text='ALTERNATYWNA WERSJA';decision_tone='muted'
+        action_text='Referencja zachowana w historii. Do datasetu wybrano inną wersję tego obiektu.'
+    elif excluded:
         decision_text = "WYKLUCZONA"
         decision_tone = "muted"
         action_text = "Tablica jest wykluczona z PZ3/Z4."
+    elif (source_data or {}).get('az_version_conflict'):
+        decision_text = 'WYBÓR WERSJI AZ'
+        decision_tone = 'warning'
+        action_text = 'Porównaj obie wersje ramek i wybierz jedną w menu listy (prawy przycisk).'
+    elif ((source_data or {}).get('review_state') or {}).get('source')=='accepted_external_reference' and status=='perfect':
+        decision_text = 'REF. ZEWNĘTRZNA'
+        decision_tone = 'success'
+        action_text = 'AZ dopuszczone do detekcji znaków. Akceptacja nie oznacza kompletnego GT OCR.'
     elif status == "perfect":
         decision_text = "OK"
         decision_tone = "success"
@@ -1290,7 +1312,7 @@ def _sync_preview_canvas_status_pulse(
 
 def get_preview_step3_gate_overlay_state(host: "CharacterAnnotationTab") -> dict:
     try:
-        in_campaign = bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        in_campaign = bool(getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project)
     except Exception:
         in_campaign = False
     if not in_campaign:
@@ -3207,7 +3229,7 @@ def _rescue_empty_preview_characters_from_history(host, preview_dir, metadata=No
     if _preview_metadata_has_character_records(metadata):
         return None
     try:
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(host).project:
             return None
     except Exception:
         return None
@@ -3261,7 +3283,7 @@ def ensure_detection_preview_loaded(host, force_reload: bool = False) -> bool:
     try:
         in_campaign_context = bool(
             getattr(host, "_step3_linear_mode", False)
-            or CAMPAIGN.get_active_project_name()
+            or resolve_work_context(host).project
         )
         if in_campaign_context:
             saved_preview_dir = str(host._get_saved_step3_preview_dir(require_plates=True) or "").strip()
@@ -3654,7 +3676,7 @@ def _apply_registry_az_reuse_best_effort(host, metadata: dict) -> dict:
         registry = AZRegistry.for_workspace(CONFIG.WORKSPACE_DIR)
 
         project_id = None
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(host).project or "").strip()
         in_campaign = bool(
             getattr(host, "_step3_linear_mode", False)
             and active_project
@@ -4094,9 +4116,10 @@ def on_preview_select(host, event=None):
         return
     if getattr(self, "_suppress_preview_reload_on_list_select", False):
         self._suppress_preview_reload_on_list_select = False
-        if not bool(getattr(self, "_preview_fast_select_render", False)):
-            self._refresh_preview_editor_toolbar()
-        return
+        if event is not None:
+            if not bool(getattr(self, "_preview_fast_select_render", False)):
+                self._refresh_preview_editor_toolbar()
+            return
 
     pid_map = getattr(self, "_listbox_pid_by_index", [])
     sel = self.plates_listbox.curselection()
@@ -4199,7 +4222,8 @@ def on_preview_select(host, event=None):
         )
     _mark_render_profile("data")
 
-    img_path = Path(self.preview_dir_var.get().strip()) / "images" / f"{pid}.jpg"
+    from .z3_paths import preview_image_path
+    img_path = preview_image_path(self,pid)
 
     self._apply_preview_canvas_cursor("arrow")
     if not fast_select_render:

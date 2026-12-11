@@ -12,6 +12,7 @@ def _review_host(data):
     )
     host._ensure_plate_source_metadata = Mock()
     host._get_plate_source_bucket = Mock(return_value="local_manual")
+
     host._characters_to_text = lambda chars, data=None: "".join(
         str(item.get("character", "") or "") for item in chars
     )

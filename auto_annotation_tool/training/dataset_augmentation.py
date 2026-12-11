@@ -28,7 +28,7 @@ from ..config import CONFIG, CV2_AVAILABLE, YAML_AVAILABLE, cv2, logger, np, yam
 from ..utils import safe_load_yaml
 from .train_composition import normalize_policy as _normalize_train_composition
 from .augmentation_ranges import (
-    GROUP_LABELS, SPEC_BY_KEY, is_range_config, normalize_range_config, sample_explicit_ranges,
+    GROUP_LABELS, SPEC_BY_KEY, LEGACY_SPEC_BY_KEY, TYPED_RANGE_SCHEMA, is_range_config, normalize_range_config, sample_explicit_ranges, sampling_receipt,
 )
 
 
@@ -42,6 +42,7 @@ MAX_CONTOUR_WIREFRAME_PIXELS = 360_000
 MAX_CONTOUR_WIREFRAME_SEGMENTS = 2_400
 DEFAULT_BASE_LIGHT_STRENGTH = 0.08
 DEFAULT_RELIEF_PROFILE_PRESET = "rounded"
+RELIEF_PROFILE_MIN_X_SPACING = .006
 DEFAULT_RELIEF_PROFILE_CURVE = (
     (0.0, 0.0),
     (0.018, 0.02),
@@ -123,11 +124,11 @@ _RELIEF_PROFILE_PRESETS = {
 
 AUGMENTATION_RANDOMNESS_MODES = {"fixed", "soft", "realistic", "wide", "manual"}
 AUGMENTATION_RANDOMNESS_LABELS = {
-    "fixed": "Stały",
+    "fixed": "Stałe parametry",
     "soft": "Łagodny",
     "realistic": "Realistyczny",
-    "wide": "Agresywny",
-    "manual": "Ręczny",
+    "wide": "Szeroki",
+    "manual": "Własny",
 }
 _AUGMENTATION_RANDOMNESS_ALIASES = {
     "": "realistic",
@@ -137,6 +138,9 @@ _AUGMENTATION_RANDOMNESS_ALIASES = {
     "staly": "fixed",
     "stały": "fixed",
     "fixed": "fixed",
+    "stale parametry": "fixed",
+    "szeroki": "wide",
+    "wlasny": "manual",
     "soft": "soft",
     "lagodny": "soft",
     "łagodny": "soft",
@@ -211,7 +215,7 @@ def normalize_relief_profile_curve(value: object = None) -> tuple:
     points = list(points[:10])
     points[0] = (0.0, 0.0)
     points[9] = (1.0, 0.0)
-    min_step = 0.006
+    min_step = RELIEF_PROFILE_MIN_X_SPACING
     previous_x = 0.0
     normalized: list[tuple[float, float]] = [points[0]]
     for index in range(1, 9):
@@ -222,6 +226,19 @@ def normalize_relief_profile_curve(value: object = None) -> tuple:
         previous_x = x
     normalized.append(points[9])
     return tuple(normalized)
+
+
+def relief_profile_handle_bounds(curve, index):
+    """Existing symmetric handle limits, including the validator's central gap."""
+    step=RELIEF_PROFILE_MIN_X_SPACING
+    current=normalize_relief_profile_curve(curve)
+    index=9-index if index>4 else index
+    if index==1:low,high=.02,min(.24,current[2][0]-step)
+    elif index==2:low,high=current[1][0]+step,min(.38,current[3][0]-step)
+    elif index==3:low,high=max(.04,current[2][0]+step),min(.48,current[4][0]-step)
+    elif index==4:low,high=max(.09,current[3][0]+step),(1-step)/2
+    else:raise ValueError('Ten punkt jest stałym końcem profilu.')
+    return tuple(sorted((low,high)))
 
 
 def normalize_relief_profile_preset(value: object) -> str:
@@ -600,17 +617,18 @@ def normalize_manual_randomness_config(value: object, target: str | None = None)
 def describe_manual_randomness_config(value: object, target: str | None = None) -> dict:
     normalized = normalize_manual_randomness_config(value, target)
     if is_range_config(normalized):
-        summary = describe_manual_randomness_config(normalized["legacy"], normalized["target"])
-        overridden = {field for key in normalized["overrides"] for field in SPEC_BY_KEY[key].fields}
+        registry=SPEC_BY_KEY if normalized['schema']==TYPED_RANGE_SCHEMA else LEGACY_SPEC_BY_KEY
+        summary = describe_manual_randomness_config(normalized.get('inherited',normalized.get('legacy',{})), normalized["target"])
+        overridden = {field for key in normalized["overrides"] for field in registry[key].fields}
         for group in summary["groups"]:
             for item in group["fields"]:
                 if item["key"] in overridden:
                     item["enabled"] = False
             group["enabled"] = group["enabled"] and any(item["enabled"] for item in group["fields"])
         summary["schema"] = "augmentation_manual_randomness_summary_v2"
-        summary["ranges"] = [dict(key=key, label=SPEC_BY_KEY[key].label,
-                                  group=GROUP_LABELS[SPEC_BY_KEY[key].group], unit=SPEC_BY_KEY[key].unit,
-                                  paired=len(SPEC_BY_KEY[key].fields) > 1, **state)
+        summary["ranges"] = [dict(key=key, label=registry[key].label,
+                                  group=GROUP_LABELS[registry[key].group], unit=registry[key].unit,
+                                  paired=len(registry[key].fields) > 1, **state)
                              for key, state in normalized["overrides"].items()]
         return summary
     summary: list[dict] = []
@@ -789,7 +807,7 @@ def describe_augmentation_components(profile: "AugmentationProfile") -> dict:
     material_controls: list[str] = []
     if _profile_float(profile, "wet_reflection_strength") > 0.001:
         material_controls.append("mokre odbicie")
-    if _profile_float(profile, "water_film_strength") > 0.001:
+    if effective_water_film_strength(profile) > 0.001:
         material_controls.extend(
             _truthy_control_names(
                 profile,
@@ -821,6 +839,8 @@ def describe_augmentation_components(profile: "AugmentationProfile") -> dict:
     )
     if abs(_profile_float(profile, "contour_detection_sensitivity", 0.55) - 0.55) > 0.001:
         relief_controls.append("czułość wykrywania konturów")
+    if headlight_active and _profile_float(profile,'wet_mud_gloss_strength')>.001:
+        relief_controls.append('połysk błota — także współczynnik odbić reliefu')
     if normalize_relief_profile_preset(getattr(profile, "relief_profile_preset", DEFAULT_RELIEF_PROFILE_PRESET)) != DEFAULT_RELIEF_PROFILE_PRESET:
         relief_controls.append(f"profil: {relief_profile_preset_label(getattr(profile, 'relief_profile_preset', DEFAULT_RELIEF_PROFILE_PRESET))}")
 
@@ -942,6 +962,7 @@ class AugmentationProfile:
     geometry_translate_y: float = 0.0
     geometry_border: str = "constant_black"
     mz_work_area_mode: str = "auto"
+    mz_work_area_policy: str = "auto_margin_v2"
     mz_work_area_margin_px: int = 0
     mz_work_area_width: int = 256
     mz_work_area_height: int = 128
@@ -1148,6 +1169,7 @@ class AugmentationProfile:
             geometry_border=_geometry_border_policy(self.geometry_border),
             mz_work_area_mode=_mz_work_mode(self.mz_work_area_mode),
             mz_work_area_margin_px=_work_area_integer(self.mz_work_area_margin_px, 'Margines obszaru', minimum=0),
+            mz_work_area_policy='all_modes_margin_v1' if self.mz_work_area_policy=='all_modes_margin_v1' else 'auto_margin_v2',
             mz_work_area_width=_work_area_integer(self.mz_work_area_width, 'Szerokość obszaru'),
             mz_work_area_height=_work_area_integer(self.mz_work_area_height, 'Wysokość obszaru'),
             perspective_horizontal=_finite_geometry_value(self.perspective_horizontal, -.4, .4, 'Perspektywa pozioma') if task_target=='char' else 0.0,
@@ -1317,6 +1339,9 @@ def augmentation_profile_from_mapping(
             data[key] = raw_profile[key]
     if 'mz_work_area_mode' not in raw_profile:
         data['mz_work_area_mode'] = 'original'
+    if 'mz_work_area_policy' not in raw_profile:
+        # Preserve the validation semantics of already saved recipes.
+        data['mz_work_area_policy'] = 'all_modes_margin_v1'
     if target:
         data["task_target"] = _normalize_task_target_value(target)
     if "manual_randomness" not in data and isinstance(payload.get("manual_randomness"), dict):
@@ -1545,6 +1570,7 @@ def _jitter_range_pair(
 
     center = (lower + upper) / 2.0
     width = max(0.0, upper - lower)
+    if hasattr(rng,'range_pair_phase'):rng.range_pair_phase='center'
     center = _jitter_float(
         center,
         rng,
@@ -1556,6 +1582,7 @@ def _jitter_range_pair(
         max_delta_ratio=0.10,
         zero_stays_zero=False,
     )
+    if hasattr(rng,'range_pair_phase'):rng.range_pair_phase='width'
     width = _jitter_float(
         width,
         rng,
@@ -1567,6 +1594,7 @@ def _jitter_range_pair(
         max_delta_ratio=0.12,
         zero_stays_zero=False,
     )
+    if hasattr(rng,'range_pair_phase'):rng.range_pair_phase=''
     lower = _clamp_float(center - width / 2.0, minimum, maximum)
     upper = _clamp_float(center + width / 2.0, minimum, maximum)
     if lower > upper:
@@ -3803,7 +3831,7 @@ def _apply_manual_randomness_config(base: AugmentationProfile, jittered: Augment
     return replace(base, **updates).normalized()
 
 
-def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Random) -> AugmentationProfile:
+def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Random, *, source_size=None, receipt=None) -> AugmentationProfile:
     """Return a per-sample variation around the user profile.
 
     The profile set in the modal is treated as the expected value. Dataset
@@ -3817,9 +3845,11 @@ def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Rando
     if randomness_mode == "manual" and is_range_config(base.manual_randomness):
         config = base.manual_randomness
         # Preserve the exact legacy RNG sequence for all untouched fields.
-        legacy_base = replace(base, manual_randomness=config["legacy"])
-        legacy_sample = _jitter_augmentation_profile(legacy_base, rng)
-        return sample_explicit_ranges(base, legacy_sample, config, rng.getrandbits(64))
+        if config.get('schema')==TYPED_RANGE_SCHEMA:
+            legacy_base=replace(base,randomness_mode=config['base_mode'],manual_randomness=config['inherited'])
+        else:legacy_base = replace(base, manual_randomness=config["legacy"])
+        legacy_sample = _jitter_augmentation_profile(legacy_base, rng, source_size=source_size)
+        return sample_explicit_ranges(base, legacy_sample, config, rng.getrandbits(64), source_size,receipt)
     effective_randomness_mode = "realistic" if randomness_mode == "manual" else randomness_mode
     rain_min, rain_max = _jitter_range_pair(
         base.rain_drop_size_min,
@@ -6633,6 +6663,13 @@ def _apply_wet_reflection_effect(image, profile: AugmentationProfile, rng) -> ob
         return image
 
 
+def effective_water_film_strength(profile):
+    """Existing lens fallback; shared by the renderer and its evidence description."""
+    strength=max(0.,min(1.,float(getattr(profile,'water_film_strength',0.) or 0.)))
+    lens=max(0.,min(1.,float(getattr(profile,'water_film_lens_strength',0.) or 0.)))
+    return min(1.,max(.18,lens*.42)) if strength<=.001 and lens>.001 else strength
+
+
 def _apply_water_film_effect(
     image,
     profile: AugmentationProfile,
@@ -6646,13 +6683,11 @@ def _apply_water_film_effect(
         return (image, None) if return_mask else image
 
     try:
-        strength = max(0.0, min(1.0, float(getattr(profile, "water_film_strength", 0.0) or 0.0)))
+        strength = effective_water_film_strength(profile)
         unevenness = max(0.0, min(1.0, float(getattr(profile, "water_film_unevenness", 0.35) if getattr(profile, "water_film_unevenness", None) is not None else 0.35)))
         lens_strength = max(0.0, min(1.0, float(getattr(profile, "water_film_lens_strength", 0.0) or 0.0)))
         contour_response = max(0.0, min(1.0, float(getattr(profile, "water_film_contour_response", 0.55) if getattr(profile, "water_film_contour_response", None) is not None else 0.55)))
         gloss_strength = max(0.0, min(1.0, float(getattr(profile, "water_film_gloss_strength", 0.45) if getattr(profile, "water_film_gloss_strength", None) is not None else 0.45)))
-        if strength <= 0.001 and lens_strength > 0.001:
-            strength = min(1.0, max(0.18, lens_strength * 0.42))
         if strength <= 0.001:
             return (image, None) if return_mask else image
         effective_profile = profile
@@ -9043,8 +9078,17 @@ def _mz_work_geometry(profile, width, height, seed, objects):
         active=bool(strength>.001 or not np.allclose(matrix,np.eye(3),atol=1e-12,rtol=0)))
 
 
+class GeometryPreparationError(ValueError):
+    """A refused sample with structured, non-destructive recovery information."""
+    def __init__(self, message, code, **details):
+        super().__init__(message)
+        self.details = dict(code=code, **details)
+
+
 def _resolve_mz_work_area(profile, source_size, geometries, *, scope='single_preview'):
-    w,h=map(int,source_size);margin=int(profile.mz_work_area_margin_px)
+    w,h=map(int,source_size)
+    margin=int(profile.mz_work_area_margin_px) if (
+        profile.mz_work_area_mode == 'auto' or profile.mz_work_area_policy == 'all_modes_margin_v1') else 0
     active=any(g['active'] for g in geometries)
     boxes=np.asarray([g['bounds'] for g in geometries],dtype='float64')
     if not len(boxes) or not np.isfinite(boxes).all():raise ValueError('Brak skończonych granic zaplanowanej geometrii.')
@@ -9058,12 +9102,15 @@ def _resolve_mz_work_area(profile, source_size, geometries, *, scope='single_pre
     if profile.mz_work_area_mode=='custom':
         ow,oh=profile.mz_work_area_width,profile.mz_work_area_height
         if ow<w or oh<h or ow<minimum[0] or oh<minimum[1]:
-            raise ValueError(f'Obszar własny {ow}×{oh} px jest za mały dla źródła {w}×{h} px. Wymagane co najmniej {minimum[0]}×{minimum[1]} px przy stałym środku; nie zmieniono skali ani przesunięcia.')
+            required=list(map(int,minimum))
+            raise GeometryPreparationError(
+                f'Za mały obszar własny: {ow}×{oh} px. Wymagane co najmniej {required[0]}×{required[1]} px dla źródła {w}×{h} px; skala i przesunięcie pozostają bez zmian.',
+                'WORK_AREA_TOO_SMALL', current_size=[ow,oh], required_size=required, scope=scope)
     else:ow,oh=map(int,minimum)
     _check_mz_work_area_memory(ow,oh,(w,h))
     return dict(schema='alpr.mz_work_area.v1',mode=profile.mz_work_area_mode,source_size=[w,h],output_size=[ow,oh],
         offset_px=[(ow-w)/2,(oh-h)/2],anchor_source_px=[w/2,h/2],anchor_output_px=[ow/2,oh/2],
-        margin_px=margin,raster_tolerance_px=tolerance,transformed_bounds_px=[*lo.tolist(),*hi.tolist()],
+        margin_px=margin,margin_policy=profile.mz_work_area_policy,raster_tolerance_px=tolerance,transformed_bounds_px=[*lo.tolist(),*hi.tolist()],
         required_size_without_margin_px=np.ceil(hi-lo).astype(int).tolist(),scope=scope,
         method='symmetric_envelope_of_finite_planned_transforms; no_individual_fit; no_rescaling',
         planned_transform_count=len(geometries),guarantee='finite_plan_only')
@@ -9081,14 +9128,20 @@ def _map_mz_geometry_points(points, geometry, *, inverse=False):
     return _project_geometry_points(_mz_curve_forward_points(points,w,h,strength),matrix)
 
 
-def _warp_mz_raster(array, geometry, output_size, *, interpolation=None):
+def _warp_mz_raster(array, geometry, output_size, *, interpolation=None, source_sample_scale=1, center_aligned=False, border_value=0):
     interpolation=cv2.INTER_LINEAR if interpolation is None else interpolation
     fw,fh=geometry['output_size'];ow,oh=map(int,output_size)
-    matrix=np.diag([ow/fw,oh/fh,1.]) @ np.asarray(geometry['matrix'])
+    output_grid=np.diag([ow/fw,oh/fh,1.])
+    source_grid=np.diag([source_sample_scale,source_sample_scale,1.])
+    if center_aligned:
+        output_grid[:2,2]=[(ow/fw-1)/2,(oh/fh-1)/2]
+        source_grid[:2,2]=(source_sample_scale-1)/2
+    logical_to_output=output_grid @ np.asarray(geometry['matrix'])
+    matrix=logical_to_output @ np.linalg.inv(source_grid)
     strength=float(geometry.get('deferred_curve_strength',0))
     if strength<=.001:
-        return cv2.warpPerspective(array,matrix,(ow,oh),flags=interpolation,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
-    inverse=np.linalg.inv(matrix);sw,sh=geometry['input_size']
+        return cv2.warpPerspective(array,matrix,(ow,oh),flags=interpolation,borderMode=cv2.BORDER_CONSTANT,borderValue=border_value)
+    inverse=np.linalg.inv(logical_to_output);sw,sh=geometry['input_size']
     result=np.empty((oh,ow,*array.shape[2:]),dtype=array.dtype)
     # Bounded map buffers, independent of the total output height.
     for start in range(0,oh,128):
@@ -9099,8 +9152,9 @@ def _warp_mz_raster(array, geometry, output_size, *, interpolation=None):
             y=(inverse[1,0]*xx+inverse[1,1]*yy+inverse[1,2])/denom
             x,y=_plate_curve_sample_coordinates(x,y,sw,sh,strength)
         valid=np.isfinite(x)&np.isfinite(y)&(np.abs(denom)>1e-12)&(x>=-2)&(x<=sw+2)&(y>=-2)&(y<=sh+2)
-        x=np.where(valid,x,-10).astype('float32');y=np.where(valid,y,-10).astype('float32')
-        result[start:start+len(xx)]=cv2.remap(array,x,y,interpolation,borderMode=cv2.BORDER_CONSTANT,borderValue=0)
+        x=np.where(valid,x*source_sample_scale+source_grid[0,2],-10).astype('float32')
+        y=np.where(valid,y*source_sample_scale+source_grid[1,2],-10).astype('float32')
+        result[start:start+len(xx)]=cv2.remap(array,x,y,interpolation,borderMode=cv2.BORDER_CONSTANT,borderValue=border_value)
     return result
 
 
@@ -9440,13 +9494,7 @@ def _apply_annotated_geometry(image,objects,profile,seed,*,source_item=None,has_
         result['geometry']['plate_layout']=(source_layout.get('plate_layout_gt') or source_layout.get('plate_layout') or source_layout.get('resolved_plate_layout')) if isinstance(source_layout,dict) else source_layout
         result['geometry']['layout_policy']='preserve_source_layout_and_raster_dimensions' if profile.mz_work_area_mode=='original' else 'preserve_source_layout; output_raster_is_not_model_tensor'
     if _profile_task_target(profile)=='char' and profile.detail_scale<1:
-        dw,dh=result['image'].shape[1::-1]
-        size=(max(1,round(dw*profile.detail_scale)),max(1,round(dh*profile.detail_scale)))
-        small=cv2.resize(result['image'],size,interpolation=cv2.INTER_AREA)
-        result['image']=cv2.resize(small,(dw,dh),interpolation=cv2.INTER_LINEAR)
-        result['geometry']['raster_detail']=dict(requested_scale=profile.detail_scale,intermediate_size=list(size),
-            effective_xy_scale=[size[0]/dw,size[1]/dh],down_interpolation='INTER_AREA',up_interpolation='INTER_LINEAR',
-            annotation_matrix=np.eye(3).tolist(),scope='detail_loss_only; not physical camera distance')
+        result['image'],result['geometry']['raster_detail']=_apply_mz_detail_loss(result['image'],profile.detail_scale)
     if _profile_task_target(profile)=='char' and profile.mz_work_area_mode!='original':
         ow,oh=result['image'].shape[1::-1]
         if render_limit and ow*oh>render_limit:
@@ -9518,6 +9566,52 @@ def _warp_mz_diagnostic(array, geometry, output_size, *, interpolation=None):
         borderMode=cv2.BORDER_CONSTANT, borderValue=0)
 
 
+def _render_mz_material(image, profile, seed, *, include_debug=False, defer_curve_warp=False):
+    """Existing material stage, shared by ordinary and supersampled rendering."""
+    material = _apply_albumentations_image_effects(image, profile, seed=(seed+31337) % 2_147_483_647)
+    return _apply_image_postprocess(material, profile,
+        random.Random((seed+7919) % 2_147_483_647 or 1), return_debug=include_debug,
+        defer_curve_warp=defer_curve_warp)
+
+
+def _render_mz_material_phases(image, profile, seed, sampling_scale, *, cancel=None, include_debug=False):
+    """Evaluate the same engine on subpixel phases in native MZ pixel units.
+
+    Every phase is a freshly rasterized view, not an enlarged 256x64 bitmap.
+    Blur taps, rain density/radii, noise grain, and any pixel-based shader keep
+    their native units and seed. Interleaving retains subpixel edge coverage;
+    the joint geometric transform and final reduction follow this stage.
+    Only one native-size effect evaluation is resident at a time.
+    """
+    scale=int(sampling_scale)
+    if scale not in (1,2,4,8):raise ValueError('Nieobsługiwany supersampling.')
+    result=np.empty_like(image);debug={}
+    for y in range(scale):
+        for x in range(scale):
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError('Przerwano przygotowanie bieżącej tablicy.')
+            phase=np.ascontiguousarray(image[y::scale,x::scale])
+            processed=_render_mz_material(phase,profile,seed,defer_curve_warp=True,include_debug=include_debug)
+            material,phase_debug=processed if include_debug else (processed,{})
+            result[y::scale,x::scale]=material
+            for key,layer in phase_debug.items():
+                if layer is None:continue
+                if key not in debug:debug[key]=np.empty((*image.shape[:2],*layer.shape[2:]),dtype=layer.dtype)
+                debug[key][y::scale,x::scale]=layer
+    return (result,debug) if include_debug else result
+
+
+def _apply_mz_detail_loss(image, scale):
+    """The native degradation remains in OUTPUT pixels, after antialiasing."""
+    dw,dh=image.shape[1::-1]
+    size=(max(1,round(dw*scale)),max(1,round(dh*scale)))
+    small=cv2.resize(image,size,interpolation=cv2.INTER_AREA)
+    return cv2.resize(small,(dw,dh),interpolation=cv2.INTER_LINEAR),dict(
+        requested_scale=scale,intermediate_size=list(size),effective_xy_scale=[size[0]/dw,size[1]/dh],
+        down_interpolation='INTER_AREA',up_interpolation='INTER_LINEAR',
+        annotation_matrix=np.eye(3).tolist(),scope='detail_loss_only; not physical camera distance')
+
+
 def _render_mz_sample(image, objects, profile, seed, *, source_item=None, has_keypoints=False, render_size=None, include_debug=True,work_area=None,render_limit=None):
     """One MZ pipeline for preview and files: rectified material -> crop geometry.
 
@@ -9533,9 +9627,7 @@ def _render_mz_sample(image, objects, profile, seed, *, source_item=None, has_ke
         work_area=work_area or _resolve_mz_work_area(profile,(w,h),[measured])
         _check_mz_work_area_memory(*work_area['output_size'],(w,h))
     material_objects = objects if expanded else _curve_annotation_objects(objects, profile, w, h)
-    material = _apply_albumentations_image_effects(image, profile, seed=(seed+31337) % 2_147_483_647)
-    processed = _apply_image_postprocess(material, profile,
-        random.Random((seed+7919) % 2_147_483_647 or 1), return_debug=include_debug,defer_curve_warp=expanded)
+    processed = _render_mz_material(image,profile,seed,include_debug=include_debug,defer_curve_warp=expanded)
     material, debug = processed if include_debug else (processed,{})
     result = _apply_annotated_geometry(material, material_objects, profile, seed,
         source_item=source_item, has_keypoints=has_keypoints, render_size=render_size,work_area=work_area,render_limit=render_limit)
@@ -9595,6 +9687,46 @@ def _preview_annotation_rows(boxes,classes,points,width,height,kpt_count):
         for i,(b,c) in enumerate(zip(boxes,classes))]
 
 
+def geometry_failure_details(exc, profile, source_size, objects, seed):
+    """Qualify recovery with the native geometry and resource checks, without rendering.
+
+    A bad source or non-area renderer failure must never acquire an Auto action.
+    The returned minimum concerns this finite preview, not a future random series.
+    """
+    details=dict(getattr(exc,'details',{}), message=str(exc), scope='single_preview', actions=[])
+    if _profile_task_target(profile)!='char':
+        return dict(details,code=details.get('code','RENDER_FAILURE'))
+    w,h=map(int,source_size)
+    try:
+        _transform_annotation_objects(objects,np.eye(3),width=w,height=h)
+    except ValueError:
+        return dict(details,code='SOURCE_ANNOTATION_INVALID')
+    try:
+        geometry=_mz_work_geometry(profile,w,h,seed,objects)
+    except ValueError:
+        return dict(details,code='TRANSFORM_INVALID')
+    if isinstance(exc,MemoryError) or 'RAM' in str(exc) or 'limit' in str(exc) or 'OpenCV' in str(exc):
+        return dict(details,code='RESOURCE_LIMIT')
+    clipping=details.get('code')=='WORK_AREA_TOO_SMALL' or (
+        profile.mz_work_area_mode=='original' and ('poza obraz' in str(exc) or 'obcina' in str(exc)))
+    if not clipping:
+        return dict(details,code=details.get('code','RENDER_FAILURE'))
+    details.update(code=details.get('code','OUTPUT_CLIPPED'),source_size=[w,h])
+    if profile.mz_work_area_mode=='custom':
+        required=details['required_size']
+        fitted=[max(profile.mz_work_area_width,required[0]),max(profile.mz_work_area_height,required[1])]
+        try:
+            _check_mz_work_area_memory(*fitted,(w,h))
+            details.update(fitted_size=fitted,actions=['fit'])
+        except ValueError as limit:details['fit_limit']=str(limit)
+    try:
+        auto=_resolve_mz_work_area(replace(profile,mz_work_area_mode='auto'),(w,h),[geometry])
+        details['auto_size']=auto['output_size'];details['actions'].append('auto')
+    except ValueError as limit:
+        details.update(recovery_limit=str(limit))
+    return details
+
+
 def preview_augmentation_image(image_path: Path, profile: AugmentationProfile, *, sample_seed: int | None = None,
                                max_pixels: int | None = None, include_contours: bool = False, annotation_source=None, work_area=None) -> tuple[bool, str, dict]:
     # Both the main modal and the series editor use the same global RNG seed helper.
@@ -9623,8 +9755,10 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
         return False, "Nie udało się odczytać obrazu do podglądu augmentacji.", {}
 
     profile = (profile or AugmentationProfile()).normalized()
+    requested_profile=profile
+    sampling_decisions={}
     if sample_seed is not None:
-        profile = _jitter_augmentation_profile(profile, random.Random(int(sample_seed)))
+        profile = _jitter_augmentation_profile(profile, random.Random(int(sample_seed)), source_size=(image.shape[1],image.shape[0]),receipt=sampling_decisions)
     pipeline_description = describe_augmentation_components(profile)
     preview_note = ""
     geometry_seed = _stable_preview_seed(image_path, profile) if sample_seed is None else int(sample_seed)
@@ -9640,9 +9774,40 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
         objects,kpt_count,kpt_dim,source_item=_preview_geometry_input(image_path,annotation_source)
         source_status=dict(available=True,stage='mz_crop' if _profile_task_target(profile)=='char' else 'unchanged_mt_scene',message='Geometria gotowego wycinka; fotografia źródłowa nie jest wymagana.')
         original_boxes,original_classes,original_points,_=_objects_to_albumentations_payload(objects,width=full_w,height=full_h)
-        render = _render_mz_sample if _profile_task_target(profile)=='char' else _apply_annotated_geometry
-        geometry_result=render(image,objects,profile,geometry_seed,source_item=source_item,has_keypoints=kpt_count>0,
-            render_size=render_size,work_area=work_area,render_limit=limit)
+        procedural_preview=source_item.get('procedural_preview')
+        from .procedural_preview_snapshot import require_registered_descriptor
+        require_registered_descriptor(image_path,procedural_preview)
+        if procedural_preview and _profile_task_target(profile)=='char':
+            # Explicit generator preview only. Existing photographs/datasets
+            # keep their previous path; the editor remains the shared UI.
+            from ..synthetic_plates.render import render_clean,with_effects,yolo_box,EU_VERSION
+            if 'source_snapshot' in procedural_preview:
+                from .procedural_preview_snapshot import checked_snapshot
+                with checked_snapshot(procedural_preview,image,image_path) as base:
+                    effect=with_effects(base,profile,geometry_seed,sample_variation=False,include_debug=True)
+            else:
+                # Legacy CPU descriptors retain their strict reconstruction check.
+                base=render_clean(procedural_preview['text'],procedural_preview['category'],
+                    seed=procedural_preview['seed'],quality=procedural_preview['quality'],
+                    geometry=procedural_preview.get('geometry','car_single'),
+                    eu_symbol_version=procedural_preview.get('eu_symbol_version',EU_VERSION))
+                if not np.array_equal(base.image,image):
+                    raise ValueError('Obraz podglądu nie odpowiada zapisanej recepturze generatora.')
+                effect=with_effects(base,profile,geometry_seed,sample_variation=False,include_debug=True)
+            size=effect.image.shape[1::-1]
+            geometry_result=dict(image=effect.image,geometry=effect.reference['geometry'],
+                bboxes=[yolo_box(g['bbox'],size) for g in effect.reference['glyphs']],
+                class_labels=[g['class_id'] for g in effect.reference['glyphs']],keypoints=[],
+                debug=effect.debug)
+            geometry_result['geometry']['procedural_rasterization']=effect.reference['rasterization']
+            geometry_result['geometry']['procedural_source_backend']=base.reference.get('backend',{'kind':'cpu'})
+            geometry_result['geometry']['procedural_effect_execution']=effect.reference.get('effect_execution',{})
+            if 'source_snapshot' in procedural_preview:
+                preview_note+=' Baza '+procedural_preview['backend']['kind'].upper()+'; efekty CPU.'
+        else:
+            render = _render_mz_sample if _profile_task_target(profile)=='char' else _apply_annotated_geometry
+            geometry_result=render(image,objects,profile,geometry_seed,source_item=source_item,has_keypoints=kpt_count>0,
+                render_size=render_size,work_area=work_area,render_limit=limit)
         augmented_image=geometry_result['image']
         if not objects:
             preview_note=' '+str(source_item.get('annotation_message') or 'Brak kwalifikowanych anotacji źródłowych.')+' Podgląd nie potwierdza zachowania obiektów.'
@@ -9661,6 +9826,9 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
         return False,message,dict(source=str(image_path),preview_state='original_only',variant_valid=False,
             original_rgb=cv2.cvtColor(original,cv2.COLOR_BGR2RGB),original_annotations=annotations,
             source_geometry_status=source_status,geometry_error=str(exc),
+            geometry_failure=geometry_failure_details(exc,profile,(full_w,full_h),objects,geometry_seed),
+            sample_profile=asdict(profile),
+            sampling=sampling_receipt(requested_profile,profile,(full_w,full_h),sampling_decisions),
             full_raster_size=[full_w,full_h],preview_size=list(render_size))
     try:
         height, width = image.shape[:2]
@@ -9735,6 +9903,7 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
         "augmented_rgb": augmented_rgb,
         "augmentation_pipeline": pipeline_description,
         "sample_profile": asdict(profile),
+        "sampling": sampling_receipt(requested_profile,profile,(full_w,full_h),sampling_decisions),
         "geometry": geometry_result['geometry'],
         "original_annotations": _preview_annotation_rows(original_boxes,original_classes,original_points,full_w,full_h,kpt_count),
         "augmented_annotations": _preview_annotation_rows(geometry_result['bboxes'],geometry_result['class_labels'],geometry_result['keypoints'],output_w,output_h,kpt_count),
@@ -10687,6 +10856,7 @@ def _plan_mz_work_area_series(dataset_dir, profile, rng, pool, source_limits,
         seed=int(rng.randint(1,2_147_483_647))
         log=dict(attempt=attempt,source_image=image_path.relative_to(dataset_dir).as_posix(),seed=seed)
         attempt_log.append(log)
+        source=None;applied=None
         try:
             identity=str(image_path)
             if identity not in cache:
@@ -10697,7 +10867,7 @@ def _plan_mz_work_area_series(dataset_dir, profile, rng, pool, source_limits,
                 cache[identity]=dict(size=(w,h),objects=objects,image_sha256=hashlib.sha256(raw).hexdigest(),
                     label_sha256=hashlib.sha256(label_path.read_bytes()).hexdigest())
             source=cache[identity];w,h=source['size']
-            applied=_jitter_augmentation_profile(profile,random.Random(seed))
+            applied=_jitter_augmentation_profile(profile,random.Random(seed),source_size=(w,h))
             geometry=_mz_work_geometry(applied,w,h,seed,source['objects'])
             # Validate this candidate before admitting it to the common envelope.
             _resolve_mz_work_area(profile,(w,h),[geometry])
@@ -10710,6 +10880,10 @@ def _plan_mz_work_area_series(dataset_dir, profile, rng, pool, source_limits,
                        source_label_sha256=source['label_sha256'])
         except (ValueError,OSError) as exc:
             log.update(status='REJECTED',phase='geometry_preflight',reason=str(exc))
+            if source is not None and applied is not None:
+                detail=geometry_failure_details(exc,applied,source['size'],source['objects'],seed)
+                detail['scope']='finite_series_candidate'
+                log['geometry_failure']=detail
     areas={key:_resolve_mz_work_area(profile,value['size'],value['geometries'],scope='frozen_series')
            for key,value in groups.items()}
     payload=dict(schema='alpr.mz_work_area_plan.v1',groups=areas,attempts=attempt_log,
@@ -10869,7 +11043,6 @@ def augment_yolo_dataset_train_split(
             render_record=dict(planned_attempt=planned_item['attempt'],seed=sample_seed,
                 source_image=image_path.relative_to(dataset_dir).as_posix(),status='NOT_SAVED')
             stats['render_attempts'].append(render_record)
-        sample_profile = _jitter_augmentation_profile(profile, random.Random(sample_seed))
         try:
             image_bytes=image_path.read_bytes()
             if planned_item and (hashlib.sha256(image_bytes).hexdigest()!=planned_item['source']['image_sha256']
@@ -10884,6 +11057,8 @@ def augment_yolo_dataset_train_split(
             stats["skipped"] += 1
             continue
 
+        sampling_decisions={}
+        sample_profile = _jitter_augmentation_profile(profile, random.Random(sample_seed),source_size=(image.shape[1],image.shape[0]),receipt=sampling_decisions)
         height, width = image.shape[:2]
         try:
             objects = _parse_yolo_label(label_path, kpt_count=kpt_count, kpt_dim=kpt_dim)
@@ -10985,6 +11160,7 @@ def augment_yolo_dataset_train_split(
                 "augmentation_seed": sample_seed,
                 "planned_attempt": planned_item['attempt'] if planned_item else attempts,
                 "applied_profile": asdict(_effective_image_profile(sample_profile)),
+                "sampling": sampling_receipt(profile,sample_profile,(width,height),sampling_decisions),
                 "execution_backend": backend_used,
                 "randomness_mode": randomness_mode,
                 "source_image_sha256": hashlib.sha256(image_bytes).hexdigest(),
@@ -11011,6 +11187,20 @@ def augment_yolo_dataset_train_split(
         for key in sorted(set(initial_generated_by_source) | set(generated_by_source))
     }
     ok, message = _finalize_train_augmentation_result(stats, profile.extra_count)
+    refused=[row.get('geometry_failure',{}) for row in stats.get('work_area_plan',{}).get('attempts',[])]
+    sizes=[row['fitted_size'] for row in refused if 'fit' in row.get('actions',[])]
+    if sizes:
+        needed=[max(size[axis] for size in sizes) for axis in (0,1)]
+        sources=[row['source_size'] for row in refused if row.get('source_size')]
+        try:
+            _check_mz_work_area_memory(*needed,[max(size[axis] for size in sources) for axis in (0,1)])
+            stats['work_area_recovery']=dict(required_size=needed,scope='examined_finite_candidates',
+                actions=['fit','auto'],automatic_change=False)
+            message+=(f' Za mały obszar własny dla części próbek. Sprawdzone próby wymagają co najmniej '
+                      f'{needed[0]}×{needed[1]} px. W edytorze zwiększ W×H albo wybierz obszar Automatyczny; parametry efektów pozostają bez zmian.')
+        except ValueError as limit:
+            stats['work_area_recovery']=dict(required_size=needed,actions=[],reason=str(limit))
+            message+=' Wspólny obszar własny nie spełnia ograniczeń zasobów: '+str(limit)
     stats['completion_ok']=bool(ok)
     stats['completion_status']='COMPLETED' if ok else 'PARTIAL' if stats['generated'] else 'NO_OUTPUT'
     profile_payload = _build_augmentation_profile_payload(dataset_dir, profile, stats, generated_files)

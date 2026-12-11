@@ -18,6 +18,7 @@ from ..rectification import PlateRectifier
 from ..ocr import PlateOCR
 from .base import BaseAnnotator
 from .plate_model_contract import plate_class_ids, plate_result_indices
+from .runtime_lock import serialized
 
 
 class PlateAnnotator(BaseAnnotator):
@@ -59,8 +60,10 @@ class PlateAnnotator(BaseAnnotator):
         self.enable_rectification = enable_rectification
         self.rectifier = PlateRectifier
     
+    @serialized
     def load_models(self) -> Tuple[bool, str]:
         """Ładuje modele: YOLO + OCR."""
+        if self.model is not None:return True, 'Model pozostaje załadowany'
         if not YOLO_AVAILABLE:
             return False, "YOLO niedostępny"
         YoloClass = get_yolo_class()
@@ -101,8 +104,10 @@ class PlateAnnotator(BaseAnnotator):
             return True, "Modele załadowane"
             
         except Exception as e:
+            self.model=None
             return False, f"Błąd: {e}"
     
+    @serialized
     def unload_models(self):
         """Zwalnia modele."""
         if self.model:
@@ -206,10 +211,11 @@ class PlateAnnotator(BaseAnnotator):
             logger.debug(f"Błąd OCR: {e}")
             return None, 0.0, {}
     
-    def process_image(self, image_path: Path) -> ImageAnnotation:
+    @serialized
+    def process_image(self, image_path: Path, *, raster=None) -> ImageAnnotation:
         """Wykrywa tablice + rozpoznaje znaki."""
         
-        if self.is_stopped():
+        if self.is_stopped() or image_path.name.lower() in getattr(self,'protected_inference_names',set()):
             return ImageAnnotation(
                 filename=image_path.name,
                 width=0,
@@ -232,7 +238,7 @@ class PlateAnnotator(BaseAnnotator):
                 annotation.status_message = "OpenCV niedostępny"
                 return annotation
             
-            image = self._read_image_for_yolo(image_path)
+            image = self._read_image_for_yolo(image_path) if raster is None else raster
             if image is None:
                 annotation.width = 0
                 annotation.height = 0
@@ -242,11 +248,23 @@ class PlateAnnotator(BaseAnnotator):
             yolo_source = str(image_path) if image is True else image
             width, height = self._model_input_size(image_path, image)
             annotation.width, annotation.height = width, height
+            inference_mode=getattr(self,'inference_mode','full')
+            if raster is None and inference_mode in ('bbox','mixed'):
+                from .plate_roi import bbox_inference
+                seed=getattr(self,'bbox_seeds',{}).get(image_path.name.lower())
+                roi_result=bbox_inference(self,image_path,image,seed,getattr(self,'roi_margin',.2)) if seed else annotation
+                if inference_mode=='bbox':return roi_result
+                full=self.process_image(image_path,raster=image)
+                full.detections=roi_result.detections+full.detections
+                full.mt_roi_attempts=getattr(roi_result,'mt_roi_attempts',{})
+                if full.detections:full.status=AnnotationStatus.SUCCESS
+                return full
             
             results = self.model(
                 yolo_source,
                 conf=self.confidence,
                 device=self.device,
+                imgsz=getattr(self,'input_size',640),
                 verbose=False
             )
             

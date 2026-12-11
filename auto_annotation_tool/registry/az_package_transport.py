@@ -77,6 +77,7 @@ class AZPackageCrop:
     width: int
     height: int
     az: AZPackageAZ | None
+    sample_provenance: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -167,6 +168,12 @@ def load_az_package(package_root: str | Path) -> AZPackage:
     created_at = _required_text("created_at", payload.get("created_at"))
     source = payload.get("source")
     source = dict(source) if isinstance(source, Mapping) else {}
+    binding=source.get('scene_classification')
+    if binding:
+        from ..ranking.scene_classification import read,FILENAME
+        if binding.get('path')!=FILENAME or _file_sha256(root/FILENAME)!=binding.get('sha256'):
+            raise AZPackageError('Zmieniono cechy fotografii w pakiecie.')
+        read(root/FILENAME)
 
     raw_crops = payload.get("crops")
     if not isinstance(raw_crops, list):
@@ -360,6 +367,11 @@ def _parse_crop_entry(
         )
 
     az = _parse_az(raw.get("az"), declared_identity_sha)
+    sample=raw.get('sample_provenance')
+    allowed={'image_preparation','material_origin','source_plate_metrics','dataset_group','session_group'}
+    if sample is not None:
+        if not isinstance(sample,dict) or set(sample)-allowed or compute_crop_identity_sha256(sample)!=raw.get('sample_provenance_sha256'):
+            raise AZPackageError('Niezgodny zapis przygotowania próbki.')
 
     return AZPackageCrop(
         index=index,
@@ -375,6 +387,7 @@ def _parse_crop_entry(
         width=width,
         height=height,
         az=az,
+        sample_provenance=sample,
     )
 
 
@@ -761,6 +774,9 @@ def append_az_package(
     ]
 
     destination = Path(target_artifact_dir)
+    if package.source.get('scene_classification'):
+        from ..ranking.scene_classification import carry_training
+        carry_training(destination,[destination,package.root])
     materialized: dict[str, Path] = {}
     created_paths: list[Path] = []
 
@@ -939,6 +955,13 @@ def append_az_package(
                         )
                     )
 
+        # Existing logical crops can carry another annotation revision. Keep
+        # it and apply the same trust hierarchy without copying any raster.
+        existing_candidates=[c for c in package.crops if c.az and plan_by_identity[c.crop_identity_sha256].status=='already_present']
+        if existing_candidates:
+            with registry.database.transaction() as connection:
+                for crop in existing_candidates:
+                    _bind_transported_az(connection,package=package,crop=crop,crop_id=plan_by_identity[crop.crop_identity_sha256].registry_crop_id,target_project_id=target_project_id,effective_status=effective_status,timestamp=timestamp)
         used_paths = {
             Path(item.artifact_path).resolve()
             for item in appended_items
@@ -1002,9 +1025,8 @@ def _materialize_package_artifact(
             )
         return final_path, False
 
-    temp_path = final_path.with_name(
-        final_path.name + f".tmp-{uuid.uuid4().hex}"
-    )
+    # Keep temporary names short on Windows project paths.
+    temp_path = final_path.with_name(f".import-{uuid.uuid4().hex[:12]}{suffix}")
     try:
         shutil.copy2(crop.artifact_path, temp_path)
         if _file_sha256(temp_path) != crop.artifact_sha256:
@@ -1036,15 +1058,12 @@ def _bind_transported_az(
 
     current = connection.execute(
         """
-        SELECT az_revision_id
-        FROM project_crop_az
-        WHERE project_id = ? AND crop_id = ?
+        SELECT p.az_revision_id,p.effective_status,a.payload_sha256,a.payload_json,a.trust_state,a.source_kind
+        FROM project_crop_az p JOIN az_revisions a USING(az_revision_id)
+        WHERE p.project_id = ? AND p.crop_id = ?
         """,
         (target_project_id, crop_id),
     ).fetchone()
-    if current is not None:
-        return str(current["az_revision_id"]), False
-
     existing_revision = connection.execute(
         """
         SELECT az_revision_id
@@ -1096,13 +1115,32 @@ def _bind_transported_az(
                 "package_import:"
                 + str(crop.az.source_kind or "unknown").strip(),
                 crop.az.source_status,
-                "external_pending_review",
+                crop.az.trust_state if crop.az.trust_state in {'historical_approval','historical_reference_validated','accepted_external_reference'} else 'external_pending_review',
                 origin_project_id,
                 crop.az.origin_iteration,
                 timestamp,
             ),
         )
 
+    if current is not None:
+        # Always keep the alternative revision. Never let arrival order replace
+        # reviewed project work with a weaker imported annotation.
+        def rank(payload,trust,source_kind):
+            if trust=='local_manual' and (payload.get('gold_state') or {}).get('approved'):return 4
+            if source_kind in {'recovered_legacy','package_import:recovered_legacy','recovered_historical_gold'} and (payload.get('gold_state') or {}).get('approved') and payload.get('status')=='perfect':return 3
+            if trust in {'local_manual','retained_historical','historical_approval'}:return 3
+            if trust in {'accepted_external_reference','external_reviewed','historical_reference_validated'}:return 2
+            if payload.get('status')=='reference_validated':return 2
+            return 1
+        incoming=rank(crop.az.payload,crop.az.trust_state,crop.az.source_kind)
+        previous=rank(json.loads(current['payload_json']),current['trust_state'],current['source_kind'])
+        if current['effective_status']=='approved':previous=max(previous,3)
+        if current['effective_status']=='excluded' or incoming<previous:return str(current['az_revision_id']),False
+        if incoming==previous and current['payload_sha256']<crop.az.payload_sha256:
+            return str(current['az_revision_id']),False
+        if current['payload_sha256']==crop.az.payload_sha256:return str(current['az_revision_id']),False
+        connection.execute('UPDATE project_crop_az SET az_revision_id=?,effective_status=?,updated_at=? WHERE project_id=? AND crop_id=?',(az_revision_id,effective_status,timestamp,target_project_id,crop_id))
+        return az_revision_id,True
     connection.execute(
         """
         INSERT INTO project_crop_az (

@@ -1,0 +1,4943 @@
+{
+  "version": "pl_20261210",
+  "provinces": [
+    {
+      "name": "DOLNOŚLĄSKIE",
+      "letters": [
+        "D",
+        "V"
+      ]
+    },
+    {
+      "name": "KUJAWSKO-POMORSKIE",
+      "letters": [
+        "C"
+      ]
+    },
+    {
+      "name": "LUBELSKIE",
+      "letters": [
+        "L"
+      ]
+    },
+    {
+      "name": "LUBUSKIE",
+      "letters": [
+        "F"
+      ]
+    },
+    {
+      "name": "ŁÓDZKIE",
+      "letters": [
+        "E"
+      ]
+    },
+    {
+      "name": "MAŁOPOLSKIE",
+      "letters": [
+        "K",
+        "J"
+      ]
+    },
+    {
+      "name": "MAZOWIECKIE",
+      "letters": [
+        "W",
+        "A"
+      ]
+    },
+    {
+      "name": "OPOLSKIE",
+      "letters": [
+        "O"
+      ]
+    },
+    {
+      "name": "PODKARPACKIE",
+      "letters": [
+        "R",
+        "Y"
+      ]
+    },
+    {
+      "name": "PODLASKIE",
+      "letters": [
+        "B"
+      ]
+    },
+    {
+      "name": "POMORSKIE",
+      "letters": [
+        "G",
+        "X"
+      ]
+    },
+    {
+      "name": "ŚLĄSKIE",
+      "letters": [
+        "S",
+        "I"
+      ]
+    },
+    {
+      "name": "ŚWIĘTOKRZYSKIE",
+      "letters": [
+        "T"
+      ]
+    },
+    {
+      "name": "WARMIŃSKO-MAZURSKIE",
+      "letters": [
+        "N"
+      ]
+    },
+    {
+      "name": "WIELKOPOLSKIE",
+      "letters": [
+        "P",
+        "M"
+      ]
+    },
+    {
+      "name": "ZACHODNIO-POMORSKIE",
+      "letters": [
+        "Z"
+      ]
+    }
+  ],
+  "counties": [
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "Jelenia Góra",
+      "suffixes": [
+        "J"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "Legnica",
+      "suffixes": [
+        "L"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "Wałbrzych",
+      "suffixes": [
+        "B"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "Wrocław",
+      "suffixes": [
+        "W",
+        "X"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "bolesławiecki",
+      "suffixes": [
+        "BL"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "dzierżoniowski",
+      "suffixes": [
+        "DZ"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "głogowski",
+      "suffixes": [
+        "GL"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "górowski",
+      "suffixes": [
+        "GR"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "jaworski",
+      "suffixes": [
+        "JA"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "karkonoski",
+      "suffixes": [
+        "JE"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "kamiennogórski",
+      "suffixes": [
+        "KA"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "kłodzki",
+      "suffixes": [
+        "KL"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "legnicki",
+      "suffixes": [
+        "LE"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "lubański",
+      "suffixes": [
+        "LB"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "lubiński",
+      "suffixes": [
+        "LU"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "lwówecki",
+      "suffixes": [
+        "LW"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "milicki",
+      "suffixes": [
+        "MI"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "oleśnicki",
+      "suffixes": [
+        "OL"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "oławski",
+      "suffixes": [
+        "OA"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "polkowicki",
+      "suffixes": [
+        "PL"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "strzeliński",
+      "suffixes": [
+        "ST"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "średzki",
+      "suffixes": [
+        "SR"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "świdnicki",
+      "suffixes": [
+        "SW"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "trzebnicki",
+      "suffixes": [
+        "TR"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "wałbrzyski",
+      "suffixes": [
+        "BA"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "wołowski",
+      "suffixes": [
+        "WL"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "wrocławski",
+      "suffixes": [
+        "WR",
+        "WW"
+      ],
+      "page": 79,
+      "amendment": "2025/939"
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "ząbkowicki",
+      "suffixes": [
+        "ZA"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "zgorzelecki",
+      "suffixes": [
+        "ZG"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "DOLNOŚLĄSKIE",
+      "province_letters": [
+        "D",
+        "V"
+      ],
+      "county": "złotoryjski",
+      "suffixes": [
+        "ZL"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "Bydgoszcz",
+      "suffixes": [
+        "B"
+      ],
+      "page": 79,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "Grudziądz",
+      "suffixes": [
+        "G"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "Toruń",
+      "suffixes": [
+        "T"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "Włocławek",
+      "suffixes": [
+        "W"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "aleksandrowski",
+      "suffixes": [
+        "AL"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "brodnicki",
+      "suffixes": [
+        "BR"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "bydgoski",
+      "suffixes": [
+        "BY",
+        "BC"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "chełmiński",
+      "suffixes": [
+        "CH",
+        "CE",
+        "CM"
+      ],
+      "page": 80,
+      "amendment": "2026/891"
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "golubsko-dobrzyński",
+      "suffixes": [
+        "GD"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "grudziądzki",
+      "suffixes": [
+        "GR"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "inowrocławski",
+      "suffixes": [
+        "IN"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "lipnowski",
+      "suffixes": [
+        "LI"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "mogileński",
+      "suffixes": [
+        "MG"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "nakielski",
+      "suffixes": [
+        "NA"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "radziejowski",
+      "suffixes": [
+        "RA"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "rypiński",
+      "suffixes": [
+        "RY"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "sępoleński",
+      "suffixes": [
+        "SE"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "świecki",
+      "suffixes": [
+        "SW"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "toruński",
+      "suffixes": [
+        "TR"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "tucholski",
+      "suffixes": [
+        "TU"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "wąbrzeski",
+      "suffixes": [
+        "WA"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "włocławski",
+      "suffixes": [
+        "WL"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "KUJAWSKO-POMORSKIE",
+      "province_letters": [
+        "C"
+      ],
+      "county": "żniński",
+      "suffixes": [
+        "ZN"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "Biała Podlaska",
+      "suffixes": [
+        "B"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "Chełm",
+      "suffixes": [
+        "C"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "Lublin",
+      "suffixes": [
+        "U"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "Zamość",
+      "suffixes": [
+        "Z"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "bialski",
+      "suffixes": [
+        "BI"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "biłgorajski",
+      "suffixes": [
+        "BL"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "chełmski",
+      "suffixes": [
+        "CH"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "hrubieszowski",
+      "suffixes": [
+        "HR"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "janowski",
+      "suffixes": [
+        "JA"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "krasnostawski",
+      "suffixes": [
+        "KS"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "kraśnicki",
+      "suffixes": [
+        "KR"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "lubartowski",
+      "suffixes": [
+        "LB"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "lubelski",
+      "suffixes": [
+        "UB",
+        "VB"
+      ],
+      "page": 80,
+      "amendment": "2025/939"
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "łęczyński",
+      "suffixes": [
+        "LE"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "łukowski",
+      "suffixes": [
+        "LU"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "opolski",
+      "suffixes": [
+        "OP"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "parczewski",
+      "suffixes": [
+        "PA"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "puławski",
+      "suffixes": [
+        "PU"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "radzyński",
+      "suffixes": [
+        "RA"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "rycki",
+      "suffixes": [
+        "RY"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "świdnicki",
+      "suffixes": [
+        "SW"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "tomaszowski",
+      "suffixes": [
+        "TM"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "włodawski",
+      "suffixes": [
+        "WL"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBELSKIE",
+      "province_letters": [
+        "L"
+      ],
+      "county": "zamojski",
+      "suffixes": [
+        "ZA"
+      ],
+      "page": 80,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "Gorzów Wielkopolski",
+      "suffixes": [
+        "G"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "Zielona Góra",
+      "suffixes": [
+        "Z"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "gorzowski",
+      "suffixes": [
+        "GW"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "krośnieński",
+      "suffixes": [
+        "KR"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "międzyrzecki",
+      "suffixes": [
+        "MI"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "nowosolski",
+      "suffixes": [
+        "NW"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "słubicki",
+      "suffixes": [
+        "SL"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "strzelecko-drezdenecki",
+      "suffixes": [
+        "SD"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "sulęciński",
+      "suffixes": [
+        "SU"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "świebodziński",
+      "suffixes": [
+        "SW"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "wschowski",
+      "suffixes": [
+        "WS"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "zielonogórski",
+      "suffixes": [
+        "ZI"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "żagański",
+      "suffixes": [
+        "ZG"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "LUBUSKIE",
+      "province_letters": [
+        "F"
+      ],
+      "county": "żarski",
+      "suffixes": [
+        "ZA"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "Łódź",
+      "suffixes": [
+        "L",
+        "D"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "Piotrków Trybunalski",
+      "suffixes": [
+        "P"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "Skierniewice",
+      "suffixes": [
+        "S"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "brzeziński",
+      "suffixes": [
+        "BR"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "bełchatowski",
+      "suffixes": [
+        "BE"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "kutnowski",
+      "suffixes": [
+        "KU"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "łaski",
+      "suffixes": [
+        "LA"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "łęczycki",
+      "suffixes": [
+        "LE"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "łowicki",
+      "suffixes": [
+        "LC"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "łódzki wschodni",
+      "suffixes": [
+        "LW"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "opoczyński",
+      "suffixes": [
+        "OP"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "pabianicki",
+      "suffixes": [
+        "PA"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "pajęczański",
+      "suffixes": [
+        "PJ"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "piotrkowski",
+      "suffixes": [
+        "PI"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "poddębicki",
+      "suffixes": [
+        "PD"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "radomszczański",
+      "suffixes": [
+        "RA"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "rawski",
+      "suffixes": [
+        "RW"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "sieradzki",
+      "suffixes": [
+        "SI"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "skierniewicki",
+      "suffixes": [
+        "SK"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "tomaszowski",
+      "suffixes": [
+        "TM"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "wieluński",
+      "suffixes": [
+        "WI"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "wieruszowski",
+      "suffixes": [
+        "WE"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "zduńskowolski",
+      "suffixes": [
+        "ZD"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "ŁÓDZKIE",
+      "province_letters": [
+        "E"
+      ],
+      "county": "zgierski",
+      "suffixes": [
+        "ZG"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "Kraków",
+      "suffixes": [
+        "R",
+        "K"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "Nowy Sącz",
+      "suffixes": [
+        "N"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "Tarnów",
+      "suffixes": [
+        "T"
+      ],
+      "page": 81,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "bocheński",
+      "suffixes": [
+        "BC",
+        "BA"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "brzeski",
+      "suffixes": [
+        "BR"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "chrzanowski",
+      "suffixes": [
+        "CH"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "dąbrowski",
+      "suffixes": [
+        "DA"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "gorlicki",
+      "suffixes": [
+        "GR"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "krakowski",
+      "suffixes": [
+        "RA",
+        "RK"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "limanowski",
+      "suffixes": [
+        "LI"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "miechowski",
+      "suffixes": [
+        "MI"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "myślenicki",
+      "suffixes": [
+        "MY"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "nowosądecki",
+      "suffixes": [
+        "NS"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "nowotarski",
+      "suffixes": [
+        "NT"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "olkuski",
+      "suffixes": [
+        "OL"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "oświęcimski",
+      "suffixes": [
+        "OS"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "proszowicki",
+      "suffixes": [
+        "PR"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "suski",
+      "suffixes": [
+        "SU"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "tarnowski",
+      "suffixes": [
+        "TA"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "tatrzański",
+      "suffixes": [
+        "TT"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "wadowicki",
+      "suffixes": [
+        "WA"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAŁOPOLSKIE",
+      "province_letters": [
+        "K",
+        "J"
+      ],
+      "county": "wielicki",
+      "suffixes": [
+        "WI"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "Ostrołęka",
+      "suffixes": [
+        "O"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "Płock",
+      "suffixes": [
+        "P"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "Radom",
+      "suffixes": [
+        "R"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "Siedlce",
+      "suffixes": [
+        "S"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "białobrzeski",
+      "suffixes": [
+        "BR"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "ciechanowski",
+      "suffixes": [
+        "CI"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "garwoliński",
+      "suffixes": [
+        "G"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "gostyniński",
+      "suffixes": [
+        "GS"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "grodziski",
+      "suffixes": [
+        "GM"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "grójecki",
+      "suffixes": [
+        "GR"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "kozienicki",
+      "suffixes": [
+        "KZ"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "legionowski",
+      "suffixes": [
+        "L"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "lipski",
+      "suffixes": [
+        "LI"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "łosicki",
+      "suffixes": [
+        "LS"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "makowski",
+      "suffixes": [
+        "MA"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "miński",
+      "suffixes": [
+        "M"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "mławski",
+      "suffixes": [
+        "ML"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "nowodworski",
+      "suffixes": [
+        "ND"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "ostrołęcki",
+      "suffixes": [
+        "OS"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "ostrowski",
+      "suffixes": [
+        "OR"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "otwocki",
+      "suffixes": [
+        "OT"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "piaseczyński",
+      "suffixes": [
+        "PI",
+        "PA",
+        "PW",
+        "PX"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "płocki",
+      "suffixes": [
+        "PL"
+      ],
+      "page": 82,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "płoński",
+      "suffixes": [
+        "PN"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "pruszkowski",
+      "suffixes": [
+        "PR",
+        "PP",
+        "PS"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "przasnyski",
+      "suffixes": [
+        "PZ"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "przysuski",
+      "suffixes": [
+        "PY"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "pułtuski",
+      "suffixes": [
+        "PU"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "radomski",
+      "suffixes": [
+        "RA"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "siedlecki",
+      "suffixes": [
+        "SI"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "sierpecki",
+      "suffixes": [
+        "SE"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "sochaczewski",
+      "suffixes": [
+        "SC"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "sokołowski",
+      "suffixes": [
+        "SK"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "szydłowiecki",
+      "suffixes": [
+        "SZ"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "m.st. Warszawa",
+      "suffixes": [
+        "A",
+        "B",
+        "D",
+        "E",
+        "F",
+        "H",
+        "I",
+        "J",
+        "K",
+        "N",
+        "T",
+        "U",
+        "W",
+        "X",
+        "Y"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "warszawski zachodni",
+      "suffixes": [
+        "Z"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "węgrowski",
+      "suffixes": [
+        "WE"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "wołomiński",
+      "suffixes": [
+        "WL",
+        "V"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "wyszkowski",
+      "suffixes": [
+        "WY"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "zwoleński",
+      "suffixes": [
+        "ZW"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "żuromiński",
+      "suffixes": [
+        "ZU"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "MAZOWIECKIE",
+      "province_letters": [
+        "W",
+        "A"
+      ],
+      "county": "żyrardowski",
+      "suffixes": [
+        "ZY"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "Opole",
+      "suffixes": [
+        "P"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "brzeski",
+      "suffixes": [
+        "B"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "głubczycki",
+      "suffixes": [
+        "GL"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "kędzierzyńsko-kozielski",
+      "suffixes": [
+        "K"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "kluczborski",
+      "suffixes": [
+        "KL"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "krapkowicki",
+      "suffixes": [
+        "KR"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "namysłowski",
+      "suffixes": [
+        "NA"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "nyski",
+      "suffixes": [
+        "NY",
+        "NX"
+      ],
+      "page": 83,
+      "amendment": "2025/939"
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "oleski",
+      "suffixes": [
+        "OL"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "opolski",
+      "suffixes": [
+        "PO"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "prudnicki",
+      "suffixes": [
+        "PR"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "OPOLSKIE",
+      "province_letters": [
+        "O"
+      ],
+      "county": "strzelecki",
+      "suffixes": [
+        "ST"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "Krosno",
+      "suffixes": [
+        "K"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "Przemyśl",
+      "suffixes": [
+        "P"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "Rzeszów",
+      "suffixes": [
+        "Z"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "Tarnobrzeg",
+      "suffixes": [
+        "T"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "bieszczadzki",
+      "suffixes": [
+        "BI"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "brzozowski",
+      "suffixes": [
+        "BR"
+      ],
+      "page": 83,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "dębicki",
+      "suffixes": [
+        "DE"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "jarosławski",
+      "suffixes": [
+        "JA"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "jasielski",
+      "suffixes": [
+        "JS"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "kolbuszowski",
+      "suffixes": [
+        "KL"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "krośnieński",
+      "suffixes": [
+        "KR"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "leski",
+      "suffixes": [
+        "LS"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "leżajski",
+      "suffixes": [
+        "LE"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "lubaczowski",
+      "suffixes": [
+        "LU"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "łańcucki",
+      "suffixes": [
+        "LA"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "mielecki",
+      "suffixes": [
+        "MI"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "niżański",
+      "suffixes": [
+        "NI"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "przemyski",
+      "suffixes": [
+        "PR"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "przeworski",
+      "suffixes": [
+        "PZ"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "ropczycko-sędziszowski",
+      "suffixes": [
+        "RS"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "rzeszowski",
+      "suffixes": [
+        "ZE",
+        "ZZ",
+        "ZR"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "sanocki",
+      "suffixes": [
+        "SA"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "stalowowolski",
+      "suffixes": [
+        "ST"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "strzyżowski",
+      "suffixes": [
+        "SR"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODKARPACKIE",
+      "province_letters": [
+        "R",
+        "Y"
+      ],
+      "county": "tarnobrzeski",
+      "suffixes": [
+        "TA"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "Białystok",
+      "suffixes": [
+        "I"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "Łomża",
+      "suffixes": [
+        "L"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "Suwałki",
+      "suffixes": [
+        "S"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "augustowski",
+      "suffixes": [
+        "AU"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "białostocki",
+      "suffixes": [
+        "IA",
+        "IB"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "bielski",
+      "suffixes": [
+        "BI"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "grajewski",
+      "suffixes": [
+        "GR"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "hajnowski",
+      "suffixes": [
+        "HA"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "kolneński",
+      "suffixes": [
+        "KL"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "łomżyński",
+      "suffixes": [
+        "LM"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "moniecki",
+      "suffixes": [
+        "MN"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "sejneński",
+      "suffixes": [
+        "SE"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "siemiatycki",
+      "suffixes": [
+        "SI"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "sokólski",
+      "suffixes": [
+        "SK"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "suwalski",
+      "suffixes": [
+        "SU"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "wysokomazowiecki",
+      "suffixes": [
+        "WM"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "PODLASKIE",
+      "province_letters": [
+        "B"
+      ],
+      "county": "zambrowski",
+      "suffixes": [
+        "ZA"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "Gdańsk",
+      "suffixes": [
+        "D"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "Gdynia",
+      "suffixes": [
+        "A"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "Słupsk",
+      "suffixes": [
+        "S"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "Sopot",
+      "suffixes": [
+        "SP"
+      ],
+      "page": 84,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "bytowski",
+      "suffixes": [
+        "BY"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "chojnicki",
+      "suffixes": [
+        "CH"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "człuchowski",
+      "suffixes": [
+        "CZ"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "gdański",
+      "suffixes": [
+        "DA"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "kartuski",
+      "suffixes": [
+        "KA",
+        "KY",
+        "KZ"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "kościerski",
+      "suffixes": [
+        "KS"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "kwidzyński",
+      "suffixes": [
+        "KW"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "lęborski",
+      "suffixes": [
+        "LE"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "malborski",
+      "suffixes": [
+        "MB"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "nowodworski",
+      "suffixes": [
+        "ND"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "pucki",
+      "suffixes": [
+        "PU"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "słupski",
+      "suffixes": [
+        "SL"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "starogardzki",
+      "suffixes": [
+        "ST"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "sztumski",
+      "suffixes": [
+        "SZ"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "tczewski",
+      "suffixes": [
+        "TC"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "POMORSKIE",
+      "province_letters": [
+        "G",
+        "X"
+      ],
+      "county": "wejherowski",
+      "suffixes": [
+        "WE",
+        "WO"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Bielsko-Biała",
+      "suffixes": [
+        "B"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Bytom",
+      "suffixes": [
+        "Y"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Chorzów",
+      "suffixes": [
+        "H"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Częstochowa",
+      "suffixes": [
+        "C"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Dąbrowa Górnicza",
+      "suffixes": [
+        "D"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Gliwice",
+      "suffixes": [
+        "G"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Jastrzębie-Zdrój",
+      "suffixes": [
+        "JZ"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Jaworzno",
+      "suffixes": [
+        "J"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Katowice",
+      "suffixes": [
+        "K"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Mysłowice",
+      "suffixes": [
+        "M"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Piekary Śląskie",
+      "suffixes": [
+        "PI"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Ruda Śląska",
+      "suffixes": [
+        "RS",
+        "L"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Rybnik",
+      "suffixes": [
+        "R"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Siemianowice Śląskie",
+      "suffixes": [
+        "I"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Sosnowiec",
+      "suffixes": [
+        "O"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Świętochłowice",
+      "suffixes": [
+        "W"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Tychy",
+      "suffixes": [
+        "T"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Zabrze",
+      "suffixes": [
+        "Z"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "Żory",
+      "suffixes": [
+        "ZO"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "będziński",
+      "suffixes": [
+        "BE",
+        "E",
+        "BN"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "bielski",
+      "suffixes": [
+        "BI"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "cieszyński",
+      "suffixes": [
+        "CI",
+        "CN"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "częstochowski",
+      "suffixes": [
+        "CZ"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "gliwicki",
+      "suffixes": [
+        "GL"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "kłobucki",
+      "suffixes": [
+        "KL"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "lubliniecki",
+      "suffixes": [
+        "LU"
+      ],
+      "page": 85,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "mikołowski",
+      "suffixes": [
+        "MI"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "myszkowski",
+      "suffixes": [
+        "MY"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "pszczyński",
+      "suffixes": [
+        "PS"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "raciborski",
+      "suffixes": [
+        "RC"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "rybnicki",
+      "suffixes": [
+        "RB"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "tarnogórski",
+      "suffixes": [
+        "TA",
+        "TR",
+        "TN"
+      ],
+      "page": 86,
+      "amendment": "2026/891"
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "bieruńsko-lędziński",
+      "suffixes": [
+        "BL"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "wodzisławski",
+      "suffixes": [
+        "WD",
+        "WZ"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "zawierciański",
+      "suffixes": [
+        "ZA"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚLĄSKIE",
+      "province_letters": [
+        "S",
+        "I"
+      ],
+      "county": "żywiecki",
+      "suffixes": [
+        "ZY"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "Kielce",
+      "suffixes": [
+        "K"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "buski",
+      "suffixes": [
+        "BU"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "jędrzejowski",
+      "suffixes": [
+        "JE"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "kazimierski",
+      "suffixes": [
+        "KA"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "kielecki",
+      "suffixes": [
+        "KI",
+        "KC",
+        "KM",
+        "KP"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "konecki",
+      "suffixes": [
+        "KN"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "opatowski",
+      "suffixes": [
+        "OP"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "ostrowiecki",
+      "suffixes": [
+        "OS"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "pińczowski",
+      "suffixes": [
+        "PI"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "sandomierski",
+      "suffixes": [
+        "SA"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "skarżyski",
+      "suffixes": [
+        "SK"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "starachowicki",
+      "suffixes": [
+        "ST"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "staszowski",
+      "suffixes": [
+        "SZ"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "ŚWIĘTOKRZYSKIE",
+      "province_letters": [
+        "T"
+      ],
+      "county": "włoszczowski",
+      "suffixes": [
+        "LW"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "Elbląg",
+      "suffixes": [
+        "E"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "Olsztyn",
+      "suffixes": [
+        "O"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "bartoszycki",
+      "suffixes": [
+        "BA"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "braniewski",
+      "suffixes": [
+        "BR"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "działdowski",
+      "suffixes": [
+        "DZ"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "elbląski",
+      "suffixes": [
+        "EB"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "ełcki",
+      "suffixes": [
+        "EL"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "giżycki",
+      "suffixes": [
+        "GI"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "iławski",
+      "suffixes": [
+        "IL"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "kętrzyński",
+      "suffixes": [
+        "KE"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "lidzbarski",
+      "suffixes": [
+        "LI"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "mrągowski",
+      "suffixes": [
+        "MR"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "nidzicki",
+      "suffixes": [
+        "NI"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "nowomiejski",
+      "suffixes": [
+        "NM"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "olecki",
+      "suffixes": [
+        "OE"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "gołdapski",
+      "suffixes": [
+        "GO"
+      ],
+      "page": 86,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "olsztyński",
+      "suffixes": [
+        "OL",
+        "OZ",
+        "OP"
+      ],
+      "page": 86,
+      "amendment": "2026/891"
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "ostródzki",
+      "suffixes": [
+        "OS",
+        "OT",
+        "OX"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "piski",
+      "suffixes": [
+        "PI"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "szczycieński",
+      "suffixes": [
+        "SZ"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WARMIŃSKO-MAZURSKIE",
+      "province_letters": [
+        "N"
+      ],
+      "county": "węgorzewski",
+      "suffixes": [
+        "WE"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "Kalisz",
+      "suffixes": [
+        "K",
+        "A"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "Konin",
+      "suffixes": [
+        "KO",
+        "N"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "Leszno",
+      "suffixes": [
+        "L"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "Poznań",
+      "suffixes": [
+        "O",
+        "Y",
+        "X"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "chodzieski",
+      "suffixes": [
+        "CH"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "czarnkowsko-trzcianecki",
+      "suffixes": [
+        "CT"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "gnieźnieński",
+      "suffixes": [
+        "GN"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "gostyński",
+      "suffixes": [
+        "GS"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "grodziski",
+      "suffixes": [
+        "GO"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "jarociński",
+      "suffixes": [
+        "JA"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "kaliski",
+      "suffixes": [
+        "KA"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "kępiński",
+      "suffixes": [
+        "KE"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "kolski",
+      "suffixes": [
+        "KL"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "koniński",
+      "suffixes": [
+        "KN"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "kościański",
+      "suffixes": [
+        "KS"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "krotoszyński",
+      "suffixes": [
+        "KR"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "leszczyński",
+      "suffixes": [
+        "LE"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "międzychodzki",
+      "suffixes": [
+        "MI"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "nowotomyski",
+      "suffixes": [
+        "NT"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "obornicki",
+      "suffixes": [
+        "OB"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "ostrowski",
+      "suffixes": [
+        "OS"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "ostrzeszowski",
+      "suffixes": [
+        "OT"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "pilski",
+      "suffixes": [
+        "P"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "pleszewski",
+      "suffixes": [
+        "PL"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "poznański",
+      "suffixes": [
+        "OZ",
+        "Z"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "rawicki",
+      "suffixes": [
+        "RA"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "słupecki",
+      "suffixes": [
+        "SL"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "szamotulski",
+      "suffixes": [
+        "SZ"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "średzki",
+      "suffixes": [
+        "SR"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "śremski",
+      "suffixes": [
+        "SE"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "turecki",
+      "suffixes": [
+        "TU"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "wągrowiecki",
+      "suffixes": [
+        "WA"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "wolsztyński",
+      "suffixes": [
+        "WL"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "wrzesiński",
+      "suffixes": [
+        "WR"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "WIELKOPOLSKIE",
+      "province_letters": [
+        "P",
+        "M"
+      ],
+      "county": "złotowski",
+      "suffixes": [
+        "ZL"
+      ],
+      "page": 87,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "Koszalin",
+      "suffixes": [
+        "K"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "Szczecin",
+      "suffixes": [
+        "S",
+        "Z"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "Świnoujście",
+      "suffixes": [
+        "SW"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "białogardzki",
+      "suffixes": [
+        "BI"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "choszczeński",
+      "suffixes": [
+        "CH"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "drawski",
+      "suffixes": [
+        "DR"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "goleniowski",
+      "suffixes": [
+        "GL"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "gryficki",
+      "suffixes": [
+        "GY"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "gryfiński",
+      "suffixes": [
+        "GR"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "kamieński",
+      "suffixes": [
+        "KA"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "kołobrzeski",
+      "suffixes": [
+        "KL"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "koszaliński",
+      "suffixes": [
+        "KO"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "łobeski",
+      "suffixes": [
+        "LO"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "myśliborski",
+      "suffixes": [
+        "MY"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "policki",
+      "suffixes": [
+        "PL"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "pyrzycki",
+      "suffixes": [
+        "PY"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "sławieński",
+      "suffixes": [
+        "SL"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "stargardzki",
+      "suffixes": [
+        "ST"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "szczecinecki",
+      "suffixes": [
+        "SZ"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "świdwiński",
+      "suffixes": [
+        "SD"
+      ],
+      "page": 88,
+      "amendment": null
+    },
+    {
+      "province": "ZACHODNIO-POMORSKIE",
+      "province_letters": [
+        "Z"
+      ],
+      "county": "wałecki",
+      "suffixes": [
+        "WA"
+      ],
+      "page": 88,
+      "amendment": null
+    }
+  ],
+  "policy": "primary_province_series_only; no claim of actual issuance; both province letters for individual",
+  "sources": [
+    "DU/2024/1709 annex 13",
+    "DU/2025/939",
+    "DU/2026/891"
+  ]
+}

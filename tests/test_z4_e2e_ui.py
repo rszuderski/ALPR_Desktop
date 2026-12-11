@@ -76,6 +76,9 @@ def test_explicit_signature_then_start_results_domain_and_preview(ui):
     assert float(panel.progress['value'])==3
     panel.domain.set('NIGHT');panel.refresh_results()
     assert '0/0' in str(panel.table.item(panel.table.get_children()[0])['values'])
+    panel.table.selection_set(panel.table.get_children()[0]);panel.select_aggregate()
+    assert panel.error_rows == []  # Clicking 0/0 excludes FP from the text denominator.
+    panel.domain.set('ALL');panel.refresh_results()
     panel.views.select(2)
     chosen=next(str(i) for i,r in enumerate(panel.error_rows) if r['prediction_index'] is not None and r['prediction'])
     panel.errors.selection_set(chosen);panel.select_error();root.update()

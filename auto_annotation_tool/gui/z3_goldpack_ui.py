@@ -17,6 +17,7 @@ from . import z3_review_runtime
 
 import cv2
 
+from ..workflow_context import in_campaign_context, resolve_work_context, require_same_context
 from ..campaign_manager import CAMPAIGN
 from ..mobile_acquisition import acquisition_provenance
 from .web_slim_scrollbar import blend_hex_colors
@@ -145,6 +146,9 @@ def build_gold_export_plate_unique_key(data: dict) -> str:
     """Deduplicate logical crops across runs, retaining legacy source fallback."""
     if not isinstance(data, dict):
         return ""
+    object_key=(data.get('annotation_selection') or {}).get('object_id') or data.get('source_object_key')
+    if object_key and str(object_key).startswith('img-sha256-'):
+        return 'object:'+str(object_key)
 
     # Registry IDs describe the logical crop; artifact IDs describe individual
     # encodings. Missing legacy source fields must not merge distinct imports.
@@ -198,6 +202,7 @@ def collect_gold_export_plate_candidates(host, selected_buckets, selected_source
     seen = set()
 
     meta_candidates = host._get_gold_export_meta_candidates()
+    preferred=_preferred_gold_representations(host,meta_candidates)
 
     for meta in meta_candidates:
         run_dir = meta.parent
@@ -213,12 +218,17 @@ def collect_gold_export_plate_candidates(host, selected_buckets, selected_source
         for pid, source_data in metadata.items():
             if not is_gold_export_eligible_data(source_data):
                 continue
+            if preferred.get(host._build_gold_export_plate_unique_key(source_data))!=(str(meta),str(pid)):
+                continue
             data = source_data
             if prepare_records:
                 data = _copy_gold_candidate_for_normalization(source_data)
                 ensure_plate_source_metadata(host, data, plate_id=str(pid or ""), meta_path=meta, include_diagnostics=False)
                 chars = list(data.get("characters", []) or []) if isinstance(data.get("characters", []), list) else []
-                host._update_preview_plate_layout_metadata(data, chars)
+                # Detector references do not require OCR layout inference or a
+                # complete plate transcription. Keep their provider geometry.
+                if not z3_review_runtime.external_character_reference_is_current(data):
+                    host._update_preview_plate_layout_metadata(data, chars)
                 if chars:
                     data["characters"] = host._annotate_preview_character_reading_positions(
                         host._sort_character_records_by_x(chars, data=data),
@@ -241,9 +251,10 @@ def collect_gold_export_plate_candidates(host, selected_buckets, selected_source
             if unique_key in seen:
                 continue
 
-            img_src = run_dir / "images" / f"{pid}.jpg"
-            if img_src.name not in image_names:
+            image_name=next((str(pid)+suffix for suffix in ('.jpg','.png','.jpeg','.bmp','.webp','.tif','.tiff') if str(pid)+suffix in image_names),None)
+            if image_name is None:
                 continue
+            img_src = run_dir / 'images' / image_name
 
             seen.add(unique_key)
             selected_strategy_counts[strategy_bucket] += 1
@@ -270,6 +281,30 @@ def collect_gold_export_plate_candidates(host, selected_buckets, selected_source
             )
 
     return plate_entries, total_strategy_counts, selected_strategy_counts, total_source_counts, selected_source_counts
+
+
+def _preferred_gold_representations(host,meta_candidates):
+    """One qualified object representation, independent of run/package order."""
+    choices={}
+    for meta in meta_candidates:
+        try:metadata=read_preview_metadata(host,meta)
+        except Exception:continue
+        try:
+            with os.scandir(meta.parent/'images') as entries:names={entry.name for entry in entries if entry.is_file()}
+        except OSError:continue
+        for pid,data in metadata.items():
+            if not is_gold_export_eligible_data(data):continue
+            if not any(str(pid)+suffix in names for suffix in ('.jpg','.png','.jpeg','.bmp','.webp','.tif','.tiff')):continue
+            key=host._build_gold_export_plate_unique_key(data)
+            selection=data.get('annotation_selection') or {}
+            gold=bool((data.get('gold_state') or {}).get('approved'))
+            review=data.get('review_state') or {}
+            rank=4 if selection.get('operator_choice') or (gold and review.get('human_edited')) else 3 if gold else 2
+            # Equal-trust imports use a stable content identity. Explicit operator
+            # decisions outrank historical imports and accepted suppliers.
+            score=(-rank,str(data.get('crop_identity_sha256') or key),str(meta),str(pid))
+            if key not in choices or score<choices[key][0]:choices[key]=(score,(str(meta),str(pid)))
+    return {key:value[1] for key,value in choices.items()}
 
 
 def count_exportable_characters_in_data(host, data: dict) -> int:
@@ -409,6 +444,7 @@ def _compute_statuses_in_metadata_mapping(host, metadata_map):
     perfect = 0
     needs_fix = 0
     unknown = 0
+    active_qualified=0;alternatives=0;version_selection=0
     char_boxes = 0
     approved_char_boxes = 0
     strategy_counts = host._empty_perfect_strategy_counts()
@@ -422,6 +458,9 @@ def _compute_statuses_in_metadata_mapping(host, metadata_map):
         if not isinstance(data, dict):
             unknown += 1
             continue
+        selection=data.get('annotation_selection') or {}
+        version_selection+=bool(selection.get('requires_version_selection') or data.get('az_version_conflict'))
+        alternatives+=selection.get('active') is False and not selection.get('requires_version_selection')
 
         try:
             char_boxes += len(working_characters(host, data))
@@ -436,6 +475,7 @@ def _compute_statuses_in_metadata_mapping(host, metadata_map):
             perfect += 1
             layout_perfect_counts[layout_label] = int(layout_perfect_counts.get(layout_label, 0) or 0) + 1
             if is_gold_export_eligible_data(data):
+                active_qualified+=1
                 approved_char_boxes += host._count_exportable_characters_in_data(data)
                 bucket = host._get_perfect_strategy_bucket(data)
                 source_bucket = host._get_plate_source_bucket(data)
@@ -456,6 +496,9 @@ def _compute_statuses_in_metadata_mapping(host, metadata_map):
         "total": perfect + needs_fix + unknown,
         "char_boxes": int(char_boxes),
         "approved_char_boxes": int(approved_char_boxes),
+        "active_qualified":active_qualified,
+        "alternatives":alternatives,
+        "version_selection":version_selection,
         "strategy_counts": strategy_counts,
         "strategy_char_counts": strategy_char_counts,
         "source_counts": source_counts,
@@ -481,6 +524,7 @@ def build_merged_gold_export_counts(host, *, selected_strategies=None, selected_
     selected_layout_char_counts = host._empty_plate_layout_counts()
 
     meta_candidates = host._get_gold_export_meta_candidates()
+    preferred=_preferred_gold_representations(host,meta_candidates)
 
     seen = set()
     for meta in meta_candidates:
@@ -493,6 +537,8 @@ def build_merged_gold_export_counts(host, *, selected_strategies=None, selected_
 
         for pid, data in metadata.items():
             if not is_gold_export_eligible_data(data):
+                continue
+            if preferred.get(host._build_gold_export_plate_unique_key(data))!=(str(meta),str(pid)):
                 continue
             data = _copy_gold_candidate_for_normalization(data)
 
@@ -542,7 +588,7 @@ def build_merged_gold_export_counts(host, *, selected_strategies=None, selected_
 
 def build_campaign_aware_gold_export_counts(host, *, selected_strategies=None, selected_sources=None):
     try:
-        in_campaign = bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        in_campaign = in_campaign_context(host)
     except Exception:
         in_campaign = False
 
@@ -577,7 +623,7 @@ def build_campaign_aware_gold_export_counts(host, *, selected_strategies=None, s
 
 
 def get_gold_export_meta_candidates(host) -> list[Path]:
-    in_campaign = bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+    in_campaign = in_campaign_context(host)
 
     if not in_campaign:
         preview_dir_raw = host._get_preferred_step3_preview_dir(require_plates=True, allow_fallback=True)
@@ -838,6 +884,7 @@ def run_yolo_gold_export(
     gold_source_buckets,
     gold_source_labels: dict,
 ) -> None:
+    operation_context = resolve_work_context(host)
     selected_buckets = host._get_selected_gold_export_strategy_buckets()
     selected_labels = host._format_selected_gold_export_strategy_labels()
     selected_sources = host._get_selected_gold_export_source_buckets()
@@ -893,7 +940,6 @@ def run_yolo_gold_export(
         return
 
     split_enabled = False
-    train_pct, val_pct, test_pct = host._get_gold_export_split_percentages()
 
     split_line = "Wariant/split: przygotujesz w Z4"
     host._set_console_text(
@@ -936,7 +982,7 @@ def run_yolo_gold_export(
                 "pomiędzy preflightem a przygotowaniem eksportu."
             )
             try:
-                if host._step3_linear_mode and CAMPAIGN.get_active_project_name():
+                if in_campaign_context(host):
                     CAMPAIGN.set_step3_needs_rework()
             except Exception:
                 pass
@@ -952,6 +998,7 @@ def run_yolo_gold_export(
         benchmark_plate_records = []
 
         for plate_entry in plate_entries:
+            require_same_context(host, operation_context)
             pid = str(plate_entry.get("pid", "") or "")
             img_src = plate_entry.get("img_src")
             data = plate_entry.get("data", {})
@@ -1018,6 +1065,13 @@ def run_yolo_gold_export(
             )
             benchmark_plate_records.append(data)
 
+        from ..registry.source_purpose import require_records_allowed
+        from ..dataset_split_assignment import apply_project_source_assignments
+        apply_project_source_assignments(export_entries)
+        require_records_allowed(export_entries)
+        from ..ranking.scene_classification import carry_training, bind_source_groups, FILENAME
+        scene_binding=carry_training(yolo_out, [Path(item['img_src']).parent for item in export_entries])
+        if scene_binding:bind_source_groups(export_entries,yolo_out/FILENAME)
         copied = len(export_entries)
         if copied == 0:
             msg = (
@@ -1037,7 +1091,7 @@ def run_yolo_gold_export(
             host._set_console_text(host.export_console, msg)
 
             try:
-                if host._step3_linear_mode and CAMPAIGN.get_active_project_name():
+                if in_campaign_context(host):
                     CAMPAIGN.set_step3_needs_rework()
             except Exception:
                 pass
@@ -1058,88 +1112,17 @@ def run_yolo_gold_export(
             return
 
         split_stats = {}
-        if split_enabled:
-            ratios = {
-                "train": train_pct / 100.0,
-                "val": val_pct / 100.0,
-                "test": test_pct / 100.0,
-            }
-            split_entries, split_preview_counts = host._build_split_entries(export_entries, ratios, shuffle_seed=42)
-            preview_train = int(split_preview_counts.get("train", 0) or 0)
-            preview_val = int(split_preview_counts.get("val", 0) or 0)
-            preview_test = int(split_preview_counts.get("test", 0) or 0)
-            if preview_train <= 0 or preview_val <= 0:
-                msg = (
-                    "❌ NIE UDAŁO SIĘ PRZYGOTOWAĆ POPRAWNEGO DATASETU DO TRENINGU.\n\n"
-                    f"Do zbioru przeszło tylko {copied} tablic(y), więc przy splicie "
-                    f"{train_pct:.0f}/{val_pct:.0f}/{test_pct:.0f} dostaniesz:\n"
-                    f"train={preview_train}, val={preview_val}, test={preview_test}\n\n"
-                    "To nie wystarczy do treningu, bo dataset musi mieć co najmniej 1 obraz w train i 1 obraz w val.\n\n"
-                    "CO DALEJ:\n"
-                    "1. Sprawdź i zatwierdź więcej tablic.\n"
-                    "2. Zmień proporcje splitu tak, aby train i val nie były puste.\n"
-                    "3. Wróć do PZ2 / CVAT i popraw więcej tablic."
-                )
-                host._set_console_text(host.export_console, msg)
-                try:
-                    failure_summary = host._build_step3_export_summary(
-                        gold_dataset_path="",
-                        review_pack_path="",
-                        retry_pack_path="",
-                        note="Zbiór zatwierdzonych znaków jest za mały, by przygotować poprawny split train / val / test."
-                    )
-                    failure_summary["gold_dataset_valid"] = False
-                    failure_summary["gold_dataset_validation_message"] = msg
-                    host._write_step3_export_summary(failure_summary)
-                except Exception:
-                    pass
-
-                try:
-                    if host._step3_linear_mode and CAMPAIGN.get_active_project_name():
-                        CAMPAIGN.set_step3_needs_rework()
-                except Exception:
-                    pass
-
-                try:
-                    host._update_step3_finish_button_state()
-                except Exception:
-                    pass
-
-                try:
-                    host.app.update_status(
-                        "Gold pack znaków jest jeszcze zbyt mały do poprawnego splitu train / val / test.",
-                        "warning"
-                    )
-                except Exception:
-                    pass
-
-                return
-
-            for split_name, items in split_entries.items():
-                (yolo_out / "images" / split_name).mkdir(parents=True, exist_ok=True)
-                (yolo_out / "labels" / split_name).mkdir(parents=True, exist_ok=True)
-                split_stats[split_name] = len(items)
-                for item in items:
-                    item["split"] = split_name
-                    shutil.copy2(item["img_src"], yolo_out / "images" / split_name / f"{item['pid']}.jpg")
-                    (yolo_out / "labels" / split_name / f"{item['pid']}.txt").write_text(
-                        item["label_text"],
-                        encoding="utf-8"
-                    )
-        else:
-            img_out, lbl_out = yolo_out / "images", yolo_out / "labels"
-            img_out.mkdir(parents=True, exist_ok=True)
-            lbl_out.mkdir(parents=True, exist_ok=True)
-            for item in export_entries:
-                item["split"] = "flat"
-                shutil.copy2(item["img_src"], img_out / f"{item['pid']}.jpg")
-                (lbl_out / f"{item['pid']}.txt").write_text(item["label_text"], encoding="utf-8")
+        img_out, lbl_out = yolo_out / "images", yolo_out / "labels"
+        img_out.mkdir(parents=True, exist_ok=True)
+        lbl_out.mkdir(parents=True, exist_ok=True)
+        for item in export_entries:
+            item["split"] = "flat"
+            item['image_name']=str(item['pid'])+Path(item['img_src']).suffix.lower()
+            shutil.copy2(item["img_src"], img_out / item['image_name'])
+            (lbl_out / f"{item['pid']}.txt").write_text(item["label_text"], encoding="utf-8")
 
         yaml_content = f"path: {yolo_out.absolute().as_posix()}\n"
-        if split_enabled:
-            yaml_content += "train: images/train\nval: images/val\ntest: images/test\n"
-        else:
-            yaml_content += "train: images\nval: images\n"
+        yaml_content += "train: images\nval: images\n"
         yaml_content += "nc: 36\nnames:\n"
         for char, class_id in char_map.items():
             yaml_content += f"  {class_id}: '{char}'\n"
@@ -1157,12 +1140,13 @@ def run_yolo_gold_export(
                     "pid": str(item.get("pid", "")),
                     "source_pid": str(item.get("source_pid", "")),
                     "source_image": str(item.get("source_image", "")),
+                    **{k:item[k] for k in ('dataset_group','session_group') if item.get(k)},
                     **acquisition_provenance(item),
                     "split": split_name,
                     "image_path": (
-                        f"images/{split_name}/{item.get('pid')}.jpg"
+                        f"images/{split_name}/{item['image_name']}"
                         if split_enabled
-                        else f"images/{item.get('pid')}.jpg"
+                        else f"images/{item['image_name']}"
                     ),
                     "label_path": (
                         f"labels/{split_name}/{item.get('pid')}.txt"
@@ -1213,6 +1197,7 @@ def run_yolo_gold_export(
         manifest_payload = {
             "schema": GOLD_EXPORT_ARTIFACT_SCHEMA,
             "dataset_type": "char_yolo_detect",
+            'scene_classification': scene_binding,
             "created_at": timestamp,
             "provenance_schema": z3_dataset_provenance.PROVENANCE_SCHEMA,
             "provenance_counts": provenance_counts,
@@ -1311,7 +1296,7 @@ def run_yolo_gold_export(
             except Exception:
                 pass
             try:
-                if host._step3_linear_mode and CAMPAIGN.get_active_project_name():
+                if in_campaign_context(host):
                     CAMPAIGN.set_step3_needs_rework()
             except Exception:
                 pass
@@ -1327,6 +1312,7 @@ def run_yolo_gold_export(
             else "źródło bez splitu (images/labels)"
         )
 
+        require_same_context(host, operation_context)
         export_summary = "\n".join(
             [
                 "Proces zakończył się sukcesem: utworzono źródłowy dataset YOLO znaków.",
@@ -1342,15 +1328,18 @@ def run_yolo_gold_export(
                     "2. Na grafie w bramce T05 kliknij „Zatwierdź bramkę”.\n"
                     "3. Po zatwierdzeniu T05 projekt przejdzie do E4Z; wybierz „Otwórz Z4”, "
                     "aby przygotować wariant treningowy i split."
+                    if in_campaign_context(host)
+                    else "Przejdź do Z4, aby przygotować wariant treningowy i podział danych."
                 ),
             ]
         )
         host._set_console_text(host.export_console, export_summary)
-        host._show_pz3_operation_summary_modal(
-            "Eksport datasetu znaków zakończony",
-            export_summary,
-            tone="success",
-        )
+        if in_campaign_context(host):
+            host._show_pz3_operation_summary_modal(
+                "Eksport datasetu znaków zakończony",
+                export_summary,
+                tone="success",
+            )
         try:
             success_summary = host._build_step3_export_summary(
                 gold_dataset_path=str(yolo_out),
@@ -1427,113 +1416,6 @@ def run_yolo_gold_export(
         host._set_console_text(host.export_console, f"❌ BŁĄD EKSPORTU YOLO:\n{e}")
 
 
-def run_pz3_existing_dataset_split(host) -> None:
-    src_raw = str(host.pz3_existing_dataset_var.get() or "").strip()
-    source_dir = Path(src_raw) if src_raw else None
-    source_info = host._inspect_pz3_dataset_source_dir(source_dir)
-
-    if not source_info.get("ok"):
-        host._set_console_text(
-            host.export_console,
-            "❌ Nie można wykonać nowego splitu.\n\n"
-            + str(source_info.get("message") or "Wskaż poprawny dataset YOLO znaków.")
-        )
-        return
-
-    split_enabled = bool(host.gold_export_split_var.get())
-    train_pct, val_pct, test_pct = host._get_gold_export_split_percentages()
-    if not split_enabled:
-        host._set_console_text(
-            host.export_console,
-            "❌ Dla wskazanego datasetu włącz split train / val / test, aby utworzyć nowy podział."
-        )
-        return
-
-    if source_dir is None:
-        host._set_console_text(
-            host.export_console,
-            "❌ Brak źródła datasetu do podziału."
-        )
-        return
-
-    ratios = {
-        "train": train_pct / 100.0,
-        "val": val_pct / 100.0,
-        "test": test_pct / 100.0,
-    }
-
-    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    base_datasets_dir = host._get_step3_datasets_root_dir()
-    base_datasets_dir.mkdir(parents=True, exist_ok=True)
-    out_dir = base_datasets_dir / f"{source_dir.name}_Split_{timestamp}"
-
-    host._set_console_text(
-        host.export_console,
-        "⌛ Przygotowuję nowy split datasetu...\n"
-        f"Źródło: {source_dir}\n"
-        f"Rozklad: train={train_pct:.0f}, val={val_pct:.0f}, test={test_pct:.0f}\n"
-        f"Par obraz + etykieta: {int(source_info.get('total_pairs', 0) or 0)}"
-    )
-
-    try:
-        ok, msg, stats = host._pz3_dataset_splitter.split_dataset(source_dir, out_dir, ratios)
-        if not ok:
-            host._set_console_text(
-                host.export_console,
-                f"❌ Nowy split nie powiódł się:\n{msg}"
-            )
-            return
-
-        split_summary = host._build_step3_local_success_message(
-            "Utworzono nowy split datasetu.",
-            out_dir,
-            "Przejdź do Z4, aby użyć nowego splitu w treningu, albo zostań w Z3 / PZ3 i wykonaj kolejny eksport.",
-        )
-        host._set_console_text(host.export_console, split_summary)
-        host._show_pz3_operation_summary_modal(
-            "Split datasetu zakończony",
-            split_summary,
-            tone="success",
-        )
-        try:
-            success_summary = host._build_step3_export_summary(
-                gold_dataset_path=str(out_dir),
-                review_pack_path="",
-                retry_pack_path="",
-                note="Bieżący split datasetu znaków zakończył się powodzeniem."
-            )
-            success_summary["gold_dataset_valid"] = True
-            success_summary["gold_dataset_validation_message"] = ""
-            host._write_step3_export_summary(success_summary)
-            try:
-                from . import z3_campaign_flow
-
-                z3_campaign_flow.mark_step3_dataset_exported_for_campaign(
-                    host,
-                    success_summary,
-                    reason="dataset_split_exported",
-                )
-            except Exception:
-                pass
-        except Exception:
-            pass
-        try:
-            host._update_step3_finish_button_state()
-            host._set_button_emphasis("btn_finish_step3_frame", True)
-        except Exception:
-            pass
-        try:
-            host.app.update_status(
-                "Nowy split datasetu znaków został zapisany w katalogu projektu.",
-                "info"
-            )
-        except Exception:
-            pass
-    except Exception as exc:
-        host._set_console_text(
-            host.export_console,
-            f"❌ Błąd nowego splitu datasetu:\n{exc}"
-        )
 
 
 def normalize_classification_char_crop_bbox(
@@ -1592,7 +1474,6 @@ def run_char_classification_export(
     selected_sources = host._get_selected_gold_export_source_buckets()
     selected_source_labels = host._format_selected_gold_export_source_labels()
     split_enabled = False
-    train_pct, val_pct, test_pct = host._get_gold_export_split_percentages()
 
     if not selected_buckets:
         host._set_console_text(
@@ -1649,6 +1530,12 @@ def run_char_classification_export(
             )
             return
 
+        from ..registry.source_purpose import require_records_allowed
+        from ..dataset_split_assignment import apply_project_source_assignments
+        apply_project_source_assignments(plate_entries)
+        require_records_allowed(plate_entries)
+        from ..ranking.scene_classification import carry_training,bind_source_groups,FILENAME
+        classification_binding=carry_training(out_dir,[Path(entry['img_src']).parent for entry in plate_entries])
         char_entries = []
         skipped_chars = 0
         benchmark_plate_records = []
@@ -1732,17 +1619,10 @@ def run_char_classification_export(
             host._set_console_text(host.export_console, msg)
             return
 
+        if classification_binding:bind_source_groups(char_entries,out_dir/FILENAME)
         split_entries = {}
         split_stats = {}
-        if split_enabled:
-            ratios = {
-                "train": train_pct / 100.0,
-                "val": val_pct / 100.0,
-                "test": test_pct / 100.0,
-            }
-            split_entries, split_stats = host._build_split_entries(char_entries, ratios, shuffle_seed=42)
-        else:
-            split_entries = {"train": list(char_entries)}
+        split_entries = {"train": list(char_entries)}
 
         manifest_items = []
         saved_class_counts = {}
@@ -1764,6 +1644,7 @@ def run_char_classification_export(
                         "split": split_name,
                         "character": str(item["symbol"]),
                         "plate_id": str(item["plate_id"]),
+                        **{k:item[k] for k in ('dataset_group','session_group') if item.get(k)},
                         "source_image": str(item["source_image"]),
                         **acquisition_provenance(item),
                         "strategy_bucket": str(item["strategy_bucket"]),
@@ -1810,6 +1691,7 @@ def run_char_classification_export(
         )
         manifest = {
             "dataset_type": "char_classification",
+            'scene_classification':classification_binding,
             "created_at": timestamp,
             "provenance_schema": z3_dataset_provenance.PROVENANCE_SCHEMA,
             "provenance_counts": provenance_counts,
@@ -1891,6 +1773,15 @@ def refresh_gold_export_scope_label(host) -> None:
         return
     if not selected_sources:
         set_gold_export_scope_info(host, "Nie wybrano żadnego źródła danych do eksportu.", "warning")
+        return
+
+    from .z3_paths import _in_campaign_step3_context
+    if not _in_campaign_step3_context(host):
+        snapshot = host._get_step3_yolo_export_readiness_snapshot()
+        set_gold_export_scope_info(host,
+            f"W eksporcie — tablice: {snapshot.get('selected_plate_count', 0)}, "
+            f"znaki: {snapshot.get('selected_char_count', 0)}. "
+            "Wariant treningowy i podział danych przygotujesz w Z4.", "muted")
         return
 
     selected_labels = host._format_selected_gold_export_strategy_labels()
@@ -2012,7 +1903,9 @@ def update_gold_export_total_row(host, row_info: dict | None, *, plate_count: in
 
 
 def refresh_gold_export_filter_labels(host) -> None:
-    contextual = host._build_campaign_aware_gold_export_counts(
+    from .z3_paths import _in_campaign_step3_context
+    free_view = not _in_campaign_step3_context(host)
+    contextual = host._get_step3_yolo_export_readiness_snapshot() if free_view else host._build_campaign_aware_gold_export_counts(
         selected_sources=host._get_selected_gold_export_source_buckets(),
     )
     strategy_counts = contextual.get("strategy_counts", {}) if isinstance(contextual, dict) else {}
@@ -2082,7 +1975,9 @@ def refresh_gold_export_filter_labels(host) -> None:
 
 
 def refresh_gold_export_source_labels(host) -> None:
-    contextual = host._build_campaign_aware_gold_export_counts(
+    from .z3_paths import _in_campaign_step3_context
+    free_view = not _in_campaign_step3_context(host)
+    contextual = host._get_step3_yolo_export_readiness_snapshot() if free_view else host._build_campaign_aware_gold_export_counts(
         selected_strategies=host._get_selected_gold_export_strategy_buckets(),
     )
     source_counts = contextual.get("source_counts", {}) if isinstance(contextual, dict) else {}
@@ -2132,7 +2027,13 @@ def refresh_gold_export_source_labels(host) -> None:
             badge_fg = warning
 
         try:
-            label_widget.configure(text=base_label)
+            untracked = int(contextual.get("source_untracked_counts", {}).get(bucket_key, 0)) if free_view else 0
+            display_label = base_label
+            if free_view and bucket_key == "auto_preview":
+                display_label = "Automatyczne / bez zapisu pochodzenia"
+            if untracked:
+                display_label += f" (nieustalone: {untracked})"
+            label_widget.configure(text=display_label)
         except Exception:
             pass
         for widget, value in ((plate_widget, plate_count), (char_widget, char_count)):
@@ -2158,6 +2059,18 @@ def refresh_gold_export_source_labels(host) -> None:
         plate_count=sum(int(source_counts.get(key, 0) or 0) for key in selected_source_keys),
         char_count=sum(int(source_char_counts.get(key, 0) or 0) for key in selected_source_keys),
     )
+
+    if free_view:
+        untracked = sum(contextual.get("source_untracked_counts", {}).values())
+        untracked_chars = sum(contextual.get("source_untracked_char_counts", {}).values())
+        hint = getattr(host, "gold_export_sources_hint_lbl", None)
+        if hint is not None:
+            hint.configure(text=(
+                "Liczby dotyczą wyłącznie bieżącego eksportu, po usunięciu duplikatów i sprawdzeniu obrazów. "
+                f"Brak udokumentowanego sposobu anotacji: {untracked} tablic, {untracked_chars} znaków. "
+                "Ten podział opisuje anotacje; nie potwierdza pochodzenia fotografii. "
+                "Nieznane pochodzenie pozostaje nieustalone."
+            ))
 
     cvat_label = getattr(host, "gold_cvat_source_status_lbl", None)
     if cvat_label is not None:
@@ -2195,10 +2108,17 @@ def is_gold_export_eligible_data(data: dict | None) -> bool:
     if not isinstance(data, dict):
         return False
 
+    if (data.get('annotation_selection') or {}).get('active') is False:
+        return False
     # Manual PZ2 exclusion is a hard gate. It must win even for legacy
     # perfect records without review_state, otherwise N could leak to PZ3/Z4.
     gold_state = data.get("gold_state")
     if isinstance(gold_state, dict) and bool(gold_state.get("excluded", False)):
+        return False
+
+    if z3_review_runtime.external_character_reference_is_current(data):
+        return True
+    if data.get('az_version_conflict'):
         return False
 
     status = str(data.get("status", "unknown") or "unknown").strip().lower()
@@ -2245,6 +2165,11 @@ def ensure_plate_source_metadata(
 ) -> bool:
     self = host
     if not isinstance(data, dict):
+        return False
+    # A display refresh cannot reinterpret accepted provider labels as OCR or
+    # couple their acceptance/GOLD flags to the active dataset representation.
+    review=data.get('review_state') or {}
+    if review.get('status')=='approved' and z3_review_runtime.review_approval_is_current(data):
         return False
 
     changed = False

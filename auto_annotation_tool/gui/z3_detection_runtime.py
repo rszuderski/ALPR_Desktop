@@ -3,6 +3,8 @@
 
 """Runtime uruchamiania detekcji znaków Z3/PZ2."""
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import json
 import threading
@@ -564,7 +566,7 @@ def run_detection_stage(host):
             "campaign"
             if bool(
                 getattr(self, "_step3_linear_mode", False)
-                and CAMPAIGN.get_active_project_name()
+                and resolve_work_context(host).project
             )
             else "free"
         )
@@ -704,7 +706,7 @@ def unlock_ui_after_testing(host):
         pass
 
     # różne zachowanie dla kampanii i trybu swobodnego
-    in_campaign = bool(getattr(self, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+    in_campaign = bool(getattr(self, "_step3_linear_mode", False) and resolve_work_context(host).project)
 
     if not in_campaign:
         # w trybie swobodnym wszystko ma działać
@@ -1312,6 +1314,7 @@ def run_fast_ocr_test(host, guard_options: dict | None = None):
 
                 raw_detection = {
                     "schema": RAW_DETECTION_SCHEMA,
+                    **({'postprocessing_policy':detector.postprocessing_policy()} if hasattr(detector,'postprocessing_policy') else {}),
                     "contract": "gt_blind.v1",
                     "detection_method": str(
                         getattr(method, "value", method) or ""

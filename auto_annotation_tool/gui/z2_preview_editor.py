@@ -438,6 +438,8 @@ def _load_current_preview_selection(
         return
 
     if selection_changed:
+        assist=getattr(self,'_mt_assist',None)
+        if assist:assist.image_opened()
         _clear_preview_selection_transition_overlay(self)
         try:
             self.preview_canvas.grab_release()
@@ -1106,14 +1108,23 @@ def _draw_annotation_preview_overlay(self, canvas: ZoomableCanvas):
                 width=0,
                 tags=("preview_overlay",)
             )
+        warning = geometry_warning(det)
+        attrs=det.attributes or {}
+        from .z2_gt_readiness import plate_geometry_valid
+        active_pose=bool(det.polygon and len(det.polygon)==4 and not (getattr(det,'geometry',None) or {}).get('bbox_fallback') and plate_geometry_valid(det))
+        proposal_pending=bool(attrs.get('source_pose_proposal') or attrs.get('auto_pose_proposal'))
+        dpi=max(1.0,canvas.winfo_fpixels('1i')/96)
         if is_delete_candidate:
             outline = delete_color
         elif image_approved:
-            outline = approved_plate_color
+            outline = approved_plate_color if is_selected else '#688f74'
+        elif not active_pose:
+            outline = '#62c7ed' if is_selected else '#6a95a5'
         else:
-            outline = active_color if is_selected else plate_color
-        width = 2 if (is_selected or is_delete_candidate) else 1
-        dash = None if (is_selected or is_delete_candidate) else (5, 3)
+            outline = active_color if is_selected else '#9c995e'
+        width = (2.0 if (is_selected or is_delete_candidate) else 1.0)*dpi
+        dash = None
+        canvas.create_polygon(points,outline='#101820',fill='',width=width+2*dpi,tags=('preview_overlay','preview_plate_halo'))
         canvas.create_polygon(
             points,
             outline=outline,
@@ -1123,25 +1134,13 @@ def _draw_annotation_preview_overlay(self, canvas: ZoomableCanvas):
             tags=("preview_overlay", "preview_plate_outline")
         )
 
-        warning = geometry_warning(det)
-        if warning and is_selected and not light_overlay and points:
-            # The GT card occupies the strip above the polygon. Put the
-            # diagnostic below the outline so both remain readable.
-            warning_y = min(max(points[1::2]) + 14,
-                            float(canvas.canvasy(canvas.winfo_height())) - 24)
-            canvas.create_text(
-                min(points[::2]), warning_y,
-                text=warning, fill="#f0a020", anchor="nw",
-                font=("Segoe UI", 9, "bold"), tags=("preview_overlay",),
-            )
-
         # DET/FIT jest renderowane we wspólnym boxie z polem GT.
-        if is_selected and not is_delete_candidate:
-            zoom_level = max(0.01, float(getattr(canvas, "zoom_level", 1.0) or 1.0))
-            radius = 5.0 if zoom_level <= 2.0 else min(8.0, 5.0 + ((zoom_level - 2.0) * 1.0))
+        if is_selected and not is_delete_candidate and not proposal_pending:
+            radius = 5.0*dpi
             for vertex_idx, (px, py) in enumerate(polygon):
                 cx, cy = canvas.image_to_canvas_coords(px, py)
-                canvas.create_oval(
+                draw_handle=canvas.create_oval if active_pose else canvas.create_rectangle
+                draw_handle(
                     cx - radius,
                     cy - radius,
                     cx + radius,
@@ -1151,11 +1150,11 @@ def _draw_annotation_preview_overlay(self, canvas: ZoomableCanvas):
                     width=1,
                     tags=("preview_overlay",)
                 )
-                if not light_overlay:
+                if not light_overlay and (drag_active or getattr(self,'_preview_corner_drag_modifier_down',False)):
                     canvas.create_text(
                         cx,
                         cy - 12,
-                        text=str(vertex_idx + 1),
+                        text=('TL','TR','BR','BL')[vertex_idx] if vertex_idx<4 else str(vertex_idx+1),
                         fill=active_color,
                         font=("Segoe UI", 8, "bold"),
                         tags=("preview_overlay",)
@@ -1558,18 +1557,10 @@ def _draw_preview_plate_combo_overlay(
                 (ix2, iy2 - corner, ix2, iy2, ix2 - corner, iy2),
             )
 
-        for coords in lines:
-            canvas.create_line(
-                *coords,
-                fill=icon_fg,
-                width=1.6,
-                capstyle=tk.ROUND,
-                tags=(
-                    "preview_overlay",
-                    "preview_plate_combo_overlay",
-                    "preview_fullscreen_toggle",
-                ),
-            )
+        from ..icons import IconManager
+        canvas.create_image((fs_icon_x1+fs_icon_x2)/2,(y1+y2)/2,
+                            image=IconManager.get_image('maximize',16,master=canvas,color=icon_fg),
+                            tags=('preview_overlay','preview_plate_combo_overlay','preview_fullscreen_toggle'))
 
         self._z2_gt_pack_status_bbox = None
         self._plate_gt_mode_toggle_bbox = None
@@ -1579,6 +1570,7 @@ def _draw_preview_plate_combo_overlay(
             float(fs_icon_x2),
             float(y2),
         )
+        canvas.addtag_withtag(getattr(canvas,'VIEWPORT_FIXED_TAG','preview_viewport_fixed'),'preview_plate_combo_overlay')
 
         try:
             canvas.addtag_withtag(
@@ -2796,6 +2788,7 @@ def _commit_new_preview_polygon(self):
     )
     new_det.attributes["manually_edited"] = "true"
     new_det.attributes["manual_source"] = "preview"
+    new_det.attributes["annotation_origin"] = "manual"
     finalize_manual_geometry(new_det, fixed_points, image_size=(ann.width, ann.height))
     ann.detections.append(new_det)
     try:

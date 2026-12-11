@@ -12,7 +12,7 @@ from auto_annotation_tool.gui import z2_preview_workflow as preview
 
 def annotation(name, kind="empty", approved=False):
     attributes = {"manually_edited": "true"} if kind == "manual" else {}
-    detections = [] if kind == "empty" else [SimpleNamespace(label="plate", attributes=attributes)]
+    detections = [] if kind == "empty" else [SimpleNamespace(label="plate", attributes=attributes,polygon=[(0,0),(20,0),(20,10),(0,10)],bbox=(0,0,20,10),geometry={})]
     return SimpleNamespace(filename=name, detections=detections, _approved_for_training=approved)
 
 
@@ -28,6 +28,8 @@ class AutoResultListTests(unittest.TestCase):
         owner._campaign_reuse_manual_filenames = set()
         owner._campaign_hidden_project_approved_filenames = set()
         owner._get_preview_approved_filenames_base.return_value = set()
+        owner._get_plate_detections.side_effect=lambda ann:[d for d in ann.detections if d.label=='plate']
+        owner._resource_list_filters=()
         owner._get_campaign_hidden_project_approved_filenames_runtime.return_value = set()
         owner._get_campaign_manual_touched_filenames.return_value = set()
         owner._get_preview_list_render_state = MethodType(state._get_preview_list_render_state, owner)
@@ -55,9 +57,9 @@ class AutoResultListTests(unittest.TestCase):
                     owner = self.owner(free)
                     owner._restore_preview_from_annotation_run.return_value = restored
                     owner.current_annotations[0].detections = annotation("x", "auto").detections
-                    self.assertEqual(owner.rows[0], "--")
+                    self.assertEqual(owner.rows[0], "Do oznaczenia")
                     workflow._finalize_successful_annotation_run_ui(owner, Path("test-run"))
-                    self.assertEqual(owner.rows, ["A", "--", "M|OK", "A|OK"])
+                    self.assertEqual(owner.rows, ["A", "Do oznaczenia", "M|OK", "A|OK"])
                     owner._populate_preview_list_async.assert_called_once()
                     owner._restore_preview_from_annotation_run.assert_called_once_with(Path("test-run"), defer_ui_restore=True)
                     self.assertEqual(owner.current_preview_index, 2)
@@ -70,7 +72,7 @@ class AutoResultListTests(unittest.TestCase):
             return 1
         with patch.object(workflow, "_merge_pre_run_visible_state_after_auto", side_effect=merge):
             workflow._finalize_successful_annotation_run_ui(owner, Path("test-run"))
-        self.assertEqual(owner.rows, ["A", "--", "M|OK", "A|OK", "M"])
+        self.assertEqual(owner.rows, ["A", "Do oznaczenia", "M|OK", "A|OK", "M"])
         owner._populate_preview_list_async.assert_called_once()
 
     def test_manual_template_does_not_become_auto(self):
@@ -78,7 +80,7 @@ class AutoResultListTests(unittest.TestCase):
         owner._open_existing_run_for_campaign_review.return_value = True
         workflow._finalize_successful_annotation_run_ui(owner, Path("test-run"), manual_template=True)
         owner._populate_preview_list_async.assert_not_called()
-        self.assertEqual(owner.rows[0], "--")
+        self.assertEqual(owner.rows[0], "Do oznaczenia")
 
     def test_plate_only_final_merge_cannot_restore_old_vehicle_boxes(self):
         owner = self.owner(False)
@@ -155,7 +157,7 @@ class AutoResultListTests(unittest.TestCase):
             preview._populate_preview_list_async(owner, batch_size=10, render_current=False, preserve_selection=True)
             old_job = owner._preview_list_populate_after_id
             self.assertTrue(old_job)
-            self.assertIn("[--]", owner.preview_listbox.get(0))
+            self.assertIn("[Do oznaczenia]", owner.preview_listbox.get(0))
             owner.current_annotations = [annotation(f"image_{i}.jpg", "auto") for i in range(600)]
             workflow._finalize_successful_annotation_run_ui(owner, Path("test-run"))
             self.assertNotIn(old_job, root.tk.call("after", "info"))

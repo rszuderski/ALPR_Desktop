@@ -5,6 +5,8 @@ Zakładka: Autoanotacja - główne przetwarzanie YOLO (pojazdy + tablice)
 Układ 3-kolumnowy z interaktywną przeglądarką na Canvasie.
 """
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import json
@@ -578,7 +580,7 @@ class AnnotationTab:
         try:
             from ..campaign_manager import CAMPAIGN
 
-            skip_free_mode_snapshot = bool(CAMPAIGN.get_active_project_name()) and not bool(
+            skip_free_mode_snapshot = bool(resolve_work_context(self).project) and not bool(
                 getattr(self.app, "campaign_free_mode", False)
             )
         except Exception:
@@ -619,10 +621,9 @@ class AnnotationTab:
             self._ui_dispatch_queue.put_nowait(fn)
         except Exception:
             pass
-        try:
-            self._ensure_ui_dispatch_pump()
-        except Exception:
-            pass
+        # The pump is started in __init__ on Tk's thread and stays scheduled.
+        # Calling after() here can deadlock: a worker logging handler holds its
+        # log lock while Tk is draining a callback which needs that same lock.
 
     def _queue_progress_update(self, pct, current, total, filename, successful=0):
         payload = (
@@ -701,6 +702,7 @@ class AnnotationTab:
         self._update_progress(*payload)
 
     def _ensure_ui_dispatch_pump(self):
+        if threading.current_thread() is not threading.main_thread():return
         if getattr(self, "_ui_dispatch_after_id", None):
             return
         try:
@@ -905,6 +907,8 @@ class AnnotationTab:
                 manually_edited = str(attributes.get("manually_edited", "") or "").strip().lower() == "true"
                 manual_source = str(attributes.get("manual_source", "") or "").strip().lower()
                 cvat_source = str(getattr(det, "_cvat_source", "") or "").strip().lower()
+                if attributes.get('annotation_origin') in ('manual','external_reference'):
+                    continue
                 if manually_edited or manual_source or cvat_source == "manual":
                     continue
                 try:

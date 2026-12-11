@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 import math
 import importlib.util
@@ -1443,7 +1445,7 @@ def _mobile_export_artifact_sources(self) -> list[tuple[Path, str, str, str, str
         sources.append((path, CONFIG.normalize_task_target(target), label, project_name, project_root))
 
     try:
-        project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        project_name = str(resolve_work_context(self).project or "").strip()
         project_root = CAMPAIGN.get_active_project_root_dir() if project_name else None
         if project_root:
             project_models = Path(project_root) / "6_models" / "trained"
@@ -2177,22 +2179,6 @@ def _mobile_export_parse_pip_size(line: str) -> tuple[int | None, float | None]:
         float(fraction) if isinstance(fraction, (float, int)) else None,
     )
 
-    progress_match = re.search(
-        r"([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)\s*(GB|GiB|MB|MiB|KB|KiB|B)",
-        text,
-        flags=re.IGNORECASE,
-    )
-    if progress_match:
-        current = float(progress_match.group(1)) * multiplier(progress_match.group(3))
-        total = float(progress_match.group(2)) * multiplier(progress_match.group(3))
-        progress = max(0.0, min(0.98, current / max(1.0, total)))
-        return int(total), progress
-
-    matches = re.findall(r"\(([0-9]+(?:\.[0-9]+)?)\s*(GB|GiB|MB|MiB|KB|KiB|B)\)", text, flags=re.IGNORECASE)
-    if matches:
-        number, unit = matches[-1]
-        return int(float(number) * multiplier(unit)), None
-    return None, None
 
 def _mobile_export_int_or_none(value) -> int | None:
     try:
@@ -3465,7 +3451,7 @@ def _mobile_export_history_sources(self) -> list[tuple[Path, str, str, str]]:
     add_source(getattr(current_history, "history_dir", None), "Aktywna historia")
 
     try:
-        project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        project_name = str(resolve_work_context(self).project or "").strip()
         project_root = CAMPAIGN.get_active_project_root_dir() if project_name else None
         if project_root:
             add_source(Path(project_root) / "5_training_runs", f"Projekt: {project_name}", project_name=project_name, project_root=str(project_root))

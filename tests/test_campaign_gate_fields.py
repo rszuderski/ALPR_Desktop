@@ -37,7 +37,8 @@ def gate_renderer(canvas, *, theme="dark_graphite", zoom=1.0, local_zoom=1.0):
               gate_field_copy=gate_field_copy, field_layout=field_layout, draw_field=draw_field,
               text_height=text_height, blend_hex_colors=blend_hex_colors, gate_electrode_style=gate_electrode_style,
               CAMPAIGN_TRANSITION_GRAPH=CAMPAIGN_TRANSITION_GRAPH, stage_pos={}, node_y=450,
-              width=1500, graph_zoom_scale=zoom, zoom_for_fonts=zoom, graph_base_font_scale=1.22,
+              width=1500, height=1000, graph_zoom_scale=zoom, zoom_for_fonts=zoom, graph_base_font_scale=1.22,
+              _world_x=lambda x, width: x / zoom, _world_y=lambda y, height: y / zoom,
               gate_offsets={}, free_drag_extent=10000, active_project_name="read-only-preview",
               current_iteration=4, current_step=2, selected_path="char_from_images",
               approve_blink_seen=set(), approve_blink_active_keys=set(), pending_gate_zoom_badges=[])

@@ -279,7 +279,7 @@ def _preview_list_item_text(
     quality = self._get_preview_annotation_quality_summary(ann)
     metrics_prefix = ""
     if int(quality.get("plate_count", 0) or 0) > 0:
-        metric_parts = [f"D{float(quality.get('min_confidence', 0.0) or 0.0):.2f}"]
+        metric_parts = (["Ręczna"] if all(_plate_detection_is_manual(d) for d in self._get_plate_detections(ann)) else [f"D{float(quality.get('min_confidence', 0.0) or 0.0):.2f}"])
         if int(quality.get("fit_count", 0) or 0) > 0:
             metric_parts.append(f"F{float(quality.get('min_fit_score', 0.0) or 0.0):.2f}")
         metrics_prefix = f"{' '.join(metric_parts)} | "
@@ -383,7 +383,12 @@ def _build_preview_list_render_state_cache(
             )
         )
         origin_tag = "M" if manual else "A" if auto else "--"
-        if gt_missing:
+        from .z2_gt_readiness import plate_geometry_valid
+        geometry_incomplete=any(not plate_geometry_valid(d) or (d.attributes or {}).get('auto_proposal')=='true' for d in self._get_plate_detections(ann))
+        if geometry_incomplete:
+            status_text=f'{origin_tag}|GEOMETRIA AT'
+            bucket='problem'
+        elif gt_missing:
             status_text = f"{origin_tag}|BRAK GT: {gt_missing}"
             bucket = "problem"
         elif approved:
@@ -396,10 +401,11 @@ def _build_preview_list_render_state_cache(
             status_text = "A"
             bucket = "auto"
         else:
-            status_text = "--"
-            bucket = "problem"
+            status_text = "--" if annotation_has_processing_problem(ann) else "Do oznaczenia"
+            bucket = "problem" if annotation_has_processing_problem(ann) else "pending"
 
         cache[id(ann)] = {
+            'geometry_incomplete':geometry_incomplete,
             "approved": approved,
             "auto": auto,
             "bucket": bucket,
@@ -490,6 +496,13 @@ def _preview_annotation_origin_tag(self, ann) -> str:
     return "--"
 
 
+def annotation_has_processing_problem(ann):
+    """Unknown/unprocessed input is not a failed inference or a bad annotation."""
+    status=getattr(ann,'status',None)
+    name=str(getattr(status,'name',status) or '').upper()
+    return name in {'NO_VEHICLE','NO_PLATE','PARTIAL_PLATE','MULTIPLE_VEHICLES','ERROR'}
+
+
 def _preview_annotation_status_tag(self, ann) -> str:
     cached_state = self._get_preview_list_render_state(ann)
     if cached_state is not None:
@@ -503,7 +516,7 @@ def _preview_annotation_status_tag(self, ann) -> str:
         if origin_tag in {"M", "A"}:
             return f"{origin_tag}|OK"
         return "OK"
-    return origin_tag
+    return 'Do oznaczenia' if origin_tag=='--' and not annotation_has_processing_problem(ann) else origin_tag
 
 
 def _preview_annotation_has_auto_plate(self, ann) -> bool:
@@ -1312,6 +1325,7 @@ def _preview_list_item_color(self, ann) -> str:
 def _preview_list_color_for_bucket(self, bucket: str) -> str:
     palette = getattr(self.app, "palette", {})
     normalized = str(bucket or "").strip().lower()
+    if normalized=='external':return palette.get('info',palette.get('fg','#b0c0b0'))
     if normalized == "reused":
         return palette.get("warning", "#f39c12")
     if normalized == "approved":
@@ -1324,6 +1338,10 @@ def _preview_list_color_for_bucket(self, bucket: str) -> str:
 
 
 def _preview_list_effective_color_bucket(self, ann) -> str:
+    if len(getattr(self,'_resource_list_filters',()))==7:
+        from .z2_list_filters import facts
+        f=facts(self,ann)
+        return 'approved' if f['approved'] else 'problem' if f['nok'] else 'manual' if 'Manual' in f['origins'] else 'auto' if 'Auto' in f['origins'] else 'external'
     cached_state = self._get_preview_list_render_state(ann)
     if isinstance(cached_state, dict):
         if cached_state.get("gt_missing"):
@@ -1374,6 +1392,7 @@ def _preview_annotation_sort_bucket_for_mode(self, ann, sort_mode: str | None = 
     if normalized_sort == "Status: A, M, OK, problem":
         cached_state = self._get_preview_list_render_state(ann)
         if cached_state is not None:
+            if cached_state.get('geometry_incomplete'):return 'problem'
             origin_tag = str(cached_state.get("origin_tag", "") or "").strip().upper()
             if origin_tag == "A":
                 return "auto"
@@ -1492,19 +1511,22 @@ def _get_preview_list_entries(self) -> list[tuple[int, ImageAnnotation]]:
         or not frozen_order
     ):
         self._store_preview_list_frozen_order(sort_mode, base_entries)
-        return base_entries
+        from .resource_list_presentation import sort_z2_entries
+        return sort_z2_entries(self, base_entries)
 
     ordered_entries, matched_count = self._apply_preview_list_frozen_order(base_entries)
     if matched_count <= 0:
         self._store_preview_list_frozen_order(sort_mode, base_entries)
-        return base_entries
-    return ordered_entries
+        from .resource_list_presentation import sort_z2_entries
+        return sort_z2_entries(self, base_entries)
+    from .resource_list_presentation import sort_z2_entries
+    return sort_z2_entries(self, ordered_entries)
 
 
 def _get_preview_display_index(self, actual_index: int | None) -> int | None:
     if actual_index is None:
         return None
-    index_map = dict(getattr(self, "_preview_list_display_index_map", {}) or {})
+    index_map = getattr(self, "_preview_list_display_index_map", {}) or {}
     try:
         normalized_index = int(actual_index)
     except Exception:
@@ -1576,7 +1598,10 @@ def _set_selected_preview_images_approved(self, *args, **kwargs):
 
 
 def _refresh_preview_list_summary(self, *args, **kwargs):
-    return z2_workflow_methods._refresh_preview_list_summary(self, *args, **kwargs)
+    result=z2_workflow_methods._refresh_preview_list_summary(self, *args, **kwargs)
+    from .z2_list_filters import refresh_summary
+    refresh_summary(self)
+    return result
 
 
 def _refresh_preview_list_legend_theme(self, *args, **kwargs):
@@ -1919,6 +1944,9 @@ def _mark_preview_image_dirty(
     versions[ann.filename] = int(versions.get(ann.filename, 0)) + 1
     was_dirty = ann.filename in self._preview_dirty_images
     self._preview_dirty_images.add(ann.filename)
+    # Fast edits used to skip all header/right-panel refreshes until navigation.
+    from .z2_gt_review import schedule_annotation_state_refresh
+    schedule_annotation_state_refresh(self)
     if refresh_list and not was_dirty:
         self._refresh_preview_list(preserve_selection=True, render_current=False)
     elif not was_dirty and refresh_row:
@@ -2240,6 +2268,8 @@ def _cancel_deferred_campaign_restore_ui(self) -> None:
 
 
 def _cancel_deferred_campaign_run_restore(self) -> None:
+    from .z2_view_loading import finish
+    finish(self)
     self._campaign_deferred_run_restore_in_progress = False
     self._campaign_deferred_run_restore_payload_applied = False
     self._campaign_deferred_run_restore_target_dir = ""
@@ -2430,6 +2460,8 @@ def _schedule_deferred_campaign_run_restore(
             self._set_status_label_state(str(status_message).strip(), "neutral")
         except Exception:
             pass
+    from . import z2_view_loading
+    z2_view_loading.begin(self)
     scheduled_at = time.perf_counter()
 
     def worker() -> None:
@@ -2481,6 +2513,7 @@ def _schedule_deferred_campaign_run_restore(
             if token != int(getattr(self, "_campaign_deferred_run_restore_token", 0) or 0):
                 return
             if not payload:
+                z2_view_loading.finish(self)
                 self._campaign_deferred_run_restore_in_progress = False
                 self._campaign_deferred_run_restore_payload_applied = False
                 self._campaign_deferred_run_restore_target_dir = ""
@@ -2506,6 +2539,7 @@ def _schedule_deferred_campaign_run_restore(
                 ),
             )
             if not applied:
+                z2_view_loading.finish(self)
                 self._campaign_deferred_run_restore_payload_applied = False
                 self._campaign_deferred_run_restore_in_progress = False
                 try:
@@ -2703,7 +2737,9 @@ def _set_preview_list_population_active(self, active: bool) -> None:
     )
     if left_frame is not None and previous_minsize is not None:
         try:
-            left_frame.grid_rowconfigure(0, minsize=int(previous_minsize))
+            # The population freeze must not survive as a historical minimum
+            # after the instruction content wraps to the current pane width.
+            left_frame.grid_rowconfigure(0, minsize=0)
         except Exception:
             pass
     self._left_panel_top_row_minsize_before_preview_population = None
@@ -2745,6 +2781,12 @@ def _refresh_preview_list(
     recolor_rows: bool = True,
     refresh_summary: bool = True,
 ):
+    if len(getattr(self, "current_annotations", []) or []) >= 1200:
+        return self._populate_preview_list_async(
+            preserve_selection=preserve_selection, render_current=render_current,
+            on_progress=on_progress, invalidate_runtime=invalidate_runtime,
+            rebuild_state_cache=rebuild_state_cache, recolor_rows=recolor_rows,
+            refresh_summary=refresh_summary, lightweight_summary=lightweight_summary)
     self._cancel_preview_list_population()
     self._set_preview_list_population_active(False)
     if invalidate_runtime:

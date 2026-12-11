@@ -184,6 +184,7 @@ def _import_external_annotation_run_to_workspace(
     allowed_normalized_names: set[str] | None = None,
     copy_images: bool = True,
     progress_callback=None,
+    input_collection=None,
 ) -> tuple[Path | None, str, bool]:
     def _notify_progress(percent: float, message: str) -> None:
         if not callable(progress_callback):
@@ -203,6 +204,9 @@ def _import_external_annotation_run_to_workspace(
         return None, "Nie znaleziono wskazanego katalogu runu.", False
 
     source_xml_path = source_run_dir / "annotations.xml"
+    if input_collection is None:
+        from ..input_collections import new_collection
+        input_collection=new_collection(source_run_dir.name,role='annotations')
     if not source_xml_path.exists():
         return None, "Wybrany katalog nie zawiera pliku annotations.xml.", False
 
@@ -386,6 +390,16 @@ def _import_external_annotation_run_to_workspace(
                 else str(source_manifest.get("input_dir") or "").strip()
             ),
         }
+        from ..ranking.scene_classification import carry_z2
+        scene_binding=carry_z2(imported_run_dir,[r[2] for r in resolved_images],
+            [source_run_dir,compatible_images_dir,source_manifest.get('input_dir')])
+        if scene_binding:imported_manifest['scene_classification']=scene_binding
+        imported_manifest['input_collections']={input_collection['id']:input_collection}
+        imported_manifest['collection_ids']=[input_collection['id']]
+        if CAMPAIGN.get_active_project_name():
+            from ..input_collections import attach,save_metadata
+            shas={CAMPAIGN.photograph_identity_key(source_image_path=r[2]).removeprefix('img-sha256-') for r in resolved_images}
+            save_metadata(CAMPAIGN,lambda manifest:attach(manifest,input_collection,sha256s=shas))
         self._annotation_run_manifest_path(imported_run_dir).write_text(
             json.dumps(imported_manifest, ensure_ascii=False, indent=2),
             encoding="utf-8",

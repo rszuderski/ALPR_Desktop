@@ -22,6 +22,7 @@ from ..plate_ground_truth import (
     ensure_plate_detection_contract,
     normalize_plate_layout_gt,
     normalize_plate_ground_truth_text,
+    ground_truth_reference_metadata,
 )
 
 
@@ -135,6 +136,8 @@ def build_plate_source_gt_hash(
             layout_gt,
         )
     )
+    reference=ground_truth_reference_metadata(attrs)
+    if reference:core+='|'+json.dumps(reference,sort_keys=True,ensure_ascii=False)
     return _stable_sha256_text(core)
 
 
@@ -199,6 +202,8 @@ def count_xml_plate_cut_targets(xml_path: Path) -> dict:
                     )
                 )
             )
+            reference=ground_truth_reference_metadata(attributes)
+            if reference:image_gt_parts[-1]+='|'+json.dumps(reference,sort_keys=True,ensure_ascii=False)
 
         if image_plate_count > 0:
             images_with_plates += 1
@@ -491,7 +496,7 @@ def _xml_plate_gt_contracts(xml_path: Path) -> dict[str, dict]:
         except Exception:
             image_width = image_height = 0
 
-        for poly in image_el.findall(".//polygon[@label='plate']"):
+        for poly in image_el.findall(".//polygon[@label='plate']")+image_el.findall(".//box[@label='plate']"):
             _confidence, attributes = read_xml_plate_attributes(poly)
             plate_id = str(
                 attributes.get("plate_annotation_id") or ""
@@ -521,6 +526,7 @@ def _xml_plate_gt_contracts(xml_path: Path) -> dict[str, dict]:
                 "image_height": image_height,
                 "ground_truth_text": gt_text,
                 "ground_truth_source": gt_source,
+                **ground_truth_reference_metadata(attributes),
                 "plate_layout_gt": layout_gt,
                 "source_gt_hash": build_plate_source_gt_hash(
                     image_name,
@@ -636,8 +642,9 @@ def refresh_preview_gt_metadata_from_current_xml(
             continue
         attrs = dict(record.get("plate_attributes") or {})
         plate_id = str(
-            record.get("source_annotation_id")
+            record.get("plate_annotation_id")
             or attrs.get("plate_annotation_id")
+            or record.get("source_annotation_id")
             or ""
         ).strip()
         if not plate_id:
@@ -670,6 +677,9 @@ def refresh_preview_gt_metadata_from_current_xml(
 
         record["ground_truth_text"] = gt_text or None
         record["ground_truth_source"] = gt_source or None
+        reference=ground_truth_reference_metadata(contract)
+        record.update(reference)
+        attrs.update(reference)
         record["source_gt_hash"] = str(
             contract.get("source_gt_hash") or ""
         ).strip() or None

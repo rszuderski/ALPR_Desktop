@@ -3,6 +3,7 @@ from pathlib import Path
 import tkinter.font as tkfont
 
 from .z2_inline_hud import fit_text
+from ..plate_ground_truth import plate_text_reference
 
 
 _HUD_CANVAS_BG = "#1f1f1f"
@@ -127,6 +128,16 @@ def resolve_inline_hud_filename_hint(data: dict | None) -> str:
 def resolve_inline_hud_plate_status(host, data: dict | None) -> tuple[str, str]:
     source = data if isinstance(data, dict) else {}
     palette = getattr(getattr(host, "app", None), "palette", {}) or {}
+    selection=source.get('annotation_selection') or {}
+    if selection.get('requires_version_selection'):
+        return 'WYBÓR WERSJI AZ',str(palette.get('warning','#ffd166'))
+    if selection.get('active') is False:
+        return 'ALTERNATYWNA WERSJA AZ',str(palette.get('muted','#8b949e'))
+    if source.get('az_version_conflict'):
+        return 'WYBÓR WERSJI AZ',str(palette.get('warning','#ffd166'))
+    from .z3_review_runtime import external_character_reference_is_current
+    if external_character_reference_is_current(source):
+        return 'REFERENCJA ZEWNĘTRZNA',str(palette.get('success','#77c477'))
 
     gold_state = source.get("gold_state")
     if isinstance(gold_state, dict) and bool(gold_state.get("excluded", False)):
@@ -197,6 +208,10 @@ def plan_inline_hud(host, width, data, status_layout):
         Path(str(data.get("source_image") or "")).name
         or str(data.get("plate_id") or "Brak pliku")
     )
+    if getattr(host,'_resource_list_filters',None) is not None:
+        from .resource_list_presentation import describe
+        columns,_=describe(host,data,z3=True)
+        filename=f'{columns[1]} · tablica {columns[2]}'
     left, top, right = 12, 8, max(60, width - 12)
     file_limit = max(20, right - 80 - left - file_font.measure(prefix))
     lines = [
@@ -245,7 +260,14 @@ def plan_inline_hud(host, width, data, status_layout):
         else ""
     )
 
-    if saved_number and number_source == "manual_z2":
+    completeness,_ = plate_text_reference(dict(attrs,**(data or {})))
+    if saved_number and completeness=='partial':
+        number_text = f"GT robocze (częściowe): {saved_number}"
+    elif saved_number and completeness=='ambiguous':
+        number_text = f"GT niejednoznaczne: {saved_number}"
+    elif saved_number and number_source=='external_reference':
+        number_text = f"GT zewnętrzne: {saved_number}"
+    elif saved_number and number_source == "manual_z2":
         number_text = f"GT z Z2: {saved_number}"
     elif saved_number and review_status == "approved":
         number_text = f"GT Z3: {saved_number}"

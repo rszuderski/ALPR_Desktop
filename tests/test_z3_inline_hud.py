@@ -46,6 +46,7 @@ def test_hud_is_text_only_left_anchored_and_fits_narrow_and_fullscreen_canvas(ro
         assert "preview_action::edit_source_filename" in canvas.gettags(filenames[-1])
         assert canvas.find_withtag("preview_action::toggle_plate_layout")
         counters = [canvas.itemcget(item, "text") for item in canvas.find_withtag("preview_inline_hud_counts")]
-        assert "Tablica 10/1171" in counters and "Ramki: 7" in counters
+        assert "Tablica:" in counters and "10/1171" in counters
+        assert "Ramki:" in counters and "7" in counters
     finally:
         canvas.destroy()

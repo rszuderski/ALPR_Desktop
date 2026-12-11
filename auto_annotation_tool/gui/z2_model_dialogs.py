@@ -7,6 +7,8 @@ The owning class delegates to them, which physically reduces tab_annotation.py
 without changing the state model or the public method names used by callbacks.
 """
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import datetime
@@ -181,7 +183,7 @@ def _prompt_campaign_plate_auto_model_choice(self, *, force_campaign: bool = Fal
 
     try:
         from ..campaign_manager import CAMPAIGN
-        if not CAMPAIGN.get_active_project_name() and not force_campaign:
+        if not resolve_work_context(self).project and not force_campaign:
             return True
     except Exception:
         if not force_campaign:
@@ -943,7 +945,7 @@ def _prompt_campaign_return_to_wizard_ok_modal(
         or graph_context.get("source_graph_gate_id"),
     )
     is_t06_context = bool(graph_gate_id == "T05")
-    is_t07_repair_context = bool(graph_gate_id == "T04" and repair_origin_gate_id == "T06")
+    is_t07_repair_context = bool(graph_gate_id in {"T04", "T06"} and repair_origin_gate_id == "T06")
     if is_t06_context:
         dialog_title = "Przekazanie zdjęć [OK] do Z3"
         lead_title = "Przekaż zatwierdzone zdjęcia albo zostań w Z2"

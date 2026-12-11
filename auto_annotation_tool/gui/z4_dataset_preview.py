@@ -111,6 +111,9 @@ class _AugmentationSources:
         self._paths = {}
         self._outputs = {}
         self._source_paths = {}
+        self.material = {str((self.root/r["image_path"]).resolve()).casefold():r
+                         for r in self._json(self.root/"metadata_manifest.json").get("items",[])
+                         if r.get("image_path") and r.get("procedural_root")}
         manifest = self._json(self.root / "augmentation_manifest.json")
         self.declared_root = manifest.get("dataset_dir")
 
@@ -381,13 +384,14 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
     preview_frame.grid(row=1, column=1, sticky=tk.NSEW)
     preview_frame.columnconfigure((0, 1), weight=1, uniform="images")
     preview_frame.rowconfigure(0, weight=1)
-    panels, canvases, sizes = {}, {}, {}
+    panels, canvases, sizes, titles = {}, {}, {}, {}
     for column, key, title in ((0, "effect", "Efekt"), (1, "original", "Oryginał")):
         panel = ttk.Frame(preview_frame)
         panel.grid(row=0, column=column, sticky=tk.NSEW, padx=(0, 4) if column == 0 else (4, 0))
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(1, weight=1)
-        ttk.Label(panel, text=title, font=("Segoe UI", 11, "bold")).grid(row=0, column=0, sticky=tk.W, pady=(0, 5))
+        titles[key]=ttk.Label(panel, text=title, font=("Segoe UI", 11, "bold"))
+        titles[key].grid(row=0, column=0, sticky=tk.W, pady=(0, 5))
         canvas = ZoomableCanvas(panel, width=1, height=1, bg="#111111", highlightthickness=0)
         canvas.show_info = False
         canvas.grid(row=1, column=0, sticky=tk.NSEW)
@@ -504,6 +508,9 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
         pair = sources.resolve(item)
         state["pair"] = pair
         synthetic = pair.get("synthetic", False)
+        procedural = sources.material.get(str(item["image"].resolve()).casefold(),{})
+        titles["original"].configure(text="Tablica proceduralna — baza" if procedural else "Oryginał")
+        titles["effect"].configure(text="Wariant tablicy proceduralnej" if procedural else "Efekt")
         if synthetic:
             panels["effect"].grid()
             panels["original"].grid_configure(column=1, columnspan=1, padx=(4, 0))
@@ -529,7 +536,11 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
             warning = f"Nie udało się odczytać obrazu: {exc}"
         state["loaded_index"] = idx
         export_button.configure(state="normal" if synthetic and state["original"] is not None and state["effect"] is not None else "disabled")
-        info_var.set(f"{idx+1}/{len(items)} · {item['split']} · {item['image'].name}" + (f"\n{warning}" if warning else ""))
+        origin_note=""
+        if procedural:
+            from ..synthetic_plates.grammar import NAMES
+            origin_note=f" · syntetyk · {NAMES.get(procedural.get('category'), '')} · {procedural.get('text','')}"
+        info_var.set(f"{idx+1}/{len(items)} · {item['split']}{origin_note} · {item['image'].name}" + (f"\n{warning}" if warning else ""))
         schedule_redraw()
         try:
             if item_list.curselection() != (idx,):

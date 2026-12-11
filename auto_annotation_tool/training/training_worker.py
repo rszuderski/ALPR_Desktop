@@ -95,6 +95,7 @@ def run_job(job_path: Path) -> int:
             "type": "progress",
             "percent": float(percent or 0.0),
             "message": str(message or "").strip(),
+            "training_protocol_snapshot": getattr(trainer.current_run,'training_protocol_snapshot',{}) or {},
         },
     )
     trainer.on_training_end = lambda success, message: _append_event(
@@ -136,6 +137,7 @@ def run_job(job_path: Path) -> int:
             logger.debug(f"Nie udało się uruchomić monitora zasobów treningu: {e}")
             resource_monitor = None
 
+        trainer._defer_report_finalization = True
         trainer._training_loop(
             str(payload.get("model_file") or "").strip(),
             str(payload.get("dataset_path") or "").strip(),
@@ -153,6 +155,9 @@ def run_job(job_path: Path) -> int:
             except Exception as e:
                 logger.debug(f"Nie udało się domknąć monitora zasobów treningu: {e}")
         stop_event.set()
+        # The self-contained report includes the finalized resource log, also
+        # after STOP/error. It must not be frozen before resource_monitor.stop().
+        trainer._export_training_report_artifacts(history.get_run(run_id) or trainer.current_run)
 
     return 0
 

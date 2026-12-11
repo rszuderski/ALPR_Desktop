@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Z2 annotation-run manifest and dataset-source helpers extracted from tab_annotation.py."""
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import json
@@ -332,8 +334,24 @@ def _write_annotation_run_manifest(self, run_dir: Path, input_dir: Path):
         "approved_filenames": [],
         "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
+    # Keep the provider import immutable, while allowing native work to resume
+    # from a later complete merged run rather than the original import again.
+    try:
+        from ..campaign_manager import CAMPAIGN
+        source=CAMPAIGN.get_project_start_plate_source()
+        previous=getattr(self,'_campaign_auto_pre_run_visible_state',{}) or {}
+        if source.get('source_mode')=='project_resource_import' and previous.get('annotations'):
+            payload['project_resource_pool_base']=str(source.get('source_run_path') or '')
+            payload['preserves_active_project_pool']=True
+    except Exception:
+        pass
     payload.update(self._collect_plate_model_manifest_fields())
+    from .z2_mt_assistance import settings
+    payload['mt_operations']=settings(self)
     payload.update(self._collect_annotation_run_scope_manifest_fields())
+    from ..ranking.scene_classification import inherit_z2
+    scene_binding=inherit_z2(run_dir,source_input_dir)
+    if scene_binding:payload['scene_classification']=scene_binding
     manifest_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8"
@@ -459,13 +477,14 @@ def _get_campaign_hidden_project_approved_filenames_runtime(self) -> set[str]:
         from ..campaign_manager import CAMPAIGN
 
         if not project_name:
-            project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+            project_name = str(resolve_work_context(self).project or "").strip()
     except Exception:
         pass
 
     fast_key = (
         project_name,
         tuple(sorted(hidden_source)),
+        id(getattr(self,'current_annotations',None)),
     )
     cache = getattr(self, "_campaign_hidden_project_approved_runtime_cache", None)
     try:
@@ -500,6 +519,7 @@ def _get_campaign_hidden_project_approved_filenames_runtime(self) -> set[str]:
         project_name,
         approved_manifest_token,
         tuple(sorted(hidden_source)),
+        id(getattr(self,'current_annotations',None)),
     )
     cache = getattr(self, "_campaign_hidden_project_approved_runtime_cache", None)
     if isinstance(cache, dict) and cache.get("key") == cache_key:
@@ -519,6 +539,20 @@ def _get_campaign_hidden_project_approved_filenames_runtime(self) -> set[str]:
             hidden.add(str(Path(raw_text.replace("\\", "/")).name or "").strip().lower())
         except Exception:
             hidden.add(raw_text.replace("\\", "/").rsplit("/", 1)[-1].strip().lower())
+    # Keep partially approved photographs visible: the approval covers objects,
+    # not every current object merely sharing the photograph SHA.
+    try:
+        from ..campaign_image_identity import photograph_sha256
+        entries={photograph_sha256(e):e for e in CAMPAIGN.list_plate_approved_entries(project_name or None)}
+        for ann in getattr(self,'current_annotations',[]) or []:
+            hashes={(getattr(d,'attributes',{}) or {}).get('source_sha256') for d in getattr(ann,'detections',[]) or []}
+            hashes.discard(None);hashes.discard('')
+            if len(hashes)!=1:continue
+            snapshot=entries.get(next(iter(hashes)))
+            if snapshot and not _annotation_covered_by_approved_snapshot(ann,snapshot):
+                hidden.discard(str(ann.filename).lower());hidden.discard(Path(ann.filename).name.lower())
+    except Exception:
+        pass
     result = {name for name in hidden if name}
     try:
         self._campaign_hidden_project_approved_runtime_cache = {
@@ -550,9 +584,19 @@ def _get_preview_approved_filenames_base(self) -> set[str]:
 
 
 def _preview_annotation_can_be_approved_for_export(self, ann) -> bool:
+    if any((d.attributes or {}).get('auto_proposal')=='true' for d in getattr(ann,'detections',[])):
+        return False
     from .z2_gt_readiness import approval_block_reason
     try:
-        return bool(self._get_plate_detections(ann)) and not approval_block_reason(self, ann)
+        if not self._get_plate_detections(ann) or approval_block_reason(self,ann):return False
+        from ..campaign_image_identity import photograph_sha256
+        from ..campaign_manager import CAMPAIGN
+        expected={photograph_sha256(getattr(d,'attributes',{})) for d in getattr(ann,'detections',[]) }-{''}
+        if expected:
+            from .z2_view_loading import verified_image_identity
+            actual=verified_image_identity(self, self._resolve_preview_image_path(ann)).removeprefix('img-sha256-')
+            if expected!={actual}:return False
+        return True
     except Exception:
         return False
 
@@ -561,27 +605,18 @@ def _get_preview_approved_filenames(self) -> set[str]:
     approved = self._get_preview_approved_filenames_base()
     hidden_project_approved = _get_campaign_hidden_project_approved_filenames_runtime(self)
     annotations = list(getattr(self, "current_annotations", []) or [])
-    if annotations:
-        exportable_names = {
-            str(getattr(ann, "filename", "") or "").strip().lower()
-            for ann in annotations
-            if self._preview_annotation_can_be_approved_for_export(ann)
-            and str(getattr(ann, "filename", "") or "").strip()
-        }
-        approved = {name for name in approved if name in exportable_names}
-
-    for ann in annotations:
-        try:
-            if (
-                bool(getattr(ann, "_approved_for_training", False))
-                and self._preview_annotation_can_be_approved_for_export(ann)
-            ):
-                safe_name = str(getattr(ann, "filename", "") or "").strip().lower()
-                if safe_name and safe_name not in hidden_project_approved:
-                    approved.add(safe_name)
-        except Exception:
-            continue
-    return approved
+    # Only candidates can contribute to the approved set. Evaluating every
+    # unapproved image repeats geometry and filesystem checks on each repaint.
+    candidates = approved | {
+        str(getattr(ann, "filename", "") or "").strip().lower()
+        for ann in annotations if bool(getattr(ann, "_approved_for_training", False))
+    }
+    return {
+        str(ann.filename).strip().lower() for ann in annotations
+        if str(getattr(ann, "filename", "") or "").strip().lower() in candidates
+        and str(ann.filename).strip().lower() not in hidden_project_approved
+        and self._preview_annotation_can_be_approved_for_export(ann)
+    }
 
 
 def _sync_preview_approval_flags_from_current_sets(
@@ -625,6 +660,16 @@ def _sync_preview_approval_flags_from_current_sets(
             pass
 
     return changed
+
+
+def _annotation_covered_by_approved_snapshot(ann,snapshot):
+    def covered(detection):
+        attrs=getattr(detection,'attributes',{}) or {}
+        if attrs.get('reference_version_conflict')=='true' or attrs.get('auto_proposal')=='true':return False
+        q=getattr(detection,'polygon',None)
+        if not q:return False
+        return any(len(p.get('polygon') or [])==len(q) and max(abs(float(a)-float(b)) for x,y in zip(q,p['polygon']) for a,b in zip(x,y))<=.1 for p in snapshot.get('plates',[]))
+    return all(covered(d) for d in getattr(ann,'detections',[]) if str(getattr(d,'label','')).lower() in CONFIG.PLATE_LABELS)
 
 
 def _filter_campaign_project_approved_annotations(
@@ -684,7 +729,7 @@ def _filter_campaign_project_approved_annotations(
                 except Exception:
                     project_name = ""
             if not project_name:
-                project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+                project_name = str(resolve_work_context(self).project or "").strip()
             approved_entries = list(CAMPAIGN.list_plate_approved_entries(project_name or None) or [])
         except Exception:
             approved_entries = []
@@ -699,7 +744,7 @@ def _filter_campaign_project_approved_annotations(
             source_image_path = str(entry.get("source_image_path", "") or "").strip()
             if source_image_path:
                 try:
-                    source_key = self._build_campaign_source_image_key(source_image_path)
+                    source_key = CAMPAIGN.photograph_identity_key(entry)
                 except Exception:
                     source_key = ""
                 if source_key:
@@ -713,6 +758,13 @@ def _filter_campaign_project_approved_annotations(
 
     visible_annotations: list[ImageAnnotation] = []
     visible_names: set[str] = set()
+    # A photo-level approval must not hide an additional supplier object or a
+    # changed quad. Resolve native SHA snapshots once, outside the row loop.
+    try:
+        from ..campaign_manager import CAMPAIGN
+        from ..campaign_image_identity import photograph_sha256
+        accepted_by_identity={'img-sha256-'+photograph_sha256(e):e for e in CAMPAIGN.list_plate_approved_entries() if photograph_sha256(e)}
+    except Exception:accepted_by_identity={}
     removed_project_approved_names: set[str] = set()
     removed_count = 0
     safe_image_dir = image_dir if isinstance(image_dir, Path) else None
@@ -730,14 +782,17 @@ def _filter_campaign_project_approved_annotations(
                 candidate_path = Path(filename)
                 if not candidate_path.is_absolute():
                     candidate_path = safe_image_dir / filename
-                source_key = self._build_campaign_source_image_key(candidate_path)
+                from .z2_view_loading import verified_image_identity
+                source_key = verified_image_identity(self, candidate_path)
             except Exception:
                 source_key = ""
 
         is_project_approved = bool(
             (source_key and source_key in project_approved_source_keys)
-            or filename_key in project_approved_filenames
         )
+        snapshot=accepted_by_identity.get(source_key)
+        if is_project_approved and snapshot:
+            is_project_approved=_annotation_covered_by_approved_snapshot(ann,snapshot)
         manual_hidden_override = bool(
             filename_key in preserve_manual_hidden
             and (
@@ -745,7 +800,7 @@ def _filter_campaign_project_approved_annotations(
                 or filename_key in filtered_run_approved
             )
         )
-        if (is_project_approved or filename_key in filtered_extra_hidden) and not manual_hidden_override:
+        if is_project_approved and not manual_hidden_override:
             removed_count += 1
             if is_project_approved:
                 removed_project_approved_names.add(filename_key)
@@ -798,21 +853,27 @@ def _persist_preview_approved_filenames(self) -> bool:
 
 
 def _preview_annotation_is_explicitly_approved(self, ann, approved_names: set[str] | None = None) -> bool:
-    if not self._preview_annotation_can_be_approved_for_export(ann):
-        return False
     filename = str(getattr(ann, "filename", "") or "").strip().lower()
     if not filename:
         return False
+    training = bool(getattr(ann, "_approved_for_training", False))
+    if not training and approved_names is not None and filename not in approved_names:
+        return False
+    if not training and approved_names is None:
+        # Native approval collections already hold normalized names. Most rows
+        # are pending: avoid constructing the entire union for each visible cell.
+        if (filename not in (getattr(self, '_preview_approved_filenames', None) or ())
+                and filename not in (getattr(self, '_campaign_pending_approved_filenames', None) or ())):
+            return False
     if filename in _get_campaign_hidden_project_approved_filenames_runtime(self):
         return False
-    try:
-        if bool(getattr(ann, "_approved_for_training", False)):
-            return True
-    except Exception:
-        pass
+    if training:
+        return self._preview_annotation_can_be_approved_for_export(ann)
     if approved_names is None:
         approved_names = self._get_preview_approved_filenames_base()
-    return filename in approved_names
+    if not bool(getattr(ann, "_approved_for_training", False)) and filename not in approved_names:
+        return False
+    return self._preview_annotation_can_be_approved_for_export(ann)
 
 
 def _get_campaign_manual_touched_filenames(self) -> set[str]:
@@ -951,7 +1012,7 @@ def _restore_campaign_step2_generated_from_run(
     except Exception:
         return False
 
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return False
 
     try:
@@ -1065,7 +1126,7 @@ def _remember_campaign_manual_plate_source(
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return
     except Exception:
         return
@@ -1154,7 +1215,7 @@ def _write_plate_dataset_source_manifest(
     try:
         from ..campaign_manager import CAMPAIGN
 
-        payload["project"] = str(CAMPAIGN.get_active_project_name() or "").strip()
+        payload["project"] = str(resolve_work_context(self).project or "").strip()
         payload["iteration"] = int(CAMPAIGN.get_current_iteration_num() or 0)
     except Exception:
         pass
@@ -1192,27 +1253,15 @@ def _build_campaign_plate_approved_entries_from_run(self, *args, **kwargs):
 
 
 def _build_campaign_plate_entry_key(*, image_name: str = "", source_image_path=None) -> str:
-    source_text = str(source_image_path or "").strip()
-    if source_text:
-        try:
-            return str(Path(source_text).resolve()).strip().lower()
-        except Exception:
-            return source_text.replace("\\", "/").strip().lower()
-    return str(image_name or "").strip().lower()
+    from ..campaign_manager import CAMPAIGN
+    return CAMPAIGN.photograph_identity_key(source_image_path=source_image_path)
 
 
 def _get_campaign_plate_entry_merge_key(self, entry: dict | None) -> str:
     if not isinstance(entry, dict):
         return ""
-    source_image_path = str(entry.get("source_image_path", "") or "").strip()
-    image_name = str(entry.get("image_name", "") or "").strip()
-    merged_key = self._build_campaign_plate_entry_key(
-        image_name=image_name,
-        source_image_path=source_image_path,
-    )
-    if merged_key:
-        return merged_key
-    return str(entry.get("entry_key", "") or image_name).strip().lower()
+    from ..campaign_manager import CAMPAIGN
+    return CAMPAIGN.photograph_identity_key(entry)
 
 
 def _resolve_campaign_project_name_from_run_dir(run_dir: Path | str | None) -> str:
@@ -1221,13 +1270,7 @@ def _resolve_campaign_project_name_from_run_dir(run_dir: Path | str | None) -> s
     except Exception:
         return ""
 
-    try:
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
-    except Exception:
-        active_project = ""
-    if active_project:
-        return active_project
-
+    # Historical ownership follows the artifact path, never the active GUI project.
     try:
         safe_run_dir = Path(run_dir).resolve() if run_dir is not None else None
     except Exception:
@@ -1475,7 +1518,7 @@ def _get_campaign_plate_approved_run_pool_state(
         expected_key = str(expected_entry_keys_by_name.get(safe_name, "") or "").strip().lower()
         if expected_key:
             return expected_key in project_entry_keys
-        return int(project_counts_by_name.get(safe_name, 0) or 0) > 0
+        return False
 
     missing_names = sorted(
         safe_name
@@ -1512,7 +1555,7 @@ def _promote_run_to_campaign_plate_approved_set(
         return {"ok": False, "reason": "campaign_unavailable"}
 
     try:
-        active_project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project_name = str(resolve_work_context(self).project or "").strip()
     except Exception:
         active_project_name = ""
     if self._is_free_mode_session_context() and not active_project_name:

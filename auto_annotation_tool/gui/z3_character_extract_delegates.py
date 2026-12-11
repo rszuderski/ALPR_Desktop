@@ -407,7 +407,7 @@ def _load_annotation_run_manifest(self, run_dir: Path) -> dict:
     return load_annotation_run_manifest(self, run_dir)
 
 def _get_campaign_iteration_artifact_bundle(self) -> dict:
-    return get_campaign_iteration_artifact_bundle()
+    return get_campaign_iteration_artifact_bundle(self)
 
 def _get_registry_preferred_step3_source_candidate(self) -> dict | None:
     return get_registry_preferred_step3_source_candidate(self)

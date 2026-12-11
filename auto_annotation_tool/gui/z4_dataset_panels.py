@@ -299,7 +299,7 @@ def _make_step4_decision_table(self, parent, *, prefix: str, bg: str):
         ("train", "Train"),
         ("val", "Val"),
         ("test", "Test"),
-        ("augmentation", "Powiększenie"),
+        ("augmentation", "Syntetyki train"),
     )
     for column, (_key, title) in enumerate(columns):
         grid.columnconfigure(column, weight=1, uniform=f"{prefix}_decision")
@@ -352,7 +352,7 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
     section_title = (
         " 3. Syntetyczne uzupełnienie train "
         if normalized_target == "char"
-        else f" 3. Syntetyczne powiększenie liczby {target_label} zbioru train "
+        else " 3. Augmentacja danych treningowych "
     )
     frame = ttk.LabelFrame(
         parent,
@@ -414,10 +414,12 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
     initial_sample = max(1, int(getattr(augmentation_profile, "sample_size", 1) or 1))
     enabled_var = tk.BooleanVar(value=initial_extra > 0)
     extra_var = tk.StringVar(value=str(initial_extra))
+    composition_var = tk.StringVar(value=getattr(augmentation_profile, "train_composition", "mixed"))
     sample_var = tk.IntVar(value=initial_sample)
     class_var = tk.StringVar(value=str(getattr(augmentation_profile, "class_name", "") or ("plate" if normalized_target == "plate" else "")))
     setattr(self, f"{prefix}_aug_enabled_var", enabled_var)
     setattr(self, f"{prefix}_aug_extra_var", extra_var)
+    setattr(self, f"{prefix}_aug_composition_var", composition_var)
     setattr(self, f"{prefix}_aug_sample_var", sample_var)
     if normalized_target == "plate":
         setattr(self, f"{prefix}_class_name_var", class_var)
@@ -432,7 +434,7 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
         except Exception:
             pass
 
-    for plan_var in (extra_var, class_var):
+    for plan_var in (extra_var, class_var, composition_var):
         try:
             plan_var.trace_add("write", _on_plan_change)
         except Exception:
@@ -442,6 +444,11 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
     plan_frame.grid(row=1, column=0, columnspan=3, sticky=tk.EW, pady=(0, 8))
     plan_frame.columnconfigure(1, weight=0)
     plan_frame.columnconfigure(2, weight=0)
+    composition_frame = ttk.Frame(plan_frame)
+    composition_frame.grid(row=20, column=0, columnspan=3, sticky=tk.W, pady=(8, 4))
+    ttk.Label(composition_frame, text="Skład zbioru treningowego:").pack(side=tk.LEFT, padx=(0, 10))
+    for value, label in (("mixed", "Oryginały i syntetyki"), ("synthetic_only", "Tylko syntetyki")):
+        ttk.Radiobutton(composition_frame, text=label, value=value, variable=composition_var).pack(side=tk.LEFT, padx=(0, 10))
     plan_frame.columnconfigure(3, weight=1)
     if normalized_target == "char":
         pending_plan = getattr(self, "_pending_character_balance_plan", None)
@@ -538,7 +545,7 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
             font=("Segoe UI Semibold", 9),
             anchor=tk.W,
         ).grid(row=3, column=0, columnspan=4, sticky=tk.EW, pady=(4, 2))
-        ttk.Label(plan_frame, text="Generuj dodatkowo").grid(row=4, column=0, sticky=tk.W, padx=(0, 10), pady=2)
+        ttk.Label(plan_frame, text="Wygeneruj").grid(row=4, column=0, sticky=tk.W, padx=(0, 10), pady=2)
         ttk.Spinbox(plan_frame, from_=0, to=100000, textvariable=extra_var, width=9).grid(row=4, column=1, sticky=tk.W, pady=2)
         ttk.Label(plan_frame, text="syntetycznych obrazów train").grid(row=4, column=2, sticky=tk.W, padx=(8, 0), pady=2)
         tk.Label(
@@ -555,25 +562,25 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
         ).grid(row=4, column=3, sticky=tk.W, padx=(12, 0), pady=2)
         ttk.Label(
             plan_frame,
-            text="Wpisz 0, aby pominąć syntetyki. Jeśli zmienisz wartość po histogramie, traktujemy ją jako ręczną korektę.",
+            text="Tylko syntetyki: co najmniej 1 obraz. Zmiana liczby po histogramie jest ręczną korektą planu.",
             foreground=table_colors["muted"],
             wraplength=620,
             justify=tk.LEFT,
         ).grid(row=5, column=0, columnspan=4, sticky=tk.W, pady=(2, 4))
     else:
-        ttk.Label(plan_frame, text="Generuj dodatkowo").grid(row=0, column=0, sticky=tk.W, padx=(0, 10), pady=2)
+        ttk.Label(plan_frame, text="Wygeneruj").grid(row=0, column=0, sticky=tk.W, padx=(0, 10), pady=2)
         ttk.Spinbox(plan_frame, from_=0, to=100000, textvariable=extra_var, width=9).grid(row=0, column=1, sticky=tk.W, pady=2)
         ttk.Label(plan_frame, text="syntetycznych obrazów train").grid(row=0, column=2, sticky=tk.W, padx=(8, 0), pady=2)
         ttk.Label(
             plan_frame,
-            text="Wpisz 0, aby utworzyć wariant bez syntetycznego powiększenia train.",
+            text="0 jest dozwolone dla oryginałów bez syntetyków. Skład „Tylko syntetyki” wymaga co najmniej 1 obrazu.",
             foreground=table_colors["muted"],
             wraplength=620,
             justify=tk.LEFT,
         ).grid(row=1, column=0, columnspan=4, sticky=tk.W, pady=(2, 4))
     if normalized_target == "plate":
         ttk.Label(plan_frame, text="Klasa YOLO").grid(row=2, column=0, sticky=tk.W, padx=(0, 10), pady=(4, 0))
-        ttk.Entry(plan_frame, textvariable=class_var, width=18).grid(row=2, column=1, sticky=tk.W, pady=(4, 0))
+        ttk.Entry(plan_frame, textvariable=class_var, width=18, state="readonly").grid(row=2, column=1, sticky=tk.W, pady=(4, 0))
         ttk.Label(
             plan_frame,
             text="Etykieta klasy zapisana w data.yaml, np. plate albo pl.",
@@ -600,7 +607,7 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
     balance_frame.grid(row=2, column=0, columnspan=3, sticky=tk.EW, pady=(2, 8))
     for column in range(3):
         balance_frame.columnconfigure(column, weight=1, uniform=f"{prefix}_aug_balance")
-    for column, title in enumerate(("Teraz w train", "Dodajemy", "Po powi\u0119kszeniu")):
+    for column, title in enumerate(("Źródła i oryginały train", "Syntetyki", "Planowany train")):
         tk.Label(
             balance_frame,
             text=title,
@@ -820,7 +827,7 @@ def _build_creator_ui(self):
         self._creator_campaign_summary_rows[key] = (label_cell, value_cell)
 
     self.creator_source_mode_var = tk.StringVar(value="xml")
-    self.creator_source_mode_frame = ttk.LabelFrame(f, text=" Źródło datasetu ", padding=8)
+    self.creator_source_mode_frame = ttk.LabelFrame(f, text=" Materiał źródłowy ", padding=8)
     ttk.Label(
         self.creator_source_mode_frame,
         text="",
@@ -956,15 +963,15 @@ def _build_creator_ui(self):
         text="Ustal proporcje wariantu: train uczy, val kontroluje, test zostaje do oceny.",
         justify=tk.LEFT,
         wraplength=700,
-    ).grid(row=0, column=0, columnspan=3, sticky=tk.EW, pady=(0, 9))
+    ).grid(row=0, column=0, columnspan=4, sticky=tk.EW, pady=(0, 9))
     ttk.Label(creator_ratios, text="Train %").grid(row=1, column=0, sticky=tk.W, pady=2)
     ttk.Scale(
         creator_ratios,
         from_=50,
         to=90,
-        variable=self.train_pct,
+        variable=self.train_pct, length=280,
         command=lambda e: self._update_ratio_labels(),
-    ).grid(row=1, column=1, sticky=tk.EW, padx=8, pady=2)
+    ).grid(row=1, column=1, sticky=tk.W, padx=8, pady=2)
     self.creator_train_lbl = ttk.Label(creator_ratios, text="80%")
     self.creator_train_lbl.grid(row=1, column=2, sticky=tk.W, pady=2)
 
@@ -973,9 +980,9 @@ def _build_creator_ui(self):
         creator_ratios,
         from_=5,
         to=50,
-        variable=self.val_pct,
+        variable=self.val_pct, length=280,
         command=lambda e: self._update_ratio_labels(),
-    ).grid(row=2, column=1, sticky=tk.EW, padx=8, pady=2)
+    ).grid(row=2, column=1, sticky=tk.W, padx=8, pady=2)
     self.creator_val_lbl = ttk.Label(creator_ratios, text="10%")
     self.creator_val_lbl.grid(row=2, column=2, sticky=tk.W, pady=2)
 
@@ -990,7 +997,7 @@ def _build_creator_ui(self):
         highlightthickness=0,
         bg=summary_colors["panel"],
     )
-    self.creator_split_bar.grid(row=4, column=0, columnspan=3, sticky=tk.EW, pady=(11, 3))
+    self.creator_split_bar.grid(row=4, column=0, columnspan=4, sticky=tk.EW, pady=(11, 3))
     self.creator_split_bar.bind("<Configure>", lambda _event: self._update_ratio_labels(), add="+")
     self.creator_split_bar_legend = ttk.Label(
         creator_ratios,
@@ -998,8 +1005,11 @@ def _build_creator_ui(self):
         justify=tk.LEFT,
         wraplength=700,
     )
-    self.creator_split_bar_legend.grid(row=5, column=0, columnspan=3, sticky=tk.W, pady=(1, 0))
-    creator_ratios.columnconfigure(1, weight=1)
+    self.creator_split_bar_legend.grid(row=5, column=0, columnspan=4, sticky=tk.W, pady=(1, 0))
+    # Keep percentages attached to the fixed-width controls. Spare width belongs
+    # after the numeric values, not between a slider and its value.
+    creator_ratios.columnconfigure(1, weight=0)
+    creator_ratios.columnconfigure(3, weight=1)
     try:
         self._update_ratio_labels()
     except Exception:
@@ -1127,6 +1137,10 @@ def _build_splitter_ui(self):
         command=self._pick_char_split_source_yaml,
     )
     self.btn_pick_split_yaml.pack(side=tk.LEFT, padx=(6, 0))
+    from .synthetic_plate_generator import open_plate_generator
+    self.btn_procedural_plates = ttk.Button(
+        row1, text="Generator tablic…", command=lambda: open_plate_generator(self))
+    self.btn_procedural_plates.pack(side=tk.LEFT, padx=(6, 0))
 
     self.split_source_summary_lbl = ttk.Label(
         f,
@@ -1513,17 +1527,25 @@ def _build_splitter_ui(self):
     ratios.pack(fill=tk.X, pady=(12, 8))
     self.split_ratios_frame = ratios
     ttk.Label(ratios, text="Train %").grid(row=0, column=0, sticky=tk.W)
-    ttk.Scale(ratios, from_=50, to=90, variable=self.train_pct, command=lambda e: self._update_ratio_labels()).grid(row=0, column=1, sticky=tk.EW, padx=5)
+    ttk.Scale(ratios, length=280, from_=50, to=90, variable=self.train_pct, command=lambda e: self._update_ratio_labels()).grid(row=0, column=1, sticky=tk.W, padx=5)
     self.train_lbl = ttk.Label(ratios, text="80%"); self.train_lbl.grid(row=0, column=2, sticky=tk.W)
 
     ttk.Label(ratios, text="Val %").grid(row=1, column=0, sticky=tk.W)
-    ttk.Scale(ratios, from_=5, to=50, variable=self.val_pct, command=lambda e: self._update_ratio_labels()).grid(row=1, column=1, sticky=tk.EW, padx=5)
+    ttk.Scale(ratios, length=280, from_=5, to=50, variable=self.val_pct, command=lambda e: self._update_ratio_labels()).grid(row=1, column=1, sticky=tk.W, padx=5)
     self.val_lbl = ttk.Label(ratios, text="10%"); self.val_lbl.grid(row=1, column=2, sticky=tk.W)
 
     ttk.Label(ratios, text="Test %").grid(row=2, column=0, sticky=tk.W)
     ttk.Label(ratios, text="liczony automatycznie").grid(row=2, column=1, sticky=tk.W, padx=5)
     self.test_lbl = ttk.Label(ratios, text="Test: 10%"); self.test_lbl.grid(row=2, column=2, sticky=tk.W)
-    ratios.columnconfigure(1, weight=1)
+    ratios.columnconfigure(1, weight=0)
+    ratios.columnconfigure(3, weight=1)
+
+    self.split_preview_bar = tk.Canvas(
+        ratios, height=26, bd=0, highlightthickness=0,
+        bg=self.app.palette.get("panel", "#252526"),
+    )
+    self.split_preview_bar.grid(row=3, column=0, columnspan=4, sticky=tk.EW, pady=(11, 3))
+    self.split_preview_bar.bind("<Configure>", lambda _event: self._update_ratio_labels(), add="+")
     self.split_ratios_notice = ttk.Label(
         ratios, text="Podział zostanie zapisany w tworzonym wariancie datasetu.",
         justify=tk.LEFT, wraplength=700,

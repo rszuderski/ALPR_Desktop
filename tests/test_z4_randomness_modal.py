@@ -10,7 +10,7 @@ import pytest
 from auto_annotation_tool.gui.z4_augmentation_modal import Step4AugmentationModal
 from auto_annotation_tool.gui.z4_randomness_modal import RandomnessModal
 from auto_annotation_tool.training.dataset_augmentation import AugmentationProfile, default_manual_randomness_config
-from auto_annotation_tool.training.augmentation_ranges import SPEC_BY_KEY, RANGE_SCHEMA
+from auto_annotation_tool.training.augmentation_ranges import SPEC_BY_KEY, TYPED_RANGE_SCHEMA
 
 
 @pytest.fixture
@@ -25,7 +25,7 @@ def host():
     owner = SimpleNamespace(window=root, _current_sample=None, _manual_randomness=deepcopy(p.manual_randomness),
                             randomness_mode_var=tk.StringVar(root, "Realistyczny"),
                             _refresh_preview=Mock(), _randomness_mode_to_label=lambda mode: "Ręczny")
-    owner._profile_from_vars = lambda: replace(p, manual_randomness=owner._manual_randomness)
+    owner._profile_from_vars = lambda: replace(p, manual_randomness=owner._manual_randomness, randomness_mode="manual" if owner.randomness_mode_var.get()=="Ręczny" else "realistic")
     yield owner
     dialog = getattr(owner, "_manual_randomness_dialog", None)
     if dialog and not dialog.closed:
@@ -56,14 +56,14 @@ def test_toggle_zero_can_be_reenabled_and_apply_persists(host):
     assert row["entry"].instate(["!disabled"])
     row["text"].set("0,10")
     assert dialog._commit_row(spec)
-    assert "0,50" in row["summary"].cget("text") and "0,70" in row["summary"].cget("text")
+    assert "0.5–0.7" in row["summary"].cget("text")
     dialog._slide(spec, "0")
     assert row["entry"].instate(["disabled"])
     row["toggle"].invoke()
     assert row["entry"].instate(["!disabled"])
     row["text"].set("0,12")
     dialog.apply()
-    assert host._manual_randomness["schema"] == RANGE_SCHEMA
+    assert host._manual_randomness["schema"] == TYPED_RANGE_SCHEMA
     assert host._manual_randomness["overrides"]["rain_strength"]["delta"] == .12
     host._refresh_preview.assert_called_once_with(redraw_only=False)
     again = RandomnessModal(host, show=False)
@@ -93,8 +93,9 @@ def test_inactive_effect_and_mt_categories(host):
     dialog.advanced.set(True)
     dialog._render_group()
     row = dialog.rows["rain_lens_strength"]
-    assert row["toggle"].instate(["disabled"])
-    assert "wyłączony" in row["summary"].cget("text")
+    assert row["toggle"].instate(["!disabled"])
+    row["toggle"].invoke()
+    assert dialog.draft.render_profile().rain_strength == .6
     assert dialog.window.bind("<Escape>")
     assert dialog.window.bind("<MouseWheel>")
 
@@ -106,7 +107,7 @@ def test_legacy_row_requires_explicit_range_change(host):
     host._manual_randomness = config
     dialog = RandomnessModal(host, show=False)
     row = dialog.rows["rain_strength"]
-    assert "25%" in row["summary"].cget("text")
+    assert "Realistyczny" in row["summary"].cget("text")  # GUI profile, not an inactive saved manual recipe
     assert row["entry"].instate(["disabled"])
     dialog.apply()
     assert host._manual_randomness == config
@@ -149,7 +150,11 @@ def test_group_bulk_actions_and_mz_geometry(host):
     base = host._profile_from_vars()
     host._profile_from_vars = lambda: replace(base, task_target="char", dirt_flow_points=10, dark_relief_strength=.3, night_light_strength=.5)
     dialog = RandomnessModal(host, show=False)
-    assert "geometry" not in dialog.groups and "material" in dialog.groups
+    assert "geometry" in dialog.groups and "material" in dialog.groups
+    dialog.active_group = "geometry"
+    dialog._render_group()
+    assert 'geometry_scale' in dialog.rows and 'perspective_horizontal' in dialog.rows
+    assert 'detail_scale' in dialog.rows and 'rotation_limit' in dialog.rows
     dialog.active_group = "illumination"
     dialog._render_group()
     dialog._set_group(True)

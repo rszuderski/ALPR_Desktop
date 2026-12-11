@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 from datetime import datetime
 import re
 import tkinter as tk
@@ -134,7 +136,7 @@ def _resolve_export_context(host) -> dict | None:
         registry = AZRegistry.for_workspace(Path(CONFIG.WORKSPACE_DIR))
         if not registry.database.db_path.is_file():
             raise ValueError("Brak istniejącego AZ registry dla aktywnego Workspace.")
-        project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        project_name = str(resolve_work_context(host).project or "").strip()
         free_mode = bool(getattr(getattr(host, "app", None), "campaign_free_mode", False))
         project_id = None
         iteration_num = None

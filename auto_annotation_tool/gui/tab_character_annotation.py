@@ -25,6 +25,7 @@ from .z3_metadata_cache import read_preview_metadata, mark_preview_metadata_chan
 import textwrap
 from types import SimpleNamespace
 
+from ..workflow_context import in_campaign_context, resolve_work_context
 from ..config import CONFIG, logger, get_yolo_class
 from ..campaign_manager import CAMPAIGN
 from ..icons import IconManager
@@ -543,7 +544,6 @@ from .z3_goldpack_ui import (
     refresh_gold_export_scope_label,
     refresh_gold_export_source_labels,
     run_char_classification_export,
-    run_pz3_existing_dataset_split,
     run_yolo_gold_export,
     set_gold_export_scope_info,
     set_preview_record_source_info,
@@ -1461,9 +1461,9 @@ class CharacterAnnotationTab:
                 self.frame.after(120, self._init_preview_vertical_split)
                 return
             total_w = max(760, total_w)
-            min_left = 240
-            max_left = 340
-            target_x = max(min_left, min(int(total_w * 0.28), max_left))
+            min_left = 380
+            max_left = 650
+            target_x = max(min_left, min(int(total_w * 0.43), max_left))
             pane.sash_place(0, target_x, 1)
             self._preview_vertical_split_ready = True
         except Exception:
@@ -1867,7 +1867,7 @@ class CharacterAnnotationTab:
         try:
             return bool(
                 getattr(self, "_step3_linear_mode", False)
-                and CAMPAIGN.get_active_project_name()
+                and resolve_work_context(self).project
                 and str(CAMPAIGN.get_iteration_target() or "").strip().lower() == "char"
             )
         except Exception:
@@ -2062,7 +2062,7 @@ class CharacterAnnotationTab:
         stage1_ready = False
         stage2_ready = False
         requires_current_pz2 = False
-        in_campaign = bool(getattr(self, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        in_campaign = in_campaign_context(self)
         hold_pz2_after_reextract = bool(
             in_campaign and getattr(self, "_campaign_step3_hold_pz2_after_reextract", False)
         )
@@ -2625,7 +2625,7 @@ class CharacterAnnotationTab:
         try:
             if (
                 getattr(self, "_step3_linear_mode", False)
-                and CAMPAIGN.get_active_project_name()
+                and resolve_work_context(self).project
                 and not bool(getattr(self, "_persist_step3_preview_dir_clear_in_progress", False))
             ):
                 preview_dir_value = str(self.preview_dir_var.get() or "").strip()
@@ -3121,7 +3121,7 @@ class CharacterAnnotationTab:
     def _reset_pz3_runtime_ui(self, collapse_cards: bool = True):
         try:
             if collapse_cards:
-                in_campaign = bool(getattr(self, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+                in_campaign = in_campaign_context(self)
                 self._pz3_selected_path = "dataset" if in_campaign else ""
             self._pz3_cvat_expanded = False
         except Exception:
@@ -3159,34 +3159,6 @@ class CharacterAnnotationTab:
         refresh_gold_export_scope_label(self)
         return
 
-        selected_strategies = self._get_selected_gold_export_strategy_buckets()
-        selected_sources = self._get_selected_gold_export_source_buckets()
-        if not selected_strategies:
-            self._set_gold_export_scope_info("Do eksportu gold packa nie wybrano żadnej strategii.", "warning")
-            return
-        if not selected_sources:
-            self._set_gold_export_scope_info("Do eksportu gold packa nie wybrano żadnego źródła.", "warning")
-            return
-
-        selected_labels = self._format_selected_gold_export_strategy_labels()
-        selected_source_labels = self._format_selected_gold_export_source_labels()
-        contextual = self._build_campaign_aware_gold_export_counts(
-            selected_strategies=selected_strategies,
-            selected_sources=selected_sources,
-        )
-        selected_count = int(contextual.get("selected_plate_count", 0) or 0)
-        selected_chars = int(contextual.get("selected_char_count", 0) or 0)
-        layout_summary = self._format_plate_layout_counts(
-            contextual.get("selected_layout_counts", {}),
-            prefix="układ",
-        )
-
-        self._set_gold_export_scope_info(
-            f"Do gold packa: strategie={selected_labels} | źródła={selected_source_labels} | "
-            f"perfect={selected_count} | znaki={selected_chars} | {layout_summary} | "
-            f"{self._format_gold_export_split_summary()}",
-            "muted"
-        )
 
     def _format_gold_export_split_summary(self) -> str:
         return format_gold_export_split_summary(self)
@@ -3573,7 +3545,7 @@ class CharacterAnnotationTab:
     unlock_dataset_subtab = unlock_dataset_subtab
 
     def go_to_substep_2(self, *, force: bool = False):
-        if self._step3_linear_mode and CAMPAIGN.get_active_project_name():
+        if in_campaign_context(self):
             go_to_substep_2_campaign(self, force=force)
             return
         if self._step3_linear_mode:
@@ -3582,7 +3554,7 @@ class CharacterAnnotationTab:
         go_to_substep_2_free_mode(self)
 
     def go_to_substep_3(self, *, force: bool = False):
-        if self._step3_linear_mode and CAMPAIGN.get_active_project_name():
+        if in_campaign_context(self):
             go_to_substep_3_campaign(self, force=force)
             return
         if self._step3_linear_mode:
@@ -3594,7 +3566,7 @@ class CharacterAnnotationTab:
         """
         Cofnięcie do 1 blokuje 2 i 3 tylko w trybie kampanii.
         """
-        if getattr(self, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name():
+        if in_campaign_context(self):
             return
         if self._step3_linear_mode:
             self.ensure_free_mode_context_ready()
@@ -3607,7 +3579,7 @@ class CharacterAnnotationTab:
         Powrót z PZ3 do PZ2 zostawia użytkownika w tym samym etapie E3,
         ale otwiera z powrotem aktywny zestaw wykrywania znaków.
         """
-        if self._step3_linear_mode and CAMPAIGN.get_active_project_name():
+        if in_campaign_context(self):
             back_to_substep_2_campaign(self)
             return
         if self._step3_linear_mode:
@@ -3895,7 +3867,6 @@ class CharacterAnnotationTab:
             gold_source_labels=GOLD_SOURCE_LABELS,
         )
 
-    _run_pz3_existing_dataset_split = run_pz3_existing_dataset_split
     _build_gold_export_plate_unique_key = staticmethod(build_gold_export_plate_unique_key)
     _collect_gold_export_plate_candidates = collect_gold_export_plate_candidates
 

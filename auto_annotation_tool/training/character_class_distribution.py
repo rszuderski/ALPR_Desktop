@@ -81,9 +81,15 @@ class CharacterClassDistributionRow:
     status: str = "OK"
     target_count: int = 0
     deficit_count: int = 0
+    origin_breakdown: dict = field(default_factory=dict)
+    photograph_counts: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            'origin_breakdown': self.origin_breakdown,
+            'photograph_counts': self.photograph_counts,
+            **{f'{split}_{origin}_{metric}':value for split,origins in self.origin_breakdown.items()
+               for origin,metrics in origins.items() for metric,value in metrics.items()},
             "class_id": int(self.class_id),
             "symbol": self.symbol,
             "train_count": int(self.train_count),
@@ -265,6 +271,9 @@ def analyze_character_class_distribution(
     split_dirs, layout = _discover_label_dirs(root)
     class_map_validation = _validate_character_class_map(yaml_path, layout)
     signature = _build_label_signature(split_dirs, yaml_path)
+    for metadata_name in ('metadata_manifest.json','augmentation_manifest.json','scene_split_assignment.json'):
+        p=root/metadata_name
+        if p.is_file():signature+=':'+_file_sha256(p)
     cache_key = (root_key, signature, f"target={target_ratio:.6f}")
     cached = _ANALYSIS_CACHE.get(cache_key)
     if cached is not None:
@@ -286,6 +295,19 @@ def analyze_character_class_distribution(
     invalid_label_lines = 0
     invalid_class_ids = 0
     source_map = _load_augmentation_source_map(root)
+    origins,photographs=_sample_origins_and_photographs(root)
+    procedural = {}
+    metadata_file=root/'metadata_manifest.json'
+    if metadata_file.is_file():
+        from ..synthetic_plates.provenance import validate_root
+        for item in json.loads(metadata_file.read_text('utf-8-sig')).get('items',[]):
+            root_ref=item.get('procedural_root') or (item.get('provenance') or {}).get('procedural_root')
+            if root_ref and not item.get('reference_only'):
+                validate_root(root_ref)
+                procedural[str(item.get('label_path','')).replace('\\','/')]=root_ref['sha256']
+    breakdown={split:{origin:[dict(occurrences=0,samples=0,sources=set(),unknown_source_samples=0)
+        for _ in alphabet] for origin in ('original','synthetic','unknown')}
+        for split in (*CHARACTER_BALANCE_SPLITS,'unsplit')}
 
     for split_name, label_dirs in split_dirs.items():
         for label_dir in label_dirs:
@@ -300,6 +322,10 @@ def analyze_character_class_distribution(
             for label_path in label_paths:
                 files_read += 1
                 source_key = _normalize_source_plate_key(label_path.stem, source_map)
+                rel=label_path.relative_to(root).as_posix()
+                origin=origins.get(rel,'unknown');source_photo=photographs.get(rel)
+                procedural_base=procedural.get(rel)
+                if procedural_base:source_key='procedural:'+procedural_base
                 classes_in_source: set[int] = set()
                 file_had_payload = False
                 try:
@@ -321,10 +347,16 @@ def analyze_character_class_distribution(
                     if parsed is None:
                         continue
                     counts[split_name][parsed] += 1
+                    breakdown[split_name][origin][parsed]['occurrences']+=1
                     classes_in_source.add(parsed)
                 if not file_had_payload:
                     empty_label_files += 1
                 for class_id in classes_in_source:
+                    cell=breakdown[split_name][origin][class_id]
+                    cell['samples']+=1
+                    if source_photo:cell['sources'].add(source_photo)
+                    elif procedural_base:cell.setdefault('procedural_bases',set()).add(procedural_base)
+                    else:cell['unknown_source_samples']+=1
                     unique_sources[split_name][class_id].add(source_key)
                     unique_sources["total"][class_id].add(source_key)
 
@@ -424,6 +456,15 @@ def analyze_character_class_distribution(
                 status=status,
                 target_count=target_count,
                 deficit_count=deficit_count,
+                origin_breakdown={split:{origin:{'occurrences':cells[class_id]['occurrences'],
+                    'samples':cells[class_id]['samples'],
+                    'source_photographs':None if cells[class_id]['unknown_source_samples'] else len(cells[class_id]['sources']),
+                    'known_source_photographs':len(cells[class_id]['sources']),
+                    'procedural_bases':len(cells[class_id].get('procedural_bases',set())),
+                    'unknown_source_samples':cells[class_id]['unknown_source_samples']} for origin,cells in by_origin.items()}
+                    for split,by_origin in breakdown.items()},
+                photograph_counts={split:len(set().union(*(cells[class_id]['sources'] for cells in by_origin.values())))
+                    for split,by_origin in breakdown.items()},
             )
         )
 
@@ -434,6 +475,8 @@ def analyze_character_class_distribution(
     max_min_ratio = (float(maximum_count) / float(nonzero_min)) if nonzero_min > 0 else None
 
     summary = {
+        "procedural_base_count": len(set(procedural.values())),
+        "procedural_image_count": len(procedural),
         "total_labels": int(total_train_labels if diagnostic_split == "train" else sum(total_counts)),
         "total_labels_all_splits": int(sum(total_counts)),
         "minimum_class_count": int(minimum_count),
@@ -1090,6 +1133,8 @@ def save_character_class_distribution_csv(
         "target_count",
         "deficit_count",
     ]
+    fieldnames += [f'{s}_{o}_{m}' for s in (*CHARACTER_BALANCE_SPLITS,'unsplit')
+        for o in ('original','synthetic','unknown') for m in ('occurrences','samples','source_photographs','known_source_photographs','unknown_source_samples')]
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
@@ -1747,6 +1792,48 @@ def _stat_token(label: str, path: Path) -> str:
         return f"{label}:{_path_key(path)}:{int(stat.st_mtime_ns)}:{int(stat.st_size or 0)}"
     except Exception:
         return f"{label}:{_path_key(path)}:missing"
+
+
+def _sample_origins_and_photographs(root: Path):
+    """Only declared ancestry identifies origin; filenames are not evidence."""
+    from ..ranking.scene_classification import source_sha
+    origins={};photos={};image_to_label={}
+    def relative(value):
+        text=str(value or '').replace('\\','/')
+        for marker in ('labels/','images/'):
+            if marker in text:return text[text.rfind(marker):]
+        return text
+    for name in ('metadata_manifest.json','scene_split_assignment.json'):
+        path=root/name
+        if not path.is_file():continue
+        data=json.loads(path.read_text(encoding='utf-8-sig'))
+        for item in data.get('items',[]):
+            image=relative(item.get('image_path'))
+            label=relative(item.get('label_path')) or ('labels/'+str(Path(image).with_suffix('.txt')).removeprefix('images/'))
+            if not image or not label:continue
+            image_to_label[image]=label
+            provenance=item.get('provenance') or {}
+            kind=item.get('material_origin') or provenance.get('material_origin') or item.get('kind')
+            origins[label]=kind if kind in ('original','synthetic') else origins.get(label,'unknown')
+            sha=source_sha(item)
+            if sha:photos[label]=sha
+    path=root/'augmentation_manifest.json'
+    if path.is_file():
+        data=json.loads(path.read_text(encoding='utf-8-sig'))
+        pending=[]
+        for item in data.get('generated_files',[]):
+            label=relative(item.get('label'))
+            image=relative(item.get('image'))
+            parent=relative(item.get('source_label')) or image_to_label.get(relative(item.get('source_image')))
+            if not label:continue
+            origins[label]='synthetic';image_to_label[image]=label
+            pending.append((label,parent))
+        for _ in pending:
+            changed=False
+            for label,parent in pending:
+                if label not in photos and parent in photos:photos[label]=photos[parent];changed=True
+            if not changed:break
+    return origins,photos
 
 
 def _load_augmentation_source_map(root: Path) -> dict[str, str]:

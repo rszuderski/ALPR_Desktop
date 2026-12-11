@@ -14,13 +14,11 @@ def test_confirmed_style_has_azure_branch():
 def test_enter_is_visual_first_and_commit_is_deferred():
     source = inspect.getsource(z2_plate_gt_inline._finish_with_enter)
     style_pos = source.find("_apply_record_style")
-    repaint_pos = source.find("update_idletasks")
     after_pos = source.find(".after(")
     commit_pos = source.find("_commit_record", after_pos)
 
     assert style_pos >= 0
-    assert repaint_pos > style_pos
-    assert after_pos > repaint_pos
+    assert after_pos > style_pos
     assert commit_pos > after_pos
 
 

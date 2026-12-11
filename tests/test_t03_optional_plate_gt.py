@@ -44,7 +44,7 @@ def test_pz1_extracts_plate_without_ground_truth_text(tmp_path):
                            _extract_source_plate_tokens_from_filename=Mock(side_effect=AssertionError("no filename GT")))
     prepared = prepare_plate_cut_detections_for_source(host, image.name, [det])
     generator = PlateGenerator(tmp_path / "crops")
-    results = generator.generate_from_annotations(image, ImageAnnotation(image.name, 100, 50, prepared), rectify=False)
+    results = generator.generate_from_annotations(image, ImageAnnotation(image.name, 100, 50, prepared), rectify=True)
     assert len(results) == 1
     record = generator.metadata["plate_000000"]
     assert not record.get("ground_truth_text")

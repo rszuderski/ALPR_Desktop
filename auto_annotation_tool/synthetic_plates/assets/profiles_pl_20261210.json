@@ -1,0 +1,511 @@
+{
+  "version": "pl_20261210",
+  "country": "PL",
+  "effective_as_of": "2026-12-10",
+  "glyph_asset": "glyphs_pl_v3.json",
+  "alphabet": "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  "sources": [
+    "https://eli.gov.pl/eli/DU/2024/1709/ogl",
+    "https://eli.gov.pl/eli/DU/2025/939/ogl",
+    "https://eli.gov.pl/api/acts/DU/2026/891/text/O/D20260891.pdf"
+  ],
+  "excluded_future_amendment": {
+    "act": "DU/2026/1582",
+    "effective": "2027-01-18"
+  },
+  "profiles": {
+    "ordinary": {
+      "size_mm": [
+        520,
+        114
+      ],
+      "layout": "single_row",
+      "glyph_height_mm": 80,
+      "glyph_top_mm": 17,
+      "background_rgb": [
+        240,
+        240,
+        235
+      ],
+      "ink_rgb": [
+        18,
+        18,
+        18
+      ],
+      "corner_radius_mm": 10,
+      "border_inset_mm": 7,
+      "border_width_mm": 1,
+      "eu_field_mm": [
+        7,
+        7,
+        40,
+        100
+      ],
+      "historic_symbol": false,
+      "families": [
+        {
+          "id": "ordinary_p2_D5",
+          "prefix_length": 2,
+          "tokens": [
+            "D5"
+          ],
+          "layout": {
+            "first_x": 68,
+            "prefix_gap": 14,
+            "separator": 42,
+            "suffix_gap": 14
+          }
+        },
+        {
+          "id": "ordinary_p2_D4L",
+          "prefix_length": 2,
+          "tokens": [
+            "D4",
+            "L"
+          ],
+          "layout": {
+            "first_x": 68,
+            "prefix_gap": 14,
+            "separator": 42,
+            "suffix_gap": 13
+          }
+        },
+        {
+          "id": "ordinary_p2_D3LL",
+          "prefix_length": 2,
+          "tokens": [
+            "D3",
+            "L",
+            "L"
+          ],
+          "layout": {
+            "first_x": 68,
+            "prefix_gap": 14,
+            "separator": 42,
+            "suffix_gap": 12
+          }
+        },
+        {
+          "id": "ordinary_p2_D1LD3",
+          "prefix_length": 2,
+          "tokens": [
+            "D1",
+            "L",
+            "D3"
+          ],
+          "layout": {
+            "first_x": 68,
+            "prefix_gap": 14,
+            "separator": 42,
+            "suffix_gap": 13
+          }
+        },
+        {
+          "id": "ordinary_p2_D1LLD2",
+          "prefix_length": 2,
+          "tokens": [
+            "D1",
+            "L",
+            "L",
+            "D2"
+          ],
+          "layout": {
+            "first_x": 68,
+            "prefix_gap": 14,
+            "separator": 42,
+            "suffix_gap": 12
+          }
+        },
+        {
+          "id": "ordinary_p3_LD3",
+          "prefix_length": 3,
+          "tokens": [
+            "L",
+            "D3"
+          ],
+          "layout": {
+            "first_x": 68,
+            "prefix_gap": 12,
+            "separator": 42,
+            "suffix_gap": 13
+          }
+        },
+        {
+          "id": "ordinary_p3_D2LL",
+          "prefix_length": 3,
+          "tokens": [
+            "D2",
+            "L",
+            "L"
+          ],
+          "layout": {
+            "first_x": 68,
+            "prefix_gap": 12,
+            "separator": 40,
+            "suffix_gap": 12
+          }
+        },
+        {
+          "id": "ordinary_p3_D1LD2",
+          "prefix_length": 3,
+          "tokens": [
+            "D1",
+            "L",
+            "D2"
+          ],
+          "layout": {
+            "first_x": 68,
+            "prefix_gap": 12,
+            "separator": 42,
+            "suffix_gap": 13
+          }
+        },
+        {
+          "id": "ordinary_p3_D2LD1",
+          "prefix_length": 3,
+          "tokens": [
+            "D2",
+            "L",
+            "D1"
+          ],
+          "layout": {
+            "first_x": 68,
+            "prefix_gap": 12,
+            "separator": 42,
+            "suffix_gap": 13
+          }
+        },
+        {
+          "id": "ordinary_p3_D1LLD1",
+          "prefix_length": 3,
+          "tokens": [
+            "D1",
+            "L",
+            "L",
+            "D1"
+          ],
+          "layout": {
+            "first_x": 68,
+            "prefix_gap": 12,
+            "separator": 40,
+            "suffix_gap": 12
+          }
+        },
+        {
+          "id": "ordinary_p3_LLD2",
+          "prefix_length": 3,
+          "tokens": [
+            "L",
+            "L",
+            "D2"
+          ],
+          "layout": {
+            "first_x": 68,
+            "prefix_gap": 12,
+            "separator": 40,
+            "suffix_gap": 12
+          }
+        },
+        {
+          "id": "ordinary_p3_D5",
+          "prefix_length": 3,
+          "tokens": [
+            "D5"
+          ],
+          "layout": {
+            "first_x": 55,
+            "prefix_gap": 8,
+            "separator": 35,
+            "suffix_gap": 10
+          }
+        },
+        {
+          "id": "ordinary_p3_D4L",
+          "prefix_length": 3,
+          "tokens": [
+            "D4",
+            "L"
+          ],
+          "layout": {
+            "first_x": 55,
+            "prefix_gap": 8,
+            "separator": 35,
+            "suffix_gap": 9
+          }
+        },
+        {
+          "id": "ordinary_p3_D3LL",
+          "prefix_length": 3,
+          "tokens": [
+            "D3",
+            "L",
+            "L"
+          ],
+          "layout": {
+            "first_x": 55,
+            "prefix_gap": 8,
+            "separator": 35,
+            "suffix_gap": 8
+          }
+        }
+      ],
+      "optical_scope": "digital appearance model; no reflectance calibration or manufacturing conformity"
+    },
+    "historic": {
+      "size_mm": [
+        520,
+        114
+      ],
+      "layout": "single_row",
+      "glyph_height_mm": 80,
+      "glyph_top_mm": 17,
+      "background_rgb": [
+        247,
+        208,
+        27
+      ],
+      "ink_rgb": [
+        18,
+        18,
+        18
+      ],
+      "corner_radius_mm": 10,
+      "border_inset_mm": 7,
+      "border_width_mm": 1,
+      "eu_field_mm": [
+        7,
+        7,
+        40,
+        100
+      ],
+      "historic_symbol": true,
+      "families": [
+        {
+          "id": "historic_p2_D2L",
+          "prefix_length": 2,
+          "tokens": [
+            "D2",
+            "L"
+          ],
+          "layout": {
+            "first_x": 66,
+            "prefix_gap": 12,
+            "separator": 40,
+            "suffix_gap": 12
+          }
+        },
+        {
+          "id": "historic_p2_D3",
+          "prefix_length": 2,
+          "tokens": [
+            "D3"
+          ],
+          "layout": {
+            "first_x": 66,
+            "prefix_gap": 12,
+            "separator": 40,
+            "suffix_gap": 12
+          }
+        },
+        {
+          "id": "historic_p3_D1L",
+          "prefix_length": 3,
+          "tokens": [
+            "D1",
+            "L"
+          ],
+          "layout": {
+            "first_x": 66,
+            "prefix_gap": 12,
+            "separator": 40,
+            "suffix_gap": 12
+          }
+        },
+        {
+          "id": "historic_p3_D2",
+          "prefix_length": 3,
+          "tokens": [
+            "D2"
+          ],
+          "layout": {
+            "first_x": 66,
+            "prefix_gap": 12,
+            "separator": 40,
+            "suffix_gap": 12
+          }
+        },
+        {
+          "id": "historic_p3_LD1",
+          "prefix_length": 3,
+          "tokens": [
+            "L",
+            "D1"
+          ],
+          "layout": {
+            "first_x": 66,
+            "prefix_gap": 12,
+            "separator": 40,
+            "suffix_gap": 12
+          }
+        }
+      ],
+      "optical_scope": "digital appearance model; no reflectance calibration or manufacturing conformity"
+    },
+    "individual": {
+      "size_mm": [
+        520,
+        114
+      ],
+      "layout": "single_row",
+      "glyph_height_mm": 80,
+      "glyph_top_mm": 17,
+      "background_rgb": [
+        240,
+        240,
+        235
+      ],
+      "ink_rgb": [
+        18,
+        18,
+        18
+      ],
+      "corner_radius_mm": 10,
+      "border_inset_mm": 7,
+      "border_width_mm": 1,
+      "eu_field_mm": [
+        7,
+        7,
+        40,
+        100
+      ],
+      "historic_symbol": false,
+      "families": [
+        {
+          "id": "individual_III",
+          "pattern": "III",
+          "layout": {
+            "first_x": 90,
+            "prefix_gap": 20,
+            "separator": 85,
+            "suffix_gap": 20
+          }
+        },
+        {
+          "id": "individual_IID",
+          "pattern": "IID",
+          "layout": {
+            "first_x": 90,
+            "prefix_gap": 20,
+            "separator": 85,
+            "suffix_gap": 20
+          }
+        },
+        {
+          "id": "individual_IDI",
+          "pattern": "IDI",
+          "layout": {
+            "first_x": 90,
+            "prefix_gap": 20,
+            "separator": 85,
+            "suffix_gap": 20
+          }
+        },
+        {
+          "id": "individual_IDD",
+          "pattern": "IDD",
+          "layout": {
+            "first_x": 90,
+            "prefix_gap": 20,
+            "separator": 85,
+            "suffix_gap": 20
+          }
+        },
+        {
+          "id": "individual_IIII",
+          "pattern": "IIII",
+          "layout": {
+            "first_x": 75,
+            "prefix_gap": 16,
+            "separator": 55,
+            "suffix_gap": 16
+          }
+        },
+        {
+          "id": "individual_IIID",
+          "pattern": "IIID",
+          "layout": {
+            "first_x": 75,
+            "prefix_gap": 16,
+            "separator": 55,
+            "suffix_gap": 16
+          }
+        },
+        {
+          "id": "individual_IIDI",
+          "pattern": "IIDI",
+          "layout": {
+            "first_x": 75,
+            "prefix_gap": 16,
+            "separator": 55,
+            "suffix_gap": 16
+          }
+        },
+        {
+          "id": "individual_IIDD",
+          "pattern": "IIDD",
+          "layout": {
+            "first_x": 75,
+            "prefix_gap": 16,
+            "separator": 55,
+            "suffix_gap": 16
+          }
+        },
+        {
+          "id": "individual_IIIII",
+          "pattern": "IIIII",
+          "layout": {
+            "first_x": 65,
+            "prefix_gap": 13,
+            "separator": 44,
+            "suffix_gap": 13
+          }
+        },
+        {
+          "id": "individual_IIIID",
+          "pattern": "IIIID",
+          "layout": {
+            "first_x": 65,
+            "prefix_gap": 13,
+            "separator": 44,
+            "suffix_gap": 13
+          }
+        },
+        {
+          "id": "individual_IIIDI",
+          "pattern": "IIIDI",
+          "layout": {
+            "first_x": 65,
+            "prefix_gap": 13,
+            "separator": 44,
+            "suffix_gap": 13
+          }
+        },
+        {
+          "id": "individual_IIIDD",
+          "pattern": "IIIDD",
+          "layout": {
+            "first_x": 65,
+            "prefix_gap": 14,
+            "separator": 44,
+            "suffix_gap": 14
+          }
+        }
+      ],
+      "optical_scope": "digital appearance model; no reflectance calibration or manufacturing conformity"
+    }
+  },
+  "future_profiles": {
+    "two_row": "not_accepted",
+    "reduced": "not_accepted"
+  }
+}

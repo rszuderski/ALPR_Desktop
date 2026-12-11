@@ -1,4 +1,6 @@
 from __future__ import annotations
+
+from ..workflow_context import resolve_work_context
 from .z3_gt_box_policy import working_characters
 
 import tkinter as tk
@@ -394,6 +396,10 @@ def set_preview_counts_info(
     ok_count = max(0, int(perfect))
     bad_count = max(0, int(needs_fix) + int(unknown))
     total_count = max(0, ok_count + bad_count)
+    detail=f"Zatwierdzone ramki znaków: {max(0,int(approved_char_boxes))}"
+    snapshot=getattr(host,'_preview_status_counts_snapshot',None)
+    if isinstance(snapshot,dict) and 'active_qualified' in snapshot:
+        detail+=f"\nAktywne do eksportu: {snapshot['active_qualified']}\nAlternatywy: {snapshot.get('alternatives',0)} · wybór wersji: {snapshot.get('version_selection',0)}"
     for widget_name in ("preview_counts_frame", "preview_layout_summary_lbl"):
         widget = getattr(host, widget_name, None)
         if widget is None:
@@ -407,7 +413,7 @@ def set_preview_counts_info(
         ("preview_perfect_count_lbl", str(ok_count)),
         ("preview_error_count_lbl", str(bad_count)),
         ("preview_unknown_count_lbl", str(total_count)),
-        ("preview_approved_char_count_lbl", f"Zatwierdzone ramki znaków: {max(0, int(approved_char_boxes))}"),
+        ("preview_approved_char_count_lbl", detail),
     )
     for attr_name, value_text in label_map:
         widget = getattr(host, attr_name, None)
@@ -768,7 +774,7 @@ def get_preview_repair_progress_snapshot(host, counts: dict | None = None) -> di
             )
         except Exception:
             exportable_char_count = 0
-        min_required_perfect = 10 if bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name()) else 1
+        min_required_perfect = 10 if bool(getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project) else 1
         export_ready = bool(exportable_plate_count >= int(min_required_perfect) and exportable_char_count > 0)
     progress_value = (float(perfect) / float(total) * 100.0) if total > 0 else 0.0
 
@@ -780,7 +786,7 @@ def get_preview_repair_progress_snapshot(host, counts: dict | None = None) -> di
     test_pct = 0.0
     split_ready = bool(export_ready)
     missing_for_split = max(0, int(min_required_perfect) - int(exportable_plate_count or 0))
-    in_campaign = bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+    in_campaign = bool(getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project)
     if total <= 0:
         tone = "muted"
         summary = "Warunek eksportu PZ3: czekam na tablice."
@@ -805,7 +811,7 @@ def get_preview_repair_progress_snapshot(host, counts: dict | None = None) -> di
     else:
         ready_target = (
             "Materiał spełnia warunek E3."
-            if getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name()
+            if getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project
             else "Materiał jest gotowy do eksportu źródłowego datasetu."
         )
         ratio = (float(perfect) / float(total)) if total > 0 else 0.0
@@ -915,7 +921,7 @@ def update_preview_repair_progress_ui(host, counts: dict | None = None):
     detail = str(snapshot.get("details") or "").strip()
     host._set_preview_repair_progress_status(detail, tone=tone)
     try:
-        if bool(getattr(host, "_step3_linear_mode", False)) and CAMPAIGN.get_active_project_name():
+        if bool(getattr(host, "_step3_linear_mode", False)) and resolve_work_context(host).project:
             host.frame.after_idle(lambda: host._place_preview_overlay_dock(force_render=False))
     except Exception:
         pass
@@ -1006,7 +1012,8 @@ def update_preview_info_label(host: "CharacterAnnotationTab") -> None:
     try:
         counts = host._count_preview_statuses()
         host._preview_status_counts_snapshot = dict(counts)
-        host._set_preview_info(f"Wczytano tablic: {counts['total']}", "neutral")
+        from .z3_review_runtime import external_character_reference_is_current
+        host._set_preview_info(f"Wczytano tablic: {counts['total']} · aktywne do eksportu: {counts.get('active_qualified',0)} · alternatywy: {counts.get('alternatives',0)} · wybór wersji AZ: {counts.get('version_selection',0)}", "neutral")
         host._set_preview_counts_info(
             perfect=counts["perfect"],
             needs_fix=counts["needs_fix"],

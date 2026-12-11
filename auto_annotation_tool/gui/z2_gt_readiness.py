@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 import os
 import math
+import json
 
 from ..campaign_manager import CAMPAIGN
 from ..config import CONFIG
@@ -18,6 +19,21 @@ def gt_required_for_current_route(host, *, campaign=None) -> bool:
 
 def plate_geometry_valid(plate) -> bool:
     polygon = plate.get("polygon") if isinstance(plate, dict) else getattr(plate, "polygon", None)
+    attributes=plate.get('attributes',{}) if isinstance(plate,dict) else getattr(plate,'attributes',{}) or {}
+    if attributes.get('reference_version_conflict')=='true':return False
+    if attributes.get('source_provider')=='uc3m' and attributes.get('external_geometry_issues') not in (None,'','[]'):
+        if str(attributes.get('manually_edited','')).lower()!='true' and str(attributes.get('pose_corner_identity','')).lower()!='confirmed':return False
+    if attributes.get('source_provider')=='wasilewski' and not polygon:
+        return False
+    if attributes.get('source_provider')=='wasilewski':
+        # CVAT serializes the display rectangle as a polygon. That round trip
+        # must not turn a provider BBOX into an approved reference quad.
+        geometry=plate.get('geometry',{}) if isinstance(plate,dict) else getattr(plate,'geometry',{}) or {}
+        if not geometry and attributes.get('alpr_quad_geometry'):
+            try:geometry=json.loads(attributes['alpr_quad_geometry'])
+            except (TypeError,ValueError):return False
+        authored=bool(geometry.get('manual_edit')) or str(attributes.get('manually_edited','')).lower()=='true'
+        if not authored and str(attributes.get('pose_corner_identity','')).lower()!='confirmed':return False
     try:
         if polygon:
             points = [(float(point[0]), float(point[1])) for point in polygon]
@@ -58,6 +74,9 @@ def approval_block_reason(host, ann) -> str:
     state = annotation_gt_readiness(ann)
     if not state["total"]:
         return "Najpierw dodaj ramkę tablicy."
+    if any((getattr(det,'attributes',None) or {}).get('auto_proposal')=='true'
+           for det in getattr(ann,'detections',[]) or []):
+        return 'Najpierw przyjmij propozycje MT (Shift+Spacja) albo usuń błędne wykrycia.'
     if any(not plate_geometry_valid(det) for det in getattr(ann, "detections", []) or []
            if str(getattr(det, "label", "") or "").strip().lower() in CONFIG.PLATE_LABELS):
         return "Popraw geometrię ramek tablic przed zatwierdzeniem."
@@ -65,15 +84,9 @@ def approval_block_reason(host, ann) -> str:
 
 
 def _entry_identity(entry: dict, fallback_index: int) -> str:
-    key = str(entry.get("entry_key") or "").strip()
-    if key:
-        return f"key:{key}"
-
-    image_name = str(entry.get("image_name") or "").strip().lower()
-    source_path = str(entry.get("source_image_path") or "").strip().lower()
-    if image_name or source_path:
-        return f"image:{image_name}|{source_path}"
-    return f"fallback:{fallback_index}"
+    from ..campaign_image_identity import photograph_sha256
+    sha=photograph_sha256(entry)
+    return 'img-sha256-'+sha if sha else ''
 
 
 def _plate_entry_ground_truth(plate_entry: dict) -> str:
@@ -110,7 +123,7 @@ def summarize_char_gt_entries(
         for index, raw_entry in enumerate(group):
             if not isinstance(raw_entry, dict):
                 continue
-            merged[_entry_identity(raw_entry, index)] = raw_entry
+            merged[_entry_identity(raw_entry, index) or f'unresolved:{len(merged)}'] = raw_entry
 
     total_plates = 0
     geometry_plates = 0
@@ -169,31 +182,32 @@ def _live_char_gt_entries(host, run_dir, project_entries):
         return None
     approved = {str(name).strip().lower() for name in host._get_preview_approved_filenames()}
     image_map = getattr(host, "_preview_image_path_map", {}) or {}
-    by_name = {}
+    from ..campaign_image_identity import photograph_sha256
+    by_sha = {}
     for entry in project_entries:
         if not isinstance(entry, dict):
             continue
-        name = str(entry.get("image_name") or "").strip().lower()
-        by_name.setdefault(name, []).append(entry)
+        sha=photograph_sha256(entry)
+        if sha:by_sha.setdefault(sha, []).append(entry)
     result = []
     for ann in annotations:
         name = str(getattr(ann, "filename", "") or "").strip()
         if name.lower() not in approved:
             continue
         mapped_path = image_map.get(name)
-        mapped_key = _path_identity(mapped_path)
-        matches = [entry for entry in by_name.get(name.lower(), [])
-                   if _path_identity(entry.get("approved_from_run")) == run_key
-                   or (mapped_key and _path_identity(entry.get("source_image_path")) == mapped_key)]
-        identity = matches[0] if matches else {
-            "entry_key": mapped_key or f"run:{run_key}|{name.lower()}",
-            "source_image_path": str(mapped_path or ""),
-        }
-        result.append({**identity, "image_name": name, "plates": [
+        plates=[
             {"attributes": dict(getattr(det, "attributes", {}) or {}),
              "polygon": getattr(det, "polygon", None), "bbox": getattr(det, "bbox", None)}
-            for det in host._get_plate_detections(ann)
-        ]})
+            for det in host._get_plate_detections(ann)]
+        sha=photograph_sha256(dict(plates=plates))
+        if not sha and mapped_path:
+            sha=CAMPAIGN.photograph_identity_key(source_image_path=mapped_path).removeprefix('img-sha256-')
+        matches=by_sha.get(sha,[])
+        identity = matches[0] if matches else {
+            "source_image_id": 'img-sha256-'+sha if sha else '',
+            "source_image_path": str(mapped_path or ""),
+        }
+        result.append({**identity, "image_name": name, "plates": plates})
     return result
 
 

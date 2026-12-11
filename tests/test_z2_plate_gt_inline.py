@@ -164,4 +164,3 @@ def test_inline_xml_success_does_not_rollback_when_pack_sync_is_queued(monkeypat
     assert ok is True
     assert normalized == "ABC123"
     assert det.attributes[GROUND_TRUTH_TEXT_ATTR] == "ABC123"
-

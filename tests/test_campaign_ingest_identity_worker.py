@@ -3,10 +3,18 @@ from threading import Event, get_ident
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import Mock
+import pytest
 
 from auto_annotation_tool.gui import campaign_ingest_identity as runtime
 from auto_annotation_tool.gui import campaign_step1_ingest as ui
 from test_z3_extraction_performance import Frame
+
+
+@pytest.fixture(autouse=True)
+def collection_choice(monkeypatch):
+    from auto_annotation_tool.gui import input_collections_ui
+    from auto_annotation_tool.input_collections import new_collection
+    monkeypatch.setattr(input_collections_ui,'prompt',lambda parent,source:new_collection(Path(source).name))
 
 
 def test_hash_preparation_runs_off_tk_and_only_saved_manifest_is_approved(monkeypatch, tmp_path):

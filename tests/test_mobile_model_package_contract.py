@@ -17,13 +17,14 @@ from auto_annotation_tool.ranking.mobile_package_experiments import read_alpr_pa
 from test_mobile_ncnn_output_contract import output_spec
 
 
-def export_fixture_model(root, role):
+def export_fixture_model(root, role, *, extra_training=None):
     root.mkdir(parents=True, exist_ok=True)
     checkpoint = root / f"{role}.pt"
     checkpoint.write_bytes(f"fixture checkpoint {role}".encode())
     count = {"plate": 1, "character": 36, "vehicle": 80}[role]
     metadata = {"training": {"best_epoch": 17, "dataset_id": "DS-contract-fixture"},
                 "lineage": {"parent": "baseline"}, "metrics": {"map50": 0.82}}
+    metadata['training'].update(copy.deepcopy(extra_training or {}))
     request = mobile.MobileExportRequest(
         checkpoint=checkpoint, destination=root / f"{role}.alprmodel", role=role,
         formats=("ncnn",), quantizations=("fp32",), image_size=512, metadata=metadata,
@@ -74,6 +75,19 @@ def test_single_model_export_preserves_role_and_provenance(models, role):
     assert manifest["output"]["output_format"] == "raw_yolo"
     with pytest.raises(ValueError, match="not a complete ALPR package"):
         read_alpr_package_manifest(path)
+
+
+def test_resource_import_validates_and_reuses_model_without_overwrite(models,tmp_path,monkeypatch):
+    from auto_annotation_tool.config import CONFIG
+    from auto_annotation_tool.project_resource_import import import_mobile_package
+    monkeypatch.setattr(CONFIG,'get_mobile_model_packages_dir',lambda role:tmp_path/role)
+    path=models['plate'][0]
+    for _ in range(2):import_mobile_package(path)
+    saved=tmp_path/'plate'/path.name
+    assert saved.read_bytes()==path.read_bytes()
+    saved.write_bytes(b'other prior model')
+    with pytest.raises(ValueError,match='inny pakiet'):import_mobile_package(path)
+    assert saved.read_bytes()==b'other prior model'
 
 
 @pytest.mark.parametrize("roles", [("plate", "character"), ("vehicle", "plate", "character")], ids=["D4", "D5"])

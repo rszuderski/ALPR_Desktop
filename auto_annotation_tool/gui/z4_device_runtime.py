@@ -112,6 +112,10 @@ YOLO = None
 
 
 def _scan_training_cuda_devices(self) -> list[dict]:
+    from .compute_stations import selected_node
+    if selected_node(self):
+        cap = getattr(self, "_compute_capabilities", None) or {}
+        return [dict(row, raw=f"cuda:{row['index']}") for row in cap.get("gpus", [])]
     # This is a UI query. The shared asynchronous hardware scan owns CUDA access.
     try:
         getter = getattr(self.app, "get_available_yolo_device_profiles", None)
@@ -135,8 +139,15 @@ def _get_available_devices(self):
     labels = [auto_label, cpu_label]
     self._training_device_label_map[auto_label] = "auto"
     self._training_device_label_map[cpu_label] = "cpu"
+    from .compute_stations import selected_node
+    remote=selected_node(self)
+    grants=(getattr(self,'_compute_capabilities',None) or {}).get('permissions',{}) if remote else {}
+    if remote:
+        labels=[cpu_label] if 'cpu' in grants.get('devices',[]) else []
 
     for profile in profiles:
+        if remote and str(profile['index']) not in grants.get('devices',[str(p['index']) for p in profiles]):
+            continue
         mem = float(profile.get("memory_gb", 0.0) or 0.0)
         mem_text = f"{mem:.1f} GB VRAM" if mem > 0 else "VRAM ?"
         label = f"GPU/CUDA {profile['index']} - {profile['name']} ({mem_text})"
@@ -146,6 +157,9 @@ def _get_available_devices(self):
     return labels
 
 def _get_global_training_device_choice(self) -> str:
+    from .compute_stations import selected_node
+    if selected_node(self):
+        return self.device_var.get()
     getter = getattr(self.app, "get_global_yolo_device_choice", None)
     if callable(getter):
         try:
@@ -165,6 +179,9 @@ def _get_global_training_device_choice(self) -> str:
     return "auto"
 
 def apply_global_yolo_device_choice(self, value: str):
+    from .compute_stations import selected_node
+    if selected_node(self):
+        return
     normalized = str(value or "").strip() or "auto"
     normalizer = getattr(self.app, "normalize_global_yolo_device_choice", None)
     if callable(normalizer):
@@ -272,6 +289,10 @@ def _get_training_device_recommendation(self, device_value: str | None = None) -
     selected_raw = self._get_selected_training_device_raw(device_value)
     hardware_known = bool(getattr(self.app, "_global_yolo_devices_cache_ready", False))
     hardware_error = str(getattr(self.app, "_global_yolo_devices_last_error", "") or "")
+    from .compute_stations import selected_node
+    if selected_node(self):
+        hardware_known = bool(getattr(self, "_compute_capabilities", None))
+        hardware_error = "" if hardware_known else "Stanowisko niedostępne"
     if selected_raw != "cpu" and (
         not hardware_known or hardware_error or (profile and float(profile.get("memory_gb", 0) or 0) <= 0)
     ):

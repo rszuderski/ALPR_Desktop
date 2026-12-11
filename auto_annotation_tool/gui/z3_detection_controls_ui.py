@@ -3,6 +3,8 @@
 
 """Kontrolki, statusy i style panelu detekcji znaków Z3/PZ2."""
 
+from ..workflow_context import resolve_work_context
+
 import json
 from datetime import datetime
 from pathlib import Path
@@ -19,7 +21,7 @@ DETECTION_SETTING_FLOAT_DIGITS = 5
 
 def is_step3_campaign_runtime(host) -> bool:
     try:
-        return bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        return bool(getattr(host, "_step3_linear_mode", False) and resolve_work_context(host).project)
     except Exception:
         return False
 

@@ -7,6 +7,11 @@ The owning class delegates to them, which physically reduces tab_annotation.py
 without changing the state model or the public method names used by callbacks.
 """
 
+def _has_processing_problem(ann):
+    from .z2_preview_state import annotation_has_processing_problem
+    return annotation_has_processing_problem(ann)
+
+
 import copy
 import csv
 import datetime
@@ -260,13 +265,7 @@ def _build_t06_rows_from_campaign_state(required_plates: int) -> list[tuple[str,
 
 
 def _resolve_t06_project_name_from_run_dir(run_dir: Path | str | None) -> str:
-    try:
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
-    except Exception:
-        active_project = ""
-    if active_project:
-        return active_project
-
+    # Historical ownership follows the artifact path, never the active GUI project.
     try:
         safe_run_dir = Path(run_dir).resolve() if run_dir is not None else None
     except Exception:
@@ -421,7 +420,7 @@ def _try_update_campaign_right_panel_counts_after_approval(self) -> bool:
     value labels.
     """
     graph_gate_id, repair_origin_gate_id, graph_context = _resolve_campaign_graph_gate_context(self)
-    is_t07_repair = bool(graph_gate_id == "T04" and repair_origin_gate_id == "T06")
+    is_t07_repair = bool(graph_gate_id in {"T04", "T06"} and repair_origin_gate_id == "T06")
     if graph_gate_id not in {"T03", "T04", "T05"} and not is_t07_repair:
         return False
 
@@ -1106,6 +1105,8 @@ def _apply_preview_approval_fast(
     approval_state_changed = bool(changed > 0 or cleaned_without_plate > 0)
     if approval_state_changed:
         self._preview_approval_version = int(getattr(self, "_preview_approval_version", 0) or 0) + 1
+        from .z2_gt_review import schedule_annotation_state_refresh
+        schedule_annotation_state_refresh(self)
         cache = getattr(self, "_preview_list_summary_cache", None)
         if isinstance(cache, dict):
             cache["approved"] = max(0, int(cache.get("approved", 0) or 0) + int(approved_images_delta))
@@ -1407,6 +1408,8 @@ def _set_selected_preview_images_approved(
         self._campaign_auto_manual_overlay_bundle = campaign_overlay_bundle
     if changed > 0 or cleaned_without_plate > 0:
         self._preview_approval_version = int(getattr(self, "_preview_approval_version", 0) or 0) + 1
+        from .z2_gt_review import schedule_annotation_state_refresh
+        schedule_annotation_state_refresh(self)
     try:
         self._append_z2_trace(
             "approved-mark",
@@ -2015,6 +2018,12 @@ def _refresh_preview_workspace_visibility(self, *, manual_review_active: bool | 
     if processing_overlay_active:
         show_preview = True
 
+    # In the repair workstation the gate is already identified by the main
+    # toolbar and right panel. Its setup cards repeat that context and compete
+    # with the list; autoannotation remains in the list toolbar / native modal.
+    self._compact_z2_workstation = bool(campaign_repair_preview_layout and show_preview
+                                       and len(getattr(self, "_resource_list_filters", ())) == 7)
+
     if not show_preview and bool(getattr(self, "_preview_fullscreen_active", False)):
         try:
             self._set_preview_fullscreen(False)
@@ -2299,7 +2308,7 @@ def _populate_preview_list_async(
 
         if render_current:
             self._load_current_preview_selection(
-                reset_view=not preserve_selection,
+                reset_view=(not preserve_selection or int(selected_actual_index) != previous_idx),
                 selection_changed=(int(selected_actual_index) != previous_idx),
             )
         else:
@@ -2588,11 +2597,12 @@ def _refresh_preview_list_legend_theme(self):
         badge = getattr(self, badge_name, None)
         label = getattr(self, label_name, None)
         count_lbl = getattr(self, count_name, None)
-        is_active = str(linked_sort_mode or "").strip() == active_legend_sort_mode
+        is_active = False  # These compact counters are a legend, not sort controls.
         item_bg = blend_hex_colors(accent, panel_bg, 0.18) if is_active else panel_bg
         item_border = accent if is_active else panel_border
-        item_fg = "#1b1b1b" if is_active else fg_color
-        count_fg = "#1b1b1b" if is_active else accent
+        active_ink = '#1b1b1b' if self._legend_color_is_light(item_bg) else '#f8fafc'
+        item_fg = active_ink if is_active else fg_color
+        count_fg = active_ink if is_active else accent
         try:
             if item is not None:
                 item.configure(bg=item_bg, highlightbackground=item_border, highlightcolor=item_border)
@@ -2711,6 +2721,8 @@ def _build_preview_list_summary_cache_key(self, annotations: list[ImageAnnotatio
 
 
 def _refresh_preview_list_summary(self, *, lightweight: bool = False):
+    from .z2_source_routing import refresh_counts as refresh_source_route_counts
+    refresh_source_route_counts(self)
     refresh_missing_gt_count(self)
     annotations = list(self.current_annotations or [])
     visible_entries = list(getattr(self, "_preview_list_display_indices", []) or [])
@@ -2778,7 +2790,7 @@ def _refresh_preview_list_summary(self, *, lightweight: bool = False):
                 manual_images += 1
             elif origin_tag == "auto" or origin_tag == "A":
                 auto_images += 1
-            else:
+            elif _has_processing_problem(ann):
                 problem_images += 1
 
             if self._preview_annotation_is_explicitly_approved(ann, approved_names):
@@ -2810,6 +2822,11 @@ def _refresh_preview_list_summary(self, *, lightweight: bool = False):
             ann = annotations[safe_idx]
             state = render_cache.get(id(ann)) if has_render_cache else None
             if isinstance(state, dict):
+                # Legend, colors and the sorting buckets describe the same
+                # current state, independently of automatic/manual origin.
+                if state.get('geometry_incomplete') or state.get('bucket') in {'problem','pending'}:
+                    visible_problem+=1
+                    continue
                 is_manual = bool(state.get("manual"))
                 is_auto = bool(state.get("auto"))
                 is_approved = bool(state.get("approved"))
@@ -2837,7 +2854,7 @@ def _refresh_preview_list_summary(self, *, lightweight: bool = False):
                 visible_manual += 1
             elif is_auto:
                 visible_auto += 1
-            elif not is_approved:
+            elif not is_approved and _has_processing_problem(ann):
                 visible_problem += 1
             if is_approved:
                 visible_approved += 1
@@ -3068,7 +3085,11 @@ def _parse_cvat_preview_annotations(self, xml_path: Path) -> list[ImageAnnotatio
     root = tree.getroot()
     annotations = []
 
-    for image_el in root.findall(".//image"):
+    image_elements = root.findall(".//image")
+    from .z2_view_loading import progress as view_progress
+    for image_number, image_el in enumerate(image_elements, 1):
+        if image_number % 200 == 0 or image_number == len(image_elements):
+            view_progress(self, 'Odczyt anotacji XML', image_number, len(image_elements))
         filename = str(image_el.get("name", "") or "").strip()
         try:
             width = int(float(image_el.get("width", 0) or 0))
@@ -3081,7 +3102,8 @@ def _parse_cvat_preview_annotations(self, xml_path: Path) -> list[ImageAnnotatio
 
         detections = []
         for box_el in image_el.findall("box"):
-            if str(box_el.get("label", "") or "").strip().lower() != "vehicle":
+            box_label=str(box_el.get("label", "") or "").strip().lower()
+            if box_label != "vehicle" and box_label not in CONFIG.PLATE_LABELS:
                 continue
 
             try:
@@ -3110,7 +3132,7 @@ def _parse_cvat_preview_annotations(self, xml_path: Path) -> list[ImageAnnotatio
 
             detections.append(
                 Detection(
-                    label="vehicle",
+                    label="plate" if box_label in CONFIG.PLATE_LABELS else "vehicle",
                     confidence=confidence,
                     bbox=bbox,
                     attributes=attributes,
@@ -3178,6 +3200,10 @@ def _parse_cvat_preview_annotations(self, xml_path: Path) -> list[ImageAnnotatio
                 pass
             detections.append(detection)
 
+        # Source ordinal stays stable when an image contains both BBOX repair
+        # targets and valid Pose polygons (CVAT groups those XML node types).
+        if any((d.attributes or {}).get('source_annotation_id','').startswith('uc3m:') for d in detections):
+            detections.sort(key=lambda d:int((d.attributes or {}).get('source_annotation_id','uc3m:999999').split(':')[-1]) if (d.attributes or {}).get('source_annotation_id','').startswith('uc3m:') else 999999)
         annotations.append(
             ImageAnnotation(
                 filename=filename,
@@ -3312,10 +3338,12 @@ def _open_preview_metric_filter_modal(self):
         except Exception:
             pass
         self._refresh_preview_filter_bar_state()
+        self._apply_preview_metric_filters()
         close_without_save()
 
     ttk.Button(buttons, text="Anuluj", command=close_without_save).pack(side=tk.RIGHT)
-    ttk.Button(buttons, text="Zapisz", command=save_settings).pack(side=tk.RIGHT, padx=(0, 8))
+    ttk.Button(buttons, text="Zastosuj DET/FIT", command=save_settings).pack(side=tk.RIGHT, padx=(0, 8))
+    ttk.Button(buttons, text="Wyłącz DET/FIT", command=lambda:(self._reset_preview_metric_filters(),close_without_save())).pack(side=tk.LEFT)
 
     try:
         self._fit_borderless_dialog(dialog, parent=self.frame, min_width=480, min_height=240)

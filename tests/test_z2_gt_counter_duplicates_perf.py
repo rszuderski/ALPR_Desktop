@@ -66,9 +66,11 @@ def test_counter_uses_scope_files_when_source_root_has_no_matching_images(tmp_pa
 def test_live_gt_counter_avoids_export_builder_and_replaces_same_run_metadata(tmp_path, monkeypatch):
     run = tmp_path / "run"
     previous = {"entry_key": "original-key", "image_name": "one.jpg", "approved_from_run": str(run),
+                "source_image_id": 'img-sha256-'+'a'*64,
                 "source_image_path": str(tmp_path / "source" / "one.jpg"),
                 "plates": [{"attributes": {"ground_truth_text": ""}}]}
     unrelated = {"entry_key": "other-key", "image_name": "one.jpg", "approved_from_run": str(tmp_path / "old-run"),
+                 "source_image_id": 'img-sha256-'+'b'*64,
                  "plates": [{"attributes": {"ground_truth_text": "OLD123"}}]}
     host = SimpleNamespace(current_annotation_run_dir=run,
                            current_annotations=[ImageAnnotation("one.jpg", 100, 60, [plate("p")])],
@@ -76,6 +78,7 @@ def test_live_gt_counter_avoids_export_builder_and_replaces_same_run_metadata(tm
                            _get_plate_detections=lambda ann: ann.plates,
                            _build_campaign_plate_approved_entries_from_run=Mock(side_effect=AssertionError("must not scan files")))
     monkeypatch.setattr(readiness, "CAMPAIGN", SimpleNamespace(list_plate_approved_entries=lambda: [previous, unrelated]))
+    host.current_annotations[0].plates[0].attributes['source_image_id']='img-sha256-'+'a'*64
     result = readiness.build_char_gt_readiness(host, run_dir=run)
     assert result["gt_plates"] == result["total_plates"] == 2
     assert result["missing_gt"] == 0

@@ -55,6 +55,15 @@ METRICS = {
     'pss_peak_mib':('PSS · maksimum dostępnych próbek','MiB','OS_PSS_measurement'),
 }
 
+def metric_definition(key):
+    from .mobile_analysis_f5a import NEW_METRICS
+    return NEW_METRICS[key] if key in NEW_METRICS else METRICS[key]
+
+
+def metric_ids(question):
+    from .mobile_analysis_f5a import METRIC_IDS
+    return METRIC_IDS if question == 'F5A' else tuple(METRICS)
+
 @dataclass(frozen=True)
 class AnalysisInput:
     report: object
@@ -112,7 +121,7 @@ class MetricEligibility:
             matching_policy_id=method.POLICY_ID if self.gt_origin=='ASSISTED' else None,
             matching_policy_sha256=method.POLICY_SHA256 if self.gt_origin=='ASSISTED' else None,
             method_adopted_date=('2026-10-26' if method is bbox else '2026-11-01') if self.gt_origin=='ASSISTED' else None,
-            unit=METRICS[self.metric_id][1],observation_unit=METRICS[self.metric_id][2],
+            unit=metric_definition(self.metric_id)[1],observation_unit=metric_definition(self.metric_id)[2],
             coverage=(self.n_scored/self.n_total_eligible if self.n_total_eligible and self.n_scored is not None else None),
             n_total_planned=None)
         return value
@@ -133,11 +142,12 @@ class SourceValidation:
     bundle: object = field(default=None,repr=False)
 
     def payload(self):
+        implementation=(self.metadata.get('f5a_performance') or {}).get('algorithm_id',IMPLEMENTATION_ID)
         return dict(session_id=self.input.session_id,report_id=self.input.report_id,
             source_archive_sha256=self.input.source_sha256,source_path=self.input.source_path,
             source_status=self.source_status,source_reason=self.source_reason,
             quality_state=self.quality_state,quality_reason=self.quality_reason,metadata=self.metadata,
-            metrics={k:m.payload() for k,m in self.metrics.items()},quality_units=self.quality_units,
+            metrics={k:dict(m.payload(),implementation_id=implementation) for k,m in self.metrics.items()},quality_units=self.quality_units,
             fingerprint=self.fingerprint,conditions=self.conditions)
 
 @dataclass
@@ -148,9 +158,20 @@ class AnalysisCohort:
     duplicates: list
     interpretation: str = 'DESCRIPTIVE'
     protocol_files: dict = field(default_factory=protocol_evidence)
+    performance: dict = field(default_factory=dict)
 
     def payload(self):
         from ..ranking.mobile_mt_object_evaluation import POLICY_ID,POLICY_SHA256
+        if self.question == 'F5A':
+            from .mobile_analysis_f5a import ALGORITHM_ID, LIMITATIONS, aggregate
+            return dict(analysis_protocol_id=PROTOCOL_ID, implementation_id=ALGORITHM_ID,
+                chronology='RETROSPECTIVE_DESCRIPTIVE_PERFORMANCE', question=self.question,
+                interpretation='DESCRIPTIVE', duplicates=self.duplicates, protocol_files=self.protocol_files,
+                gt_mode='NOT_APPLICABLE_TIMING', limitations=LIMITATIONS, performance=self.performance,
+                sessions=[s.payload() for s in self.sessions],
+                variant_metrics=[dict(scenario=scenario, **row)
+                    for scenario in sorted({s.metadata.get('scenario', 'NIEOKREŚLONY') for s in self.sessions})
+                    for key in metric_ids('F5A') for row in aggregate(self, key, scenario)])
         return dict(analysis_protocol_id=PROTOCOL_ID,protocol_date=PROTOCOL_DATE,
             primary_matching_policy_id=POLICY_ID,primary_matching_policy_sha256=POLICY_SHA256,
             protocol_files=self.protocol_files,
@@ -189,7 +210,7 @@ def _quality(s,review):
     return quality(s,review)
 
 
-def _source(inp):
+def _source(inp, *, timing_only=False):
     from .mobile_report_source_recovery import restore_source
     from .mobile_import_comparison import record_from_import,_read_all_traces,_sha_file
     from .mobile_report_canvas_view import selected_canvas_export
@@ -212,16 +233,20 @@ def _source(inp):
             raise ValueError('Sprzeczny session_id/SHA albo zmiana źródła podczas odczytu.')
         s.source_status='VERIFIED';s.source_reason='Oryginalne archiwum, manifest i tożsamość sprawdzone.';s.record=record
         _,trace_state=_read_all_traces(s.bundle)
-        from ..ranking.mobile_f4_variant import from_bundle
-        f4_variant=from_bundle(s.bundle,session_id=inp.session_id,registry_path=REGISTRY)
-        mapping=f4_variant if f4_variant['status']=='VERIFIED' else None
+        from ..ranking.mobile_experiment_identity import from_bundle as experiment_identity
+        diagnostic = experiment_identity(s.bundle)
+        if diagnostic.get('family') == 'F5A':
+            f4_variant = None
+        else:
+            from ..ranking.mobile_f4_variant import from_bundle
+            f4_variant=from_bundle(s.bundle,session_id=inp.session_id,registry_path=REGISTRY)
+        mapping=f4_variant if f4_variant and f4_variant['status']=='VERIFIED' else None
         s.metadata.update(scenario=record.scenario,variant=record.precision.upper(),repeat=record.repeat_label,
             apk_sha256=record.apk_sha256,device=record.device,mt_checkpoint=record.mt_checkpoint,mz_checkpoint=record.mz_checkpoint,
             package_and_models=record.model_identity,trace_count=len(rows),trace_state=trace_state,registry_verified=bool(mapping))
-        s.metadata.update(f4_variant=f4_variant,variant_provenance=f4_variant['provenance'],
-            declared_android_variant=f4_variant['declared_android_variant'])
-        from ..ranking.mobile_experiment_identity import from_bundle as experiment_identity
-        diagnostic = experiment_identity(s.bundle)
+        if f4_variant:
+            s.metadata.update(f4_variant=f4_variant,variant_provenance=f4_variant['provenance'],
+                declared_android_variant=f4_variant['declared_android_variant'])
         if diagnostic.get('family') == 'DIAGNOSTIC':
             s.metadata.update(experiment=diagnostic['experiment'], variant=diagnostic['variant_display'],
                 registry_verified=False, measurement_purpose=diagnostic.get('measurement_purpose'),
@@ -277,7 +302,8 @@ def _source(inp):
                         explanation='Zapisany czas MT jest sumą w śladzie; brak dowodu czasu pojedynczego wywołania. Surowa telemetria pozostaje dostępna.')
         _missing(s,'mz_call_p95_ms','PER_CALL_TIMING_UNAVAILABLE',explanation='Nie dzielimy percentyli sumy czasu przez liczbę MZ.')
         for key in ('scene_coverage_pct','exact_e2e_pct','no_read_e2e_pct'):
-            _missing(s,key,'SCENE_UNMAPPED',explanation='Brak zweryfikowanej mapy plansza→GT i reguły wyboru odczytu z okna. F4 nie jest niezależnym F6.')
+            _missing(s,key,'SCENE_UNMAPPED',explanation='Brak zweryfikowanej mapy plansza→GT i reguły wyboru odczytu z okna.'
+                + ('' if timing_only else ' F4 nie jest niezależnym F6.'))
         pss=[]
         for r in rows:
             try:
@@ -285,6 +311,17 @@ def _source(inp):
             except (ValueError,TypeError,AssertionError):pass
         if pss:_metric(s,'pss_peak_mib',max(pss),len(pss),len(rows))
         else:_missing(s,'pss_peak_mib','OS_PSS_NOT_MEASURED')
+        if timing_only:
+            if diagnostic.get('family') == 'F5A':
+                from .mobile_analysis_f5a import project_timings
+                project_timings(s, rows, trace_state)
+            s.quality_state='NOT_APPLICABLE_TIMING'
+            s.quality_reason='Automatyczne pomiary wydajności; ocena GT poza zakresem tego pytania.'
+            for key in METRICS:
+                if key not in s.metrics:_missing(s,key,'QUALITY_OUTSIDE_TIMING_SCOPE')
+            s.fingerprint=dict(source_status=s.source_status,source_sha=inp.source_sha256,trace_digest=trace_digest(rows),
+                metric_digest=_digest({k:m.payload() for k,m in s.metrics.items()}),metadata_digest=_digest(s.metadata))
+            return s
         side=inp.review_root/'human_reviews'/(inp.source_sha256+'.review.json')
         side_hash=None
         try:
@@ -320,7 +357,11 @@ def analyze(inputs, question='F4'):
         if inp.session_id in ids or inp.source_sha256 in shas:
             duplicates.append(dict(session_id=inp.session_id,source_archive_sha256=inp.source_sha256,reason='DUPLICATE_SOURCE_NOT_INDEPENDENT'));continue
         unique.append(inp);ids.add(inp.session_id);shas.add(inp.source_sha256)
-    sessions=[_source(inp) for inp in unique]
+    sessions=[_source(inp,timing_only=question=='F5A') for inp in unique]
+    if question == 'F5A':
+        for s in sessions:
+            for key in metric_ids('F5A'):
+                if key not in s.metrics:_missing(s,key,s.source_status if s.source_status != 'VERIFIED' else 'QUESTION_SOURCE_NOT_PROVEN')
     from .mobile_report_scientific_comparability import assess_cohort
     reports=[s.bundle.report for s in sessions if s.bundle is not None and s.source_status=='VERIFIED']
     from ..ranking.mobile_mz_input_evidence import diagnostic_cohort_conflict, is_diagnostic_purpose
@@ -336,7 +377,9 @@ def analyze(inputs, question='F4'):
         if s.source_status=='VERIFIED':s.conditions=assess_cohort(s.bundle.report,reports,bundle=s.bundle)
         if s.source_status=='VERIFIED' and (input_conflict or mixed_purposes or (question!='DIAGNOSTIC' and s.metadata.get('experiment')!=question)):
             reason = input_conflict or ('DIAGNOSTIC_PURPOSE_COHORT_MISMATCH' if mixed_purposes else 'QUESTION_SOURCE_NOT_PROVEN')
-            s.metrics={k:replace(m,status='NOT_COMPARABLE',value=None,missing_reasons=tuple((*m.missing_reasons,reason)),
+            allow_performance = (question == 'F5A' and not mixed_purposes and s.metadata.get('experiment') == 'F5A'
+                and (s.metadata.get('f5a_performance') or {}).get('status') == 'PASS')
+            s.metrics={k:m if allow_performance and k in metric_ids('F5A') else replace(m,status='NOT_COMPARABLE',value=None,missing_reasons=tuple((*m.missing_reasons,reason)),
                 n_scored=None,n_total_eligible=None,n_unscored=None,numerator=None,denominator=None,review_revision=None,inference_scope='UNAVAILABLE',
                 explanation='Brak udowodnionego materiału dla tego pytania. Źródło pozostaje w diagnostyce.') for k,m in s.metrics.items()}
     if question == 'F5A':
@@ -348,4 +391,12 @@ def analyze(inputs, question='F4'):
                     missing_reasons=(*m.missing_reasons, 'F5A_SERIES_OR_PILOT_MISMATCH'),
                     numerator=None, denominator=None, inference_scope='UNAVAILABLE',
                     explanation='PILOT i właściwa seria F5A pozostają osobnymi kohortami.') for k, m in s.metrics.items()}
-    return AnalysisCohort(tuple(unique),sessions,question,duplicates)
+    result = AnalysisCohort(tuple(unique),sessions,question,duplicates)
+    if question == 'F5A':
+        from .mobile_analysis_f5a import qualify
+        result.performance = qualify(sessions, duplicates)
+        algorithm=Path(__file__).with_name('mobile_analysis_f5a.py')
+        result.protocol_files={algorithm.name:hashlib.sha256(algorithm.read_bytes()).hexdigest()}
+        for s in sessions:
+            s.fingerprint.update(metric_digest=_digest({k:m.payload() for k,m in s.metrics.items()}), metadata_digest=_digest(s.metadata))
+    return result

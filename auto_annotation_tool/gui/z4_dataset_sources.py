@@ -9,6 +9,8 @@ Pomost datasetowy pozostaje tylko na potrzeby kampanii.
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 import os
 import queue
@@ -116,7 +118,7 @@ def _get_datasets_base_dir(self) -> Path:
     return Path(CONFIG.get_datasets_dir(target))
 
 def _get_manual_plate_stage_dir(self) -> Path:
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         base_dir = CAMPAIGN.get_staging_dir("plate_stage")
         if base_dir is not None:
             iter_num = int(CAMPAIGN.get_current_iteration_num() or 1)
@@ -245,7 +247,7 @@ def _get_free_dataset_variant_choices(self) -> list[dict]:
     candidates = self._find_ready_dataset_candidates(self._get_datasets_base_dir())
     intermediate_parent_keys = _collect_augmented_parent_dataset_keys(candidates)
     variants: list[dict] = []
-    campaign_active = bool(CAMPAIGN.get_active_project_name())
+    campaign_active = bool(resolve_work_context(self).project)
     approved_plate_images = 0
     stored_plate_dataset = ""
     if campaign_active and selected_target == "plate":
@@ -287,7 +289,7 @@ def _get_free_dataset_variant_choices(self) -> list[dict]:
                 manifest = self._load_plate_dataset_source_manifest(Path(path))
                 manifest_project = str(manifest.get("project") or "").strip()
                 manifest_iteration = int(manifest.get("iteration", 0) or 0)
-                current_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+                current_project = str(resolve_work_context(self).project or "").strip()
                 current_iteration = int(CAMPAIGN.get_current_iteration_num() or 0)
                 manifest_images = manifest.get("approved_set_images", None)
                 if manifest_images is not None:
@@ -416,7 +418,7 @@ def _normalize_dataset_variant_root(self, value: str | Path | None) -> str:
         return raw
 
 def _is_free_training_dataset_variant_selected(self, dataset_value: str | Path | None = None) -> bool:
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         return True
 
     current_root = self._normalize_dataset_variant_root(
@@ -759,7 +761,7 @@ def _refresh_step4_dataset_summary_table(self):
     if frame is None or not rows:
         return
 
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         try:
             frame.pack_forget()
         except Exception:
@@ -1455,7 +1457,7 @@ def _get_training_dataset_profile(self, dataset_yaml_path: Path | None = None) -
     return dict(result)
 
 def _get_campaign_plate_builder_source(self) -> dict:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return {}
     if str(self.get_campaign_training_target() or "").strip().lower() != "plate":
         return {}
@@ -1476,7 +1478,7 @@ def _get_campaign_plate_builder_source(self) -> dict:
     return dict(source or {}) if isinstance(source, dict) else {}
 
 def _load_step4_training_ui_state(self) -> dict:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return {}
     try:
         entry = dict(CAMPAIGN.get_iteration_state() or {})
@@ -1486,7 +1488,7 @@ def _load_step4_training_ui_state(self) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 def _save_step4_training_ui_state(self, payload: dict) -> None:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return
     try:
         CAMPAIGN.upsert_iteration_state(
@@ -1550,7 +1552,7 @@ def _remember_current_step4_training_model_selection(self) -> None:
     from . import z4_mz_experiment
     if bool(getattr(self, "_mz_applying_protocol", False)) or z4_mz_experiment.is_active(self):
         return
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return
     if bool(getattr(self, "_step4_suppress_base_model_state_save", False)):
         return
@@ -1582,7 +1584,7 @@ def _resolve_campaign_plate_ready_dataset(self, datasets_dir: Path | None = None
         "stale": False,
     }
 
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return result
 
     try:
@@ -1590,7 +1592,7 @@ def _resolve_campaign_plate_ready_dataset(self, datasets_dir: Path | None = None
     except Exception:
         approved_stats = {}
     approved_images = int(approved_stats.get("images", 0) or 0)
-    current_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+    current_project = str(resolve_work_context(self).project or "").strip()
     try:
         current_iteration = int(CAMPAIGN.get_current_iteration_num() or 0)
     except Exception:

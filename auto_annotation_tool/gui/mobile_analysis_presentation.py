@@ -6,8 +6,31 @@ DICTIONARY_PATH=Path(__file__).with_name('mobile_analysis_labels.json')
 COPY=json.loads(DICTIONARY_PATH.read_text(encoding='utf-8'))
 LABELS=COPY['metrics']
 SCENARIOS=COPY['scenarios']
-STYLES={'FP32':dict(color='#226b9a',hatch=''), 'INT8':dict(color='#bd641d',hatch='///')}
+STYLES={'FP32':dict(color='#226b9a',hatch=''), 'INT8':dict(color='#bd641d',hatch='///'),
+        'R0':dict(color='#226b9a',hatch=''), 'R1':dict(color='#c48222',hatch='///'),
+        'R2':dict(color='#36826d',hatch='xx')}
 BOUNDED={key for key,value in LABELS.items() if value['display_type'] in ('percent','bounded_percent')}
+
+
+def metric_labels(key, question=None):
+    from .mobile_analysis_f5a import NEW_METRICS
+    if question != 'F5A' and key in LABELS:
+        return LABELS[key]
+    from .mobile_analysis import metric_definition
+    definition = metric_definition(key)
+    title = definition[0]
+    if key.startswith('pipeline_'):
+        title = 'ALPR_MT_TRACE — zarejestrowany czas przebiegu (' + ('p95' if 'p95' in key else 'p50') + ')'
+    count = key.endswith('_calls')
+    unit = definition[1]
+    return dict(title=title,
+        subtitle=('Suma jawnie zapisanych liczników; brak licznika pozostaje nieznany.' if count else
+                  'Mediana percentyli sesyjnych; każda sesja ma tę samą wagę.'),
+        x_axis='Zapisane wywołania [liczba]' if count else 'Czas [ms]' if unit == 'ms' else definition[0],
+        display_type='ms' if unit == 'ms' else 'count', coverage_unit='śladów telefonu',
+        footnote=('Suma częściowa przy brakujących licznikach; uwzględnia zapisane wywołania w anulowanych śladach.' if count else
+                  'n oznacza ślady z pomiarem; to nie liczba niezależnych ekspozycji. Bez pełnej latencji kamera–ekran.'),
+        direction='none' if count else 'lower')
 
 
 def number(value,places=1,*,trim=False):
@@ -24,6 +47,9 @@ def variant(session):
 
 
 def session_label(session):
+    if session.metadata.get('experiment') == 'F5A':
+        block = session.metadata.get('block')
+        return f"{variant(session)} · {('blok ' + block) if block else session.input.session_id} · {session.metadata.get('repeat', '—')}"
     repeat=str(session.metadata.get('repeat') or '')
     match=re.fullmatch(r'r(\d+)',repeat,re.IGNORECASE)
     repeat=str(int(match[1])) if match else 'nieustalone'
@@ -49,7 +75,7 @@ def context_title(cohort,scenario,sessions):
 
 def format_value(metric):
     if metric.value is None:return 'Brak danych do wiarygodnej oceny'
-    kind=LABELS[metric.metric_id]['display_type']
+    kind=metric_labels(metric.metric_id)['display_type']
     if kind in ('percent','bounded_percent','percent_unbounded'):return number(metric.value)+'%'
     if kind=='ms':return number(metric.value,1,trim=True)+' ms'
     if kind=='memory':return number(metric.value)+' MiB'
@@ -57,7 +83,7 @@ def format_value(metric):
 
 
 def coverage(metric):
-    label=LABELS[metric.metric_id]['coverage_unit']
+    label=metric_labels(metric.metric_id)['coverage_unit']
     if metric.n_scored is None:return 'liczba pomiarów nieustalona'
     if metric.n_total_eligible is None:return f'{metric.n_scored} {label}; pełny zakres nieustalony'
     return f'{metric.n_scored} z {metric.n_total_eligible} {label}'
@@ -110,6 +136,26 @@ def status_label(metric):
 def report_sections(cohort):
     """Readable report with raw identifiers retained in a separate source table."""
     from .mobile_analysis import METRICS,PROTOCOL_ID
+    if cohort.question == 'F5A':
+        from .mobile_analysis_f5a import ALGORITHM_ID, METRIC_IDS, LIMITATIONS, aggregate
+        lines=['# F5A — opisowe porównanie wydajności', '', ALGORITHM_ID,
+            'Kwalifikacja danych: ' + cohort.performance.get('status', 'N/A'),
+            'Układ 36 sesji: ' + str(cohort.performance.get('balanced_36_sessions')), '',
+            'Czasy: mediana percentyli sesyjnych; liczniki: suma jawnych wartości. GT poza zakresem.',
+            'Plan 120 ekspozycji na wariant nie jest mianownikiem czasu ani liczników.', '']
+        for scenario in sorted({s.metadata.get('scenario', 'NIEOKREŚLONY') for s in cohort.sessions}):
+            for key in METRIC_IDS:
+                lines += ['## ' + metric_labels(key, 'F5A')['title'], '',
+                    '| Wariant | Wynik | Sesje | Ślady z wartością / wszystkie | Status |', '|---|---:|---:|---:|---|']
+                for row in aggregate(cohort, key, scenario):
+                    lines.append(f"| {row['variant']} | {number(row['value']) if row['value'] is not None else 'N/A'} | "
+                        f"{row['n_sessions']}/{row['n_sessions_selected']} | {row['n_source_observations']}/{row['n_source_observations_total']} | {row['status']} |")
+                lines.append('')
+        lines += ['## Źródła', '', '| Sesja | session_id | SHA-256 |', '|---|---|---|']
+        lines += [f'| {session_label(s)} | {s.input.session_id} | {s.input.source_sha256} |' for s in cohort.sessions]
+        lines += ['', '## Ograniczenia', '', *['- ' + text for text in LIMITATIONS], '',
+            'Pełne warunki, różnice, powody N/A i serie pomiarów: analysis.json; sesje: readiness_matrix.csv; agregaty: variant_metrics.csv.']
+        return lines
     lines=['# Analiza wybranych raportów ALPR','',
         'Porównanie opisowe. Dla F4 materiałem są zdjęcia wyświetlane na telewizorze; w obu materiałach użyto modeli DAY.',
         'Referencje są asystowane. F4-EVAL-2.0 przyjęto retrospektywnie 2026-11-01; wyniki nie są niezależnym testem F6.','']

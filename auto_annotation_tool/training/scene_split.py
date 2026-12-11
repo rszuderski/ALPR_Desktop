@@ -69,6 +69,9 @@ def assign_scene_splits(items: list[dict], ratios: dict, *, seed: int = 42,
             parent[max(left,right)]=min(left,right)
         prepared.append({**item, "artifact_sha256": artifact, "source_image_sha256": source,
                          "source_identity_known": bool(declared)})
+    from ..registry.source_purpose import require_records_allowed
+    from ..dataset_split_assignment import apply_project_source_assignments
+    apply_project_source_assignments(prepared)
     groups = {}
     for item in prepared:
         groups.setdefault(find(item["source_image_sha256"]), []).append(item)
@@ -83,11 +86,22 @@ def assign_scene_splits(items: list[dict], ratios: dict, *, seed: int = 42,
     ordered = sorted(groups.items())
     random.Random(seed).shuffle(ordered)
     ordered.sort(key=lambda pair: len(pair[1]), reverse=True)
+    pending=[]
+    for identity,members in ordered:
+        frozen={r['split'] for r in members if r.get('split') in ('train','val','test')}
+        if len(frozen)>1:raise ValueError('Grupa ma sprzeczne chronione podziały.')
+        if frozen:
+            target=next(iter(frozen))
+            if target not in split_items:raise ValueError('Brak chronionego splitu '+target)
+            split_items[target].extend({**r,'group_id':identity} for r in members)
+        else:pending.append((identity,members))
+    ordered=pending
     for index, (identity, members) in enumerate(ordered):
         empty_required = [name for name in required if not split_items[name]]
         choices = empty_required if len(ordered) - index == len(empty_required) else eligible
         target = min(choices, key=lambda name: len(split_items[name]) / targets[name])
         split_items[target].extend({**item, "group_id": identity} for item in members)
+    require_records_allowed([{**r,'split':split} for split,rows in split_items.items() for r in rows])
     manifest = {"schema": "alpr.scene_split_assignment.v1", "seed": seed,
                 "grouping": "connected_source_scene_and_exact_file_sha256", "ratios": dict(ratios),
                 "groups_total": len(groups), "cross_split_group_leakage": 0,

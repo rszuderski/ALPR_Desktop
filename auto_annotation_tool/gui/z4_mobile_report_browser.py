@@ -9,6 +9,7 @@ import hashlib
 import statistics
 import threading
 import queue
+import time
 from dataclasses import replace
 from tkinter import filedialog
 from datetime import datetime
@@ -38,7 +39,6 @@ from .mobile_report_sparse_axis import (
 )
 from .mobile_report_review_overlay import project_desktop_samples
 from .mobile_report_chart_styles import LATENCY_SERIES_STYLES, draw_chart_marker
-from .mobile_compare_review_gate import imported_verification
 from . import mobile_import_preferences
 from .z4_mobile_report_browser_ux import (desktop_status, matches_report_filter, report_identity, selected_report_caption)
 from .mobile_report_operator_metadata import (
@@ -60,6 +60,8 @@ from .mobile_report_session_timeline import (
 )
 # Z4MOBREP018_EVIDENCE_FAITHFUL_DISPLAY_20261018
 from .mobile_report_source_recovery import (restore_source, stored_source, relinked_report, crop_entry_for_row)
+from .mobile_report_loading import source_view, inspect_report_status
+from . import mobile_report_style
 from .z4_mobile_report_cards_ux import (HoverCardHelp, cards_for_report, device_details, summary_measure_rows, verified_frame_snapshot)
 # Z4MOBREP014_ANDROID_GATE_PERSISTENT_COUNTERS_20261017
 # Z4MOBREP013_EXPLAINED_METRIC_CARDS_20261017
@@ -1102,10 +1104,10 @@ class _MobileFolderImportFlow:
 
 
 class MobileReportBrowser:
-    def __init__(self, owner, parent=None):
+    def __init__(self, owner, parent=None, *, initial_image_path=None):
         self.owner = owner
         self.parent = parent or getattr(getattr(owner, "app", None), "root", None) or getattr(owner, "frame", None)
-        self.palette = dict(getattr(getattr(owner, "app", None), "palette", {}) or {})
+        self.palette = mobile_report_style.report_palette(getattr(getattr(owner, "app", None), "palette", {}) or {})
         self.bg = self.palette.get("bg", self.palette.get("panel", "#252526"))
         self.panel = self.palette.get("panel", "#252526")
         self.fg = self.palette.get("fg", "#f3f3f3")
@@ -1114,9 +1116,28 @@ class MobileReportBrowser:
         self.success = self.palette.get("success", "#2ecc71")
         self.warning = self.palette.get("warning", "#f1c40f")
         self.error = self.palette.get("error", "#e74c3c")
-        self.card_bg = blend_hex_colors(self.panel, self.accent, 0.045)
-        self.border = blend_hex_colors(self.accent, self.panel, 0.38)
-        self.store = MobilePackageExperimentStore()
+        self.card_bg = self.panel
+        self.border = self.palette['border']
+        self._list_fit_job = None
+        self._layout_width = None
+        self._compact_report_list = False
+        self._minimal_report_list = False
+        self._list_caption_cache = {}
+        self.store = None  # Read the index after the window is visible, off Tk.
+        self._ui_callbacks = queue.SimpleQueue()
+        self._ui_poll_id = None
+        self._list_sequence = 0
+        self._list_loading = False
+        self._list_status_pending = 0
+        self._source_available = {}
+        self._source_states = {}
+        self._source_details = {}
+        self._source_debounce_id = None
+        self._tab_loaded = set()
+        self._image_path_cache = {}
+        self._image_path_token = 0
+        self._image_path_loading = None
+        self._image_path_initial = initial_image_path
         self.report_by_iid: dict[str, MobileBenchmarkReport] = {}
         self.bundle_by_report_id: dict[str, MobileReportBundle] = {}
         self.current_bundle: MobileReportBundle | None = None
@@ -1161,12 +1182,17 @@ class MobileReportBrowser:
         self.window.withdraw()
         self.window.configure(bg=self.bg)
         self.window.title("Raporty z telefonu")
+        mobile_report_style.configure(self.window, self.palette)
         self._configure_window()
         self._build()
+        mobile_report_style.apply_controls(self.window)
+        self.window.bind('<Configure>', self._resize_workspace, add='+')
         # Z4MOBREP029: on Windows the left Treeview can own keyboard focus;
         # route wheel events by pointer location, before Treeview class bindings.
         self._install_report_pointer_wheel()
         self._show_empty()
+        self.btn_import_reports.configure(state='disabled')
+        self._poll_ui_callbacks()
         self.window.bind("<FocusIn>", self._refresh_review_on_focus, add="+")
         try:
             self.window.deiconify()
@@ -1178,6 +1204,271 @@ class MobileReportBrowser:
             self.window.after(80, lambda: self._refresh_report_list(auto_select=False))
         except Exception:
             self._refresh_report_list(auto_select=False)
+        if initial_image_path is not None:
+            session=initial_image_path['session'];bundle=session.bundle
+            self._image_path_cache[bundle.source_archive_sha256]=initial_image_path
+            self.bundle_by_report_id[bundle.report.report_id]=bundle
+            self._remember_source_state(bundle.report,'verified','Archiwum sprawdzono przez istniejący importer.')
+            self._show_report(bundle.report,bundle)
+            self.notebook.select(self.image_path_tab)
+
+    def _build_image_path_tab(self):
+        """Source review and native assessments share this existing tab."""
+        from .zoomable_canvas import ZoomableCanvas
+        from ..ranking.mobile_tv_bbox_evidence import IMAGE_PATH_MODES,IMAGE_PATH_MT_FILTERS,IMAGE_PATH_OCR_FILTERS
+        f=self.image_path_tab=ttk.Frame(self.notebook,padding=8);f.columnconfigure(0,weight=1);f.rowconfigure(4,weight=1)
+        self.image_path_mode=tk.StringVar(value=IMAGE_PATH_MODES[1])
+        self.image_path_mode_choice=ttk.Combobox(f,textvariable=self.image_path_mode,values=IMAGE_PATH_MODES,state='readonly',width=1)
+        self.image_path_mode_choice.grid(row=0,column=0,sticky='ew')
+        self.image_path_mode_choice.bind('<<ComboboxSelected>>',lambda _:self._refresh_image_path_table())
+        self.image_path_summary=tk.StringVar(value='Wybierz sesję.');summary=ttk.Label(f,textvariable=self.image_path_summary,justify='left',wraplength=1000,font=('Segoe UI',9))
+        summary.grid(row=1,column=0,sticky='ew',pady=2);summary.bind('<Configure>',lambda e:summary.configure(wraplength=max(300,e.width-8)))
+        filters=ttk.Frame(f);filters.grid(row=2,column=0,sticky='ew');filters.columnconfigure(1,weight=1);filters.columnconfigure(3,weight=1)
+        self.image_path_mt_filter=tk.StringVar(value='Wszystkie');self.image_path_ocr_filter=tk.StringVar(value='Wszystkie');self.image_path_short=tk.BooleanVar(value=False)
+        ttk.Label(filters,text='MT:').grid(row=0,column=0,padx=(0,4))
+        self.image_path_mt_choice=ttk.Combobox(filters,textvariable=self.image_path_mt_filter,values=IMAGE_PATH_MT_FILTERS,state='readonly',width=17);self.image_path_mt_choice.grid(row=0,column=1,sticky='ew')
+        ttk.Label(filters,text='OCR:').grid(row=0,column=2,padx=4)
+        self.image_path_ocr_choice=ttk.Combobox(filters,textvariable=self.image_path_ocr_filter,values=IMAGE_PATH_OCR_FILTERS,state='readonly',width=17);self.image_path_ocr_choice.grid(row=0,column=3,sticky='ew')
+        self.image_path_short_check=ttk.Checkbutton(filters,text='Krótki odczyt: 1–3 znaki',variable=self.image_path_short,command=self._refresh_image_path_table);self.image_path_short_check.grid(row=0,column=4,padx=(8,0))
+        for c in (self.image_path_mt_choice,self.image_path_ocr_choice):c.bind('<<ComboboxSelected>>',lambda _:self._refresh_image_path_table())
+        panes=ttk.Panedwindow(f,orient='vertical');panes.grid(row=4,column=0,sticky='nsew');self.image_path_panes=panes
+        table=ttk.Frame(panes);table.rowconfigure(0,weight=1);table.columnconfigure(0,weight=1);panes.add(table,weight=0)
+        cols=[('source','Eksp. / klatka',100),('unit','Próba / GT',85),('mt','MT względem GT',145),('iou','IoU',55),('gt','GT',75),('ocr','MZ / odczyt',110),('n','N OCR',60),('det','Det. MZ',65),('quality','Exact / CER',90),('reason','Etap / N/A',195)]
+        self._image_path_font=tkfont.Font(root=self.window,family='Segoe UI',size=9)
+        style='ImagePath.Treeview';ttk.Style(self.window).configure(style,rowheight=2*self._image_path_font.metrics('linespace')+4,font=self._image_path_font)
+        ttk.Style(self.window).configure('ImagePath.TButton',font=('Segoe UI',9),padding=(4,2))
+        self.image_path_table=ttk.Treeview(table,columns=[c[0] for c in cols],show='headings',selectmode='browse',height=2,style=style)
+        for key,title,width in cols:self.image_path_table.heading(key,text=title);self.image_path_table.column(key,width=width,minwidth=45,stretch=key in ('mt','reason'))
+        self.image_path_table.grid(row=0,column=0,sticky='nsew')
+        y=ttk.Scrollbar(table,command=self.image_path_table.yview);y.grid(row=0,column=1,sticky='ns');x=ttk.Scrollbar(table,orient='horizontal',command=self.image_path_table.xview);x.grid(row=1,column=0,sticky='ew');self.image_path_table.configure(yscrollcommand=y.set,xscrollcommand=x.set)
+        self.image_path_table.bind('<<TreeviewSelect>>',self._select_image_path_assessment)
+        view=ttk.Frame(panes);view.columnconfigure(0,weight=1);view.rowconfigure(4,weight=1);panes.add(view,weight=3)
+        # Retain the existing navigation methods for callers; the table is the visible selector.
+        choose=ttk.Frame(view);self.image_path_frame=ttk.Combobox(choose,state='readonly');self.image_path_attempt=ttk.Combobox(choose,state='readonly')
+        self.image_path_frame.bind('<<ComboboxSelected>>',lambda _:self._select_image_path_frame());self.image_path_attempt.bind('<<ComboboxSelected>>',lambda _:self._select_image_path_attempt())
+        bar=ttk.Frame(view);bar.grid(row=2,column=0,columnspan=2,sticky='ew',pady=2);self.image_path_buttons={}
+        for i,(key,title) in enumerate([('original','Oryginał'),('camera','Kamera telefonu'),('tv','Obszar TV'),('plate','Tablica dla OCR'),('result','Wynik tekstowy')]):
+            b=ttk.Button(bar,text=f'{i+1}. {title}',style='ImagePath.TButton',command=lambda k=key:self._show_image_path_step(k));b.grid(row=0,column=i,sticky='ew',padx=2);bar.columnconfigure(i,weight=1);self.image_path_buttons[key]=b
+        self.image_path_caption=tk.StringVar(value='Wybierz wiersz.');caption=ttk.Label(view,textvariable=self.image_path_caption,wraplength=1000,justify='left',font=('Segoe UI',9));caption.grid(row=3,column=0,columnspan=2,sticky='ew')
+        caption.bind('<Configure>',lambda e:caption.configure(wraplength=max(300,e.width-8)))
+        self.image_path_canvas=ZoomableCanvas(view,bg='#101820',highlightthickness=0);self.image_path_canvas.grid(row=4,column=0,columnspan=2,sticky='nsew');self.image_path_canvas.show_info=False
+        self.image_path_result=tk.Text(view,wrap='word',font=('Segoe UI',10),state='disabled',height=6)
+        self.image_path_result_scroll=ttk.Scrollbar(view,command=self.image_path_result.yview);self.image_path_result.configure(yscrollcommand=self.image_path_result_scroll.set)
+        self.image_path_screen=ttk.Button(view,text='Zapis ekranu',command=lambda:self._show_image_path_step('screen'))
+        self.image_path_enlarge=ttk.Button(view,text='Większy podgląd',style='ImagePath.TButton',command=self._enlarge_image_path);self.image_path_enlarge.grid(row=5,column=0,columnspan=2,sticky='e')
+        self._image_path_case=None;self._image_path_source=None;self._image_path_rows=[];self._image_path_attempts=[];self._image_path_active_assessment=None;self._image_path_table_rows={};self._image_path_assessment_sha=None
+        self.notebook.add(f,text='Ścieżka obrazu')
+
+    def _populate_image_path(self,report,bundle):
+        if bundle is None:
+            self.image_path_caption.set('Trwa odczyt źródła albo brak poprawnego archiwum. Nie pokazano obrazów innej sesji.');return
+        sha=bundle.source_archive_sha256
+        if sha in self._image_path_cache:
+            self._install_image_path(self._image_path_cache[sha]);return
+        if self._image_path_loading==sha:return
+        self._image_path_loading=sha;self.image_path_caption.set('Odczyt zapisanych klatek i powiązań prób…')
+        def work():
+            try:
+                from ..ranking.mobile_human_review import MobileReviewSession
+                from ..ranking.mobile_tv_bbox_evidence import prepare_image_path_source
+                source=prepare_image_path_source(MobileReviewSession(bundle));error=None
+            except Exception as exc:source=None;error=str(exc)
+            self._run_on_ui(lambda:self._finish_image_path(sha,source,error))
+        threading.Thread(target=work,daemon=True,name='alpr-image-path').start()
+
+    def _finish_image_path(self,sha,source,error):
+        if self._closing:return
+        if self._image_path_loading==sha:self._image_path_loading=None
+        if source is not None:self._image_path_cache[sha]=source
+        if getattr(getattr(self,'current_bundle',None),'source_archive_sha256',None)!=sha:return
+        if error:self.image_path_caption.set('Brak dostępnego dowodu: '+error);return
+        self._install_image_path(source)
+
+    def _install_image_path(self,source):
+        from ..ranking.mobile_tv_bbox_evidence import image_path_frames,IMAGE_PATH_MODES
+        if 'assessment' not in source:
+            sha=source['session'].bundle.source_archive_sha256
+            if self._image_path_loading==sha:return
+            self._image_path_loading=sha
+            def prepare():
+                try:
+                    from ..ranking.mobile_tv_bbox_evidence import build_image_path_assessment
+                    prepared=dict(source,assessment=build_image_path_assessment(source));error=None
+                except Exception as exc:prepared=None;error=str(exc)
+                self._run_on_ui(lambda:self._finish_image_path(sha,prepared,error))
+            threading.Thread(target=prepare,daemon=True,name='alpr-image-path-assessment').start();return
+        self._image_path_source=source;self._image_path_rows=image_path_frames(source['session'])
+        for button in self.image_path_buttons.values():button.configure(state='normal')
+        originals=source['originals'];labels=[]
+        for i,row in enumerate(self._image_path_rows,1):
+            labels.append(f"Klatka {i} · źródło {(row.get('source_stamp') or {}).get('source_sequence','N/A')} · "+(originals[row['frame_key']]['exposure_id'] if row['frame_key'] in originals else 'oryginał: brak powiązania'))
+        self.image_path_frame.configure(values=labels)
+        if not labels:
+            for button in self.image_path_buttons.values():button.configure(state='disabled')
+            self.image_path_frame.set('Brak zapisanych klatek kamery');self.image_path_caption.set('Brak dowodu klatki źródłowej. Nie odtworzono jej z wycinka ani z fotografii Desktopu.')
+        sha=source['session'].bundle.source_archive_sha256
+        if self._image_path_assessment_sha!=sha:
+            self._image_path_assessment_sha=sha;self._image_path_active_assessment=None
+            self.image_path_mode.set(IMAGE_PATH_MODES[0] if source['assessment']['official_available'] else IMAGE_PATH_MODES[1])
+        self._refresh_image_path_table(initial=True)
+
+    def _image_path_cell(self,text,width,lines=2):
+        font=self._image_path_font;out=[]
+        for part in str(text).split('\n'):
+            line=''
+            for word in part.split():
+                trial=(line+' '+word).strip()
+                if line and font.measure(trial)>width-10:out.append(line);line=word
+                else:line=trial
+            out.append(line)
+        if len(out)>lines:out=out[:lines];out[-1]=mobile_report_style.elide(out[-1]+' …',font,width-10)
+        return '\n'.join(out)
+
+    def _refresh_image_path_table(self,initial=False):
+        from ..ranking.mobile_tv_bbox_evidence import filter_image_path_rows,IMAGE_PATH_MODES
+        source=self._image_path_source
+        if not source or 'assessment' not in source:return
+        a=source['assessment'];official=self.image_path_mode.get()==IMAGE_PATH_MODES[0]
+        rows=filter_image_path_rows(a,official=official,mt=self.image_path_mt_filter.get(),ocr=self.image_path_ocr_filter.get(),short=self.image_path_short.get())
+        tree=self.image_path_table;position=tree.yview()[0] if tree.get_children() else 0
+        active=self._image_path_active_assessment;selected=active['row_id'] if active else None
+        tree.delete(*tree.get_children());self._image_path_table_rows={r['row_id']:r for r in rows}
+        fmt=lambda v:'N/A' if v is None else str(v)
+        for row in rows:
+            unit=(row['attempt_id'].rsplit('-',1)[-1] if row['attempt_id'] else 'GT '+(row['gt_id'] or '').rsplit('-',1)[-1][:7] if row['unit']=='GT' else 'Klatka' if row['unit']=='FRAME' else 'Ekspozycja')
+            mt=row['mt_label'].replace(' — ','\n');iou=row['iou'];maximum=row['max_iou']
+            quality=('Tak' if row['exact_match'] is True else 'Nie' if row['exact_match'] is False else 'N/A')+' / '+(f"{row['cer']:.1%}" if row['cer'] is not None else 'N/A')
+            reason=row['reason_label']
+            if row['na_label'] and row['na_label']!=reason:reason+='\n'+row['na_label']
+            values=[(row['exposure_id'] or 'niepowiązana')+'\n'+fmt(row['source_sequence']),unit,mt,
+                    f'{iou:.3f}' if iou is not None else f'{maximum:.2f}*' if maximum is not None else 'N/A',row['gt_text'] or 'N/A',
+                    (row['mz_status'] or 'N/A')+'\n'+(row['prediction'] if row['prediction'] else '∅' if row['prediction']=='' else 'N/A'),
+                    fmt(row['ocr_length']),fmt(row['character_detections']),quality,reason]
+            values=[self._image_path_cell(v,int(tree.column(c,'width'))) for c,v in zip(tree['columns'],values)]
+            tree.insert('','end',iid=row['row_id'],values=values)
+        total=len(a['official_rows'] if official else a['diagnostic_rows']);counts=a['program_counts'];ds=counts['mt_status'];ms=counts['mz_status']
+        if official and a['official_available']:
+            summary=a['official_summary'];d=summary['detection'];mz=summary['conditional_mz'];cer=summary.get('conditional_mz_cer',{});statuses=summary['exposure_status_counts']
+            text=f"FIRST: {summary['planned_exposures']} ekspozycji · {statuses.get('MEASURED',0)} ocenionych · {statuses.get('N/A',0)} N/A · {statuses.get('SYSTEM_FAILURE',0)} awarii. MT TP/FP/FN: {d['tp']}/{d['fp']}/{d['fn']}. MZ: {mz['correct']}/{mz['denominator']}; CER: {fmt(cer.get('edit_distance'))}/{fmt(cer.get('gt_characters'))}."
+        elif official:text='Ocena oficjalna: N/A. '+a['official_reason']
+        else:
+            text=f"Diagnostyka: {counts['source_frames']} klatek · {counts['mapped_exposures']} powiązanych ekspozycji · {counts['attempts']} prób ({counts['mt_calls']} wywołań MT). Z GT: {counts['gt_verified_attempts']} prób; N/A: {counts['unassessable_attempts']}.\nStatusy prób: MT wykryto {ds.get('VALID_QUAD',0)+ds.get('DETECTION_INVALID_QUAD',0)}, brak {ds.get('NO_DETECTION',0)} · MZ READ {ms.get('READ',0)}, bez znaków {ms.get('NO_CHARACTERS',0)}, NOT_RUN {ms.get('NOT_RUN',0)}."
+        text+=f"\nFiltr: {len(rows)}/{total} wierszy · {len({r['attempt_id'] for r in rows if r['attempt_id']})} prób · {len({r['frame_key'] for r in rows if r['frame_key']})} klatek. Powtórzenia ≠ niezależne zdjęcia. FIRST bez zmian."
+        self.image_path_summary.set(text)
+        if selected in self._image_path_table_rows:tree.selection_set(selected);tree.yview_moveto(position)
+        elif initial and rows:
+            wanted=(source.get('selection') or {}) if not official else {}
+            first=rows[0]
+            if wanted.get('frame_key'):
+                first=next((r for r in rows if r['frame_key']==wanted['frame_key'] and r['attempt_id']==wanted.get('attempt_id')),first)
+            tree.selection_set(first['row_id']);tree.see(first['row_id']);self._select_image_path_assessment()
+        else:
+            self._image_path_active_assessment=None;self._image_path_case=None;self._show_image_path_step('camera')
+            for button in self.image_path_buttons.values():button.configure(state='disabled')
+
+    def _select_image_path_assessment(self,_event=None):
+        selected=self.image_path_table.selection()
+        if not selected:return
+        row=self._image_path_table_rows.get(selected[0])
+        if row is None or (self._image_path_active_assessment or {}).get('row_id')==row['row_id']:return
+        self._image_path_active_assessment=row
+        source=self._image_path_source;key=row['frame_key']
+        if key is None:
+            self._image_path_case=None
+            for k,b in self.image_path_buttons.items():b.configure(state='normal' if k=='result' else 'disabled')
+            self._show_image_path_step('result');return
+        from ..ranking.mobile_tv_bbox_evidence import image_path_case
+        self._image_path_case=image_path_case(source['session'],key,row['attempt_id'],source['originals'],select_default_attempt=False)
+        self._install_image_path_case()
+
+
+    def _select_image_path_frame(self,attempt_id=None):
+        i=self.image_path_frame.current()
+        if not 0<=i<len(self._image_path_rows):return
+        row=self._image_path_rows[i];s=self._image_path_source['session'];aids=[r['attempt_id'] for r in row.get('attempt_links',[])]
+        self._image_path_attempts=aids or [None]
+        labels=[f"Tablica {s.attempts[a].get('plate_track_id') or 'N/A'} · próba {n}" if a else 'Brak próby MT/MZ' for n,a in enumerate(self._image_path_attempts,1)]
+        self.image_path_attempt.configure(values=labels);self.image_path_attempt.current(self._image_path_attempts.index(attempt_id) if attempt_id in self._image_path_attempts else 0)
+        self._select_image_path_attempt()
+
+    def _select_image_path_attempt(self):
+        from ..ranking.mobile_tv_bbox_evidence import image_path_case
+        i=self.image_path_frame.current();j=self.image_path_attempt.current()
+        if not 0<=i<len(self._image_path_rows) or not 0<=j<len(self._image_path_attempts):return
+        source=self._image_path_source
+        self._image_path_case=image_path_case(source['session'],self._image_path_rows[i]['frame_key'],self._image_path_attempts[j],source['originals'])
+        self._image_path_active_assessment=None
+        self._install_image_path_case()
+
+    def _install_image_path_case(self):
+        for n,(key,button) in enumerate(self.image_path_buttons.items(),1):
+            step=self._image_path_case['steps'][key];button.configure(state='normal',text=f"{n}. {step['label']}"+('\nBrak dowodu' if step['status']=='MISSING' else ''))
+        self._show_image_path_step('camera')
+
+    def _show_image_path_step(self,key):
+        case=self._image_path_case
+        assessment=self._image_path_active_assessment
+        self._image_path_token+=1;token=self._image_path_token;self.image_path_canvas.clear_image();self.image_path_screen.grid_remove();self.image_path_result.grid_remove();self.image_path_result_scroll.grid_remove();self.image_path_canvas.grid()
+        self._image_path_current_step=key;self._image_path_image_ready=False
+        if case is None:
+            if assessment:
+                from ..ranking.mobile_tv_bbox_evidence import image_path_assessment_text
+                self.image_path_canvas.grid_remove();self.image_path_result.grid(row=4,column=0,sticky='nsew');self.image_path_result_scroll.grid(row=4,column=1,sticky='ns')
+                self._replace_text(self.image_path_result,image_path_assessment_text(assessment))
+                self.image_path_caption.set('Brak powiązanej klatki dla tego wiersza. '+assessment['na_label']+' Nie podstawiono innej próby.')
+            else:self.image_path_caption.set('Wybierz wiersz z listy. Filtry nie wybierają zastępczej próby.')
+            return
+        if key=='result':
+            from ..ranking.mobile_tv_bbox_evidence import image_path_text,image_path_assessment_text
+            body=(image_path_assessment_text(assessment)+'\n\n' if assessment else '')+image_path_text(case)
+            self.image_path_canvas.grid_remove();self.image_path_result.grid(row=4,column=0,sticky='nsew');self.image_path_result_scroll.grid(row=4,column=1,sticky='ns');self._replace_text(self.image_path_result,body)
+            self.image_path_caption.set('Zapis OCR, konsensusu i rysowania to oddzielne dowody. Brak zapisu ekranu pozostaje N/A.')
+            if case['result']['displayed']:self.image_path_screen.grid(row=5,column=0,sticky='w',pady=5)
+            return
+        step=case['result']['displayed'][0]['pixels'] if key=='screen' and case['result']['displayed'] else case['steps'][key]
+        if step['status']!='AVAILABLE':
+            self.image_path_caption.set(step['label']+' — brak dowodu. '+step['reason']);return
+        self.image_path_caption.set(step['label']+' — odczyt zapisanych bajtów…')
+        session=self._image_path_source['session']
+        def work():
+            try:
+                from ..ranking.mobile_tv_bbox_evidence import read_image_path_step
+                im=read_image_path_step(session,step);error=None
+            except Exception as exc:im=None;error=str(exc)
+            self._run_on_ui(lambda:self._finish_image_path_image(token,step,im,error))
+        threading.Thread(target=work,daemon=True,name='alpr-image-path-photo').start()
+
+    def _finish_image_path_image(self,token,step,image,error):
+        if self._closing or token!=self._image_path_token:
+            if image is not None:image.close()
+            return
+        if error:self.image_path_caption.set('Nie można potwierdzić obrazu: '+error);return
+        self.image_path_canvas.set_image_fit_to_view(image);self._image_path_image_ready=True
+        text=self._image_path_case['experiment']+' · '+step['label']+' · '+str(image.width)+' × '+str(image.height)+' px.'
+        if step.get('exact_model_input') is False:text+=' Zapis JPEG, nie bezstratny tensor.'
+        text+=' Rolka: zoom; przeciąganie: przesuwanie.'
+        self.image_path_caption.set(text)
+        if self._image_path_active_assessment:
+            row=self._image_path_active_assessment
+            self.image_path_caption.set(text+'\n'+row['mt_label']+' · '+row['reason_label']+(' · N/A: '+row['na_label'] if row['na_label'] and row['na_label']!=row['reason_label'] else ''))
+
+    def _enlarge_image_path(self):
+        if not self._image_path_case:return
+        window=tk.Toplevel(self.window);window.title('Ścieżka obrazu — '+self._image_path_case['experiment'])
+        window.geometry(f'{min(1200,self.window.winfo_screenwidth()-80)}x{min(850,self.window.winfo_screenheight()-100)}')
+        if self._image_path_current_step=='result':
+            from ..ranking.mobile_tv_bbox_evidence import image_path_text,image_path_assessment_text
+            text=tk.Text(window,wrap='word',font=('Segoe UI',11));text.pack(side='left',fill='both',expand=True)
+            bar=ttk.Scrollbar(window,command=text.yview);bar.pack(side='right',fill='y');text.configure(yscrollcommand=bar.set)
+            text.insert('1.0',(image_path_assessment_text(self._image_path_active_assessment)+'\n\n' if self._image_path_active_assessment else '')+image_path_text(self._image_path_case));text.configure(state='disabled')
+        elif self._image_path_image_ready and self.image_path_canvas.original_image is not None:
+            from .zoomable_canvas import ZoomableCanvas
+            canvas=ZoomableCanvas(window,bg='#101820');canvas.show_info=False;canvas.pack(fill='both',expand=True)
+            window.update_idletasks();canvas.set_image_fit_to_view(self.image_path_canvas.original_image.copy());window.canvas=canvas
+        else:
+            ttk.Label(window,text=self.image_path_caption.get(),wraplength=850,padding=20).pack(fill='both',expand=True)
+        self.image_path_preview=window
+
 
     def _configure_window(self) -> None:
         try:
@@ -1225,6 +1516,13 @@ class MobileReportBrowser:
                     pass
             self._report_wheel_tag = None
         self._closing = True
+        self._list_sequence += 1
+        for token in (self._ui_poll_id, self._source_debounce_id, self._list_fit_job):
+            if token is not None:
+                try:
+                    self.window.after_cancel(token)
+                except tk.TclError:
+                    pass
         self._import_cancel_requested = True
         self._import_in_progress = False
         try:
@@ -1246,19 +1544,28 @@ class MobileReportBrowser:
             return False
 
     def _run_on_ui(self, callback) -> bool:
-        if self._closing or not self._window_alive():
+        # Worker threads never invoke Tcl, including after()/winfo_exists().
+        if self._closing:
             return False
+        self._ui_callbacks.put(callback)
+        return True
 
-        def guarded_callback() -> None:
-            if self._closing or not self._window_alive():
+    def _poll_ui_callbacks(self):
+        if self._closing:
+            return
+        deadline = time.monotonic() + .012
+        while time.monotonic() < deadline:
+            try:
+                callback = self._ui_callbacks.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                callback()
+            except Exception:
+                logger.exception('Nie udało się odświeżyć widoku raportów')
+            if self._closing:
                 return
-            callback()
-
-        try:
-            self.window.after(0, guarded_callback)
-            return True
-        except Exception:
-            return False
+        self._ui_poll_id = self.window.after(30, self._poll_ui_callbacks)
 
     def _request_close(self) -> None:
         for panel in getattr(self, '_photo_reference_windows', ()):
@@ -1417,7 +1724,7 @@ class MobileReportBrowser:
         path_entry.grid(row=0, column=1, sticky="ew", ipady=5)
         remember_var = tk.BooleanVar(value=mobile_import_preferences.remember_enabled())
         tk.Checkbutton(
-            path_row, text="Zapamiętaj folder ostatniego importu", variable=remember_var,
+            path_row, text="Pamiętaj ostatnie foldery", variable=remember_var,
             command=lambda: mobile_import_preferences.set_remember_enabled(remember_var.get()),
             bg=self.bg, fg=self.fg, activebackground=self.bg, activeforeground=self.fg,
             selectcolor=self.panel, font=("Segoe UI", 9),
@@ -1666,6 +1973,9 @@ class MobileReportBrowser:
 
         if not _load_dir(start_dir) and start_dir != default_dir:
             _load_dir(default_dir)
+        missing_folder=mobile_import_preferences.unavailable_directory()
+        if missing_folder:
+            _set_status('Ostatni folder jest niedostępny: '+missing_folder+'. Wybierz folder do importu.', 'warning')
         try:
             dialog.update_idletasks()
             minimum_width = max(760, int(actions.winfo_reqwidth()) + 28)
@@ -1695,55 +2005,137 @@ class MobileReportBrowser:
             pass
         return tuple(selected_paths)
 
-    def open_photo_reference(self):
-        from .z4_photo_reference import open_photo_reference
-        panel = open_photo_reference(self.window)
+    def open_final_presentation(self):
+        from .final180_tv import open_from_desktop
+        try:
+            self._final_presentation=open_from_desktop(self.window)
+        except Exception as exc:
+            messagebox.showerror('Pokaz fotografii', str(exc), parent=self.window)
+
+    def open_photo_reference(self, *, choose=False):
+        from .photo_material_ui import open_material_editor
+        app=getattr(self,'_final_presentation',None)
+        material=getattr(app,'source_material',None) if not choose and app is not None and not getattr(app,'closed',True) else None
+        panel = open_material_editor(self.window,material,choose=choose,on_close=app.refresh_material_reference if material is not None else None)
         if panel is not None:
             self._photo_reference_windows = [p for p in getattr(self, '_photo_reference_windows', ()) if not p._closed] + [panel]
         return panel
 
+    def _show_workspace(self, area):
+        materials = area == 'materials'
+        self.material_workspace.grid() if materials else self.material_workspace.grid_remove()
+        self.report_workspace.grid_remove() if materials else self.report_workspace.grid()
+        self.reports_nav.configure(fg=self.muted if materials else self.accent)
+        self.material_gt_button.configure(fg=self.accent if materials else self.muted)
+        self._reports_nav_mark.configure(bg=self.bg if materials else self.accent)
+        self._materials_nav_mark.configure(bg=self.accent if materials else self.bg)
+        if not self._import_in_progress:
+            self._set_status('Wybierz katalog fotografii lub kontynuuj oznaczanie.' if materials else
+                'Wybierz sesję z listy lub zaimportuj raport.')
+
+    def open_final_analysis(self):
+        from .final180_tv import authentic_final_bundle
+        bundle=getattr(self,'current_bundle',None);report=getattr(self,'current_report',None)
+        if not authentic_final_bundle(bundle):return
+        self.open_final_presentation()
+        app=getattr(self,'_final_presentation',None)
+        if app is None:return
+        from .z4_mobile_sample_review import open_mobile_sample_review
+        app.manual_review_callback=lambda:open_mobile_sample_review(self,report,bundle)
+        app.import_android(archive=bundle.path)
+
+    def _sync_final_action(self):
+        from .final180_tv import authentic_final_bundle
+        final=authentic_final_bundle(getattr(self,'current_bundle',None))
+        panel=getattr(self,'science_panel',None)
+        if panel is not None and hasattr(panel,'review_action_button'):
+            panel.review_action_button.configure(text='Otwórz ocenę wyników')
+            if final:
+                panel.progress_var.set('FINAL · automatyczne powiązanie i ocena')
+                panel.progress_bar.grid_remove()
+                panel.progress_info_var.set('Wskaż run PC. Brak GT lub brak dowodów pozostanie jawnym N/A.')
+        if hasattr(self,'sample_review_link'):
+            self.sample_review_link.configure(text='Otwórz ocenę wyników')
+        self._render_source_state()
+
     def _build(self) -> None:
-        root = tk.Frame(self.window, bg=self.bg, padx=12, pady=10)
+        root = tk.Frame(self.window, bg=self.bg, padx=20, pady=16)
+        self.report_page=root
         root.pack(fill=tk.BOTH, expand=True)
         root.grid_columnconfigure(0, weight=1)
         # Z4MOBREP017: one quiet page heading, workspace and a compact status line.
         root.grid_rowconfigure(1, weight=1)
         header = tk.Frame(root, bg=self.bg)
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 9))
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         header.grid_columnconfigure(0, weight=1)
-        tk.Label(header, text="Raporty ALPR", bg=self.bg, fg=self.fg,
-                 font=("Segoe UI", 16, "bold"), anchor=tk.W).grid(row=0, column=0, sticky="w")
-        tk.Label(header, text="Wybierz sesję i sprawdź wyniki eksperymentu.",
-                 bg=self.bg, fg=self.muted, font=("Segoe UI", 9),
-                 anchor=tk.W).grid(row=1, column=0, sticky="w", pady=(2, 0))
-        # Instead of a row of competing buttons, show source evidence as quiet
-        # contextual information on the right. Recovery is the only conditional action.
-        self.source_status_var = tk.StringVar(value="")
-        self.source_status_label = tk.Label(header, textvariable=self.source_status_var,
-                 bg=self.bg, fg=self.muted, font=("Segoe UI", 9),
-                 justify=tk.RIGHT, anchor=tk.E, wraplength=460)
-        self.source_status_label.grid(row=0, column=1, rowspan=2, sticky="e", padx=(18, 0))
-        self.btn_link_archive = ttk.Button(header, text="Podłącz archiwum",
-                  command=self.link_source_archive, state="disabled")
-        self.btn_link_archive.grid(row=0, column=2, rowspan=2, sticky="e", padx=(8, 0))
-        ttk.Button(header, text='GT fotografii', command=self.open_photo_reference).grid(
-            row=0, column=3, rowspan=2, sticky='e', padx=(8, 0))
-        self.btn_link_archive.grid_remove()
+        self.page_heading=tk.Label(header, text="Raporty i materiały", bg=self.bg, fg=self.fg,
+                 font=("Segoe UI", 18, "bold"), anchor=tk.W)
+        self.page_heading.grid(row=0, column=0, sticky="w")
+        # App-wide destinations are separate from the selected report's state.
+        self.navigation = tk.Frame(header, bg=self.bg)
+        self.navigation.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(8, 0))
+        def navigation_tab(column, title, area, selected):
+            tab = tk.Frame(self.navigation, bg=self.bg)
+            tab.grid(row=0, column=column, sticky='w', padx=(0, 24))
+            button = tk.Button(tab, text=title, command=lambda: self._show_workspace(area),
+                bg=self.bg, fg=self.accent if selected else self.muted, activebackground=self.bg,
+                activeforeground=self.accent, font=('Segoe UI', 10, 'bold'), relief='flat',
+                borderwidth=0, highlightthickness=0, padx=2, pady=9, cursor='hand2')
+            button.pack(fill='x')
+            mark = tk.Frame(tab, height=2, bg=self.accent if selected else self.bg)
+            mark.pack(fill='x')
+            return button, mark
+        self.reports_nav, self._reports_nav_mark = navigation_tab(0, 'Raporty', 'reports', True)
+        self.material_gt_button, self._materials_nav_mark = navigation_tab(1, 'Fotografie i oznaczenia', 'materials', False)
+        self.presentation_nav = ttk.Button(header, text='Pokaz fotografii', command=self.open_final_presentation)
+        self.presentation_nav.grid(row=0, column=1, sticky='e', padx=(16, 0))
 
         workspace = tk.PanedWindow(root, orient=tk.HORIZONTAL, bg=self.bg, bd=0, relief=tk.FLAT,
-                                   sashwidth=8, sashrelief=tk.FLAT, opaqueresize=True)
+                                   sashwidth=16, sashrelief=tk.FLAT, opaqueresize=True)
         workspace.grid(row=1, column=0, sticky="nsew")
         self.report_split = workspace
+        self.report_workspace = workspace
+        self.material_workspace = tk.Frame(root, bg=self.panel, padx=24, pady=20)
+        self.material_workspace.grid(row=1, column=0, sticky='nsew')
+        self.material_workspace.grid_columnconfigure(0, weight=1)
+        tk.Label(self.material_workspace, text='Fotografie i oznaczenia', bg=self.panel, fg=self.fg,
+            font=('Segoe UI', 14, 'bold'), anchor='w').grid(row=0, column=0, sticky='ew')
+        material_help = tk.Label(self.material_workspace,
+            text='Wybierz fotografie, aby utworzyć lub kontynuować oznaczanie tablic. Powiązanie GT z raportem sprawdzisz w ocenie tej sesji.',
+            bg=self.panel, fg=self.muted, font=('Segoe UI', 10), justify='left', anchor='w', width=1)
+        material_help.grid(row=1, column=0, sticky='ew', pady=(8, 20))
+        material_help.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(100, event.width-4)))
+        material_actions = tk.Frame(self.material_workspace, bg=self.panel)
+        material_actions.grid(row=2, column=0, sticky='ew', pady=(4, 0))
+        for column, (title, description, action, command) in enumerate((
+            ('Nowy materiał', 'Wybierz katalog fotografii, aby rozpocząć oznaczanie tablic.',
+             'Wybierz katalog…', lambda: self.open_photo_reference(choose=True)),
+            ('Kontynuuj pracę', 'Otwórz materiał bieżącego pokazu lub ostatnio używany katalog.',
+             'Otwórz oznaczanie', self.open_photo_reference),
+        )):
+            material_actions.grid_columnconfigure(column, weight=1, uniform='material_actions')
+            card = tk.Frame(material_actions, bg=self.bg, padx=20, pady=18)
+            card.grid(row=0, column=column, sticky='nsew', padx=(0 if column==0 else 8, 8 if column==0 else 0))
+            card.grid_columnconfigure(0, weight=1)
+            card.grid_rowconfigure(1, weight=1)
+            tk.Label(card, text=title, bg=self.bg, fg=self.fg, font=('Segoe UI', 12, 'bold'),
+                anchor='w').grid(row=0, column=0, sticky='ew')
+            caption = tk.Label(card, text=description, bg=self.bg, fg=self.muted, font=('Segoe UI', 10),
+                anchor='nw', justify='left', width=1)
+            caption.grid(row=1, column=0, sticky='nsew', pady=(8, 18))
+            caption.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(100, event.width-4)))
+            ttk.Button(card, text=action, command=command).grid(row=2, column=0, sticky='w')
+        self.material_workspace.grid_remove()
 
         left = tk.Frame(
             workspace,
             bg=self.card_bg,
-            padx=9,
-            pady=8,
+            padx=14,
+            pady=14,
             highlightthickness=1,
             highlightbackground=self.border,
         )
-        workspace.add(left, width=650, minsize=610, padx=0, pady=0, stretch="never")
+        workspace.add(left, width=470, minsize=320, padx=0, pady=0, stretch="never")
         self._report_list_pane = left
         left.grid_columnconfigure(0, weight=1)
         left.grid_rowconfigure(3, weight=1)
@@ -1755,11 +2147,11 @@ class MobileReportBrowser:
         self.btn_refresh_reports = tk.Button(left_header, text="Odśwież", command=self._refresh_report_list,
                 relief=tk.FLAT, bd=0, highlightthickness=0, bg=self.card_bg, fg=self.accent,
                 activebackground=self.card_bg, activeforeground=self.fg, cursor="hand2",
-                font=("Segoe UI", 9, "underline"))
-        self.btn_refresh_reports.grid(row=0, column=1, sticky="e")
+                font=("Segoe UI", 9))
+        self.btn_refresh_reports.grid(row=0, column=2, sticky="e", padx=(8, 0))
 
         search_area = tk.Frame(left, bg=self.card_bg)
-        search_area.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        search_area.grid(row=1, column=0, sticky="ew", pady=(4, 8))
         search_area.grid_columnconfigure(0, weight=1)
         tk.Label(search_area, text="Szukaj sesji", bg=self.card_bg, fg=self.muted,
                  font=("Segoe UI", 9), anchor=tk.W).grid(row=0, column=0, sticky="ew")
@@ -1772,8 +2164,10 @@ class MobileReportBrowser:
         self.search_entry.bind("<Escape>", lambda _event: self.search_var.set(""), add="+")
         self.search_var.trace_add("write", lambda *_args: self._apply_report_filter(auto_select=True))
         self.report_count_var = tk.StringVar(value="Brak zapisanych raportów")
-        tk.Label(left, textvariable=self.report_count_var, bg=self.card_bg, fg=self.muted,
-                 font=("Segoe UI", 9), anchor=tk.W).grid(row=2, column=0, sticky="ew", pady=(0, 5))
+        count_label = tk.Label(left, textvariable=self.report_count_var, bg=self.card_bg, fg=self.muted,
+                 font=("Segoe UI", 9), anchor=tk.W, justify='left', width=1)
+        count_label.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        count_label.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(100, event.width-4)))
         self.report_table = _TreeTable(
             left, ("Wybor", "Nazwa", "Data", "Wariant", "Scena", "Powt.", "Weryfikacja", "p95"),
             ("✓", "Nazwa / notatka z telefonu", "Data", "Wariant", "Materiał", "Powt.", "Weryfikacja", "P95"),
@@ -1786,17 +2180,25 @@ class MobileReportBrowser:
         tree=self.report_table.tree
         style=ttk.Style(tree)
         row_font=tkfont.Font(root=tree,font=style.lookup(tree.cget('style'),'font'))
+        self._report_list_font = row_font
+        style.configure(tree.cget('style')+'.Heading', background=self.palette['panel_alt'], foreground=self.muted,
+            font=('Segoe UI', 9), relief='flat', borderwidth=0, bordercolor=self.border,
+            lightcolor=self.palette['panel_alt'], darkcolor=self.palette['panel_alt'], padding=(7, 9))
+        style.map(tree.cget('style')+'.Heading', background=[('active',self.palette['selection_bg'])])
         # Date/material can occupy two lines. Leave a visible gap at the
         # actual DPI rather than squeezing 40 px of text into a 42 px row.
         row_gap=max(8,round(tree.winfo_fpixels('6p')))
         style.configure(tree.cget('style'),rowheight=max(46,2*row_font.metrics('linespace')+row_gap))
         tree.tag_configure('session_even',background=self.card_bg)
-        tree.tag_configure('session_odd',background=blend_hex_colors(self.card_bg,self.fg,0.07))
+        tree.tag_configure('session_odd',background=self.palette['panel_alt'])
+        for tag in ('success', 'warning', 'error', 'muted'):
+            tree.tag_configure(tag, foreground=self.fg)
         style.map(tree.cget('style'),
             background=[('selected',self.palette.get('selection_bg',self.accent))],
             foreground=[('selected',self.palette.get('selection_fg',self.fg))])
         self._update_sort_headings()
         self._size_report_list_columns()
+        self.report_table.shell.bind('<Configure>', self._schedule_list_fit, add='+')
         list_xscroll = ttk.Scrollbar(self.report_table.shell, orient=tk.HORIZONTAL, command=tree.xview)
         list_xscroll.grid(row=1, column=0, sticky="ew")
         def update_list_xscroll(first, last):
@@ -1809,52 +2211,73 @@ class MobileReportBrowser:
         self.report_table.tree.bind("<<TreeviewSelect>>", self._on_report_selected, add="+")
         from .mobile_report_selection import ReportListSelection
         self._report_list_selection = ReportListSelection(self)
-        self.btn_import_reports = ttk.Button(left, text="Importuj raport z telefonu", command=self.import_report)
-        self.btn_import_reports.grid(row=4, column=0, sticky="ew", pady=(9, 0), ipady=3)
+        self.btn_import_reports = ttk.Button(left_header, text="Importuj…", command=self.import_report)
+        self.btn_import_reports.grid(row=0, column=1, sticky="e", padx=(8, 0))
         # AKT87: one click per reviewed session. No duplicate selection basket.
-        self.compare_hint = tk.Label(left, text="Ctrl/Shift + klik: wybór wierszy · Spacja: zaznacz/odznacz grupę",
-            bg=self.card_bg, fg=self.muted, anchor=tk.W, font=("Segoe UI", 8))
-        self.compare_hint.grid(row=5,column=0,sticky="ew",pady=(8,3))
-        self.btn_compare_open = ttk.Button(left,text="Porównaj wybrane (0)",
+        self.compare_hint = tk.Label(left, text="Spacja: zaznacz · Ctrl/Shift: grupa",
+            bg=self.card_bg, fg=self.muted, anchor=tk.W, justify='left', width=1, font=("Segoe UI", 8))
+        self.compare_hint.grid(row=7,column=0,sticky="ew",pady=(9,0))
+        self.compare_hint.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(100, event.width-4)))
+        selection_tools = tk.Frame(left, bg=self.card_bg)
+        selection_tools.grid(row=5, column=0, sticky='ew', pady=(12, 0))
+        selection_tools.grid_columnconfigure(0, weight=1)
+        self.btn_compare_open = ttk.Button(selection_tools,text="Porównaj wybrane (0)",
             command=self._open_mobile_comparison,state="disabled")
-        self.btn_compare_open.grid(row=6,column=0,sticky="ew")
-        self.btn_compare_clear = ttk.Button(left,text="Odznacz wszystkie",
-            command=self._clear_comparison_checks)
-        self.btn_compare_clear.grid(row=7,column=0,sticky="ew",pady=(5,0))
-        self.btn_export_mobile_figures = ttk.Button(left,text="Wykresy tej sesji · PNG/SVG",
+        self.btn_compare_open.grid(row=0,column=0,sticky="ew")
+        self.btn_compare_clear = ttk.Button(selection_tools,text="Wyczyść",
+            command=self._clear_comparison_checks, style='Report.Quiet.TButton')
+        self.btn_compare_clear.grid(row=0,column=1,padx=(6,0))
+        self.btn_export_mobile_figures = ttk.Button(left,text="Wykresy tej sesji", style='Report.Quiet.TButton',
             command=self._export_mobile_report_figures)
-        self.btn_export_mobile_figures.grid(row=8,column=0,sticky="ew",pady=(6,0))
+        self.btn_export_mobile_figures.grid(row=6,column=0,sticky="w",pady=(7,0))
         # Full model paths and identifiers are in 'Szczegóły', not in the session list.
         self.selected_report_info_var = tk.StringVar(value="")
 
 
-        right = tk.Frame(workspace, bg=self.bg)
-        workspace.add(right, minsize=510, padx=8, pady=0, stretch="always")
+        right = tk.Frame(workspace, bg=self.panel, padx=16, pady=16)
+        workspace.add(right, minsize=580, padx=0, pady=0, stretch="always")
         right.grid_columnconfigure(0, weight=1)
         right.grid_rowconfigure(2, weight=1)
-        identity = tk.Frame(right, bg=self.bg)
-        identity.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        identity = tk.Frame(right, bg=self.panel)
+        identity.grid(row=0, column=0, sticky="ew", pady=(0, 14))
         identity.grid_columnconfigure(0, weight=1)
         self.hero_title_var = tk.StringVar(value="Wybierz raport z listy")
         self.hero_meta_var = tk.StringVar(value="Najważniejsze informacje o sesji pojawią się tutaj.")
-        self.hero_title_label = tk.Label(identity, textvariable=self.hero_title_var, bg=self.bg, fg=self.fg,
-                         font=("Segoe UI", 13, "bold"), anchor=tk.W, justify=tk.LEFT, wraplength=650)
+        self.hero_title_label = tk.Label(identity, textvariable=self.hero_title_var, bg=self.panel, fg=self.fg,
+                         font=("Segoe UI", 15, "bold"), anchor=tk.W, justify=tk.LEFT, wraplength=650)
         self.hero_title_label.grid(row=0, column=0, sticky="ew")
-        self.hero_meta_label = tk.Label(identity, textvariable=self.hero_meta_var, bg=self.bg, fg=self.muted,
+        self.hero_meta_label = tk.Label(identity, textvariable=self.hero_meta_var, bg=self.panel, fg=self.muted,
                         font=("Segoe UI", 9), anchor=tk.W, justify=tk.LEFT, wraplength=650)
         self.hero_meta_label.grid(row=1, column=0, sticky="ew", pady=(2, 0))
-        phone_note = tk.Frame(identity, bg=self.bg)
-        phone_note.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        phone_note = tk.Frame(identity, bg=self.panel)
+        phone_note.grid(row=2, column=0, sticky="ew", pady=(12, 0))
         phone_note.grid_columnconfigure(0, weight=1)
-        tk.Label(phone_note, text="Notatka z telefonu", bg=self.bg, fg=self.fg,
-                 font=("Segoe UI", 9, "bold"), anchor=tk.W).grid(row=0, column=0, sticky="w", pady=(0, 3))
-        self.phone_note_text = tk.Text(phone_note, height=3, width=1, wrap="word", state="disabled",
-            bg=self.panel, fg=self.fg, relief=tk.FLAT, font=("Segoe UI", 10), padx=7, pady=5,
+        tk.Label(phone_note, text="Notatka z telefonu", bg=self.panel, fg=self.muted,
+                 font=("Segoe UI", 9), anchor=tk.W).grid(row=0, column=0, sticky="w", pady=(0, 3))
+        self.phone_note_text = tk.Text(phone_note, height=1, width=1, wrap="word", state="disabled",
+            bg=self.panel, fg=self.fg, relief=tk.FLAT, font=("Segoe UI", 10), padx=0, pady=2,
             selectbackground=self.palette.get('selection_bg', self.accent), takefocus=True)
         self.phone_note_text.grid(row=1, column=0, sticky="ew")
         phone_scroll = ttk.Scrollbar(phone_note, orient=tk.VERTICAL, command=self.phone_note_text.yview)
         phone_scroll.grid(row=1, column=1, sticky="ns")
         self.phone_note_text.configure(yscrollcommand=phone_scroll.set)
+        self.phone_note_text.bind('<Configure>', self._fit_phone_note, add='+')
+        self.source_strip = tk.Frame(identity, bg=self.card_bg, padx=10, pady=7)
+        self.source_strip.grid(row=3, column=0, sticky='ew', pady=(10, 2))
+        self.source_strip.grid_columnconfigure(0, weight=1)
+        self.source_title_var = tk.StringVar()
+        self.source_status_var = tk.StringVar()
+        self.source_title_label = tk.Label(self.source_strip, textvariable=self.source_title_var,
+            bg=self.card_bg, fg=self.fg, font=('Segoe UI', 10, 'bold'), anchor='w', justify='left', width=1, height=1)
+        self.source_title_label.grid(row=0, column=0, sticky='ew')
+        self.source_status_label = tk.Label(self.source_strip, textvariable=self.source_status_var,
+            bg=self.card_bg, fg=self.muted, font=('Segoe UI', 9), anchor='nw', justify='left', width=1, height=2)
+        self.source_status_label.grid(row=1, column=0, sticky='ew')
+        for label in (self.source_title_label, self.source_status_label):
+            label.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(100, event.width-4)))
+        self.btn_link_archive = ttk.Button(self.source_strip, text='Szczegóły', width=15,
+            command=self._source_action, state='disabled')
+        self.btn_link_archive.grid(row=0, column=1, rowspan=2, padx=(10, 0))
         # No navigation buttons next to the title: tabs directly below already
         # provide navigation, and warnings are contextual to the source details.
         right.bind("<Configure>", self._resize_report_details, add="+")
@@ -2019,7 +2442,7 @@ class MobileReportBrowser:
             show_identity=False,
         )
         self.science_panel.grid(row=0, column=0, sticky="nsew")
-        self.notebook.add(dashboard_host, text="Wyniki sesji")
+        self.notebook.add(dashboard_host, text="Podsumowanie")
 
         # 2: maintain the existing comparison guard and its full metadata.
         comparison = tab_frame(self.notebook, row=1)
@@ -2046,6 +2469,7 @@ class MobileReportBrowser:
                         activeforeground=self.fg, relief=tk.FLAT, bd=0,
                         highlightthickness=0, cursor="hand2", font=("Segoe UI", 9, "underline"))
         sample_review_link.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self.sample_review_link=sample_review_link
         tk.Label(head, text="Brak wyciętego obrazu nie oznacza braku tablicy — sprawdź pełne zdjęcie w weryfikatorze.",
                  fg=self.muted, bg=self.panel, font=("Segoe UI", 9), anchor=tk.W).grid(
                  row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
@@ -2065,7 +2489,7 @@ class MobileReportBrowser:
         self.crop_preview_info.pack(fill=tk.X)
         self.crop_image_label = tk.Label(crop_preview_frame, bg=self.panel)
         self.crop_image_label.pack(anchor=tk.W)
-        self.notebook.add(samples, text="Próbki i weryfikacja")
+        self.notebook.add(samples, text="Ocena wyników")
 
         # 4: no scientific or provenance data are deleted; only regrouped.
         details = tab_frame(self.notebook)
@@ -2078,6 +2502,13 @@ class MobileReportBrowser:
                         command=self._show_validation_details, state="disabled")
         self.btn_report_warnings.grid(row=0, column=1, sticky="e")
         self.notebook.add(details, text="Dane źródłowe")
+        self.source_details_var = tk.StringVar()
+        self.source_details_label = tk.Label(detail_tools, textvariable=self.source_details_var,
+            bg=self.panel, fg=self.muted, font=('Segoe UI', 9), anchor='w', justify='left', width=1)
+        self.source_details_label.grid(row=0, column=0, sticky='ew', padx=(0, 10))
+        self.source_details_label.bind('<Configure>', lambda event: event.widget.configure(wraplength=max(100, event.width-4)))
+        self.relocate_archive_button = ttk.Button(detail_tools, text='Wskaż plik…', command=self.link_source_archive)
+        self.relocate_archive_button.grid(row=1, column=0, sticky='w', pady=(6, 0))
 
         summary = tab_frame(self.technical_notebook)
         self.summary_table = _WrappedLabelTable(
@@ -2236,11 +2667,131 @@ class MobileReportBrowser:
         raw_scroll_y.grid(row=0, column=1, sticky="ns")
         raw_scroll_x.grid(row=1, column=0, sticky="ew")
         self.technical_notebook.add(raw, text="Dane JSON")
+        self._build_image_path_tab()
         self.notebook.select(0)
+        self.notebook.bind('<<NotebookTabChanged>>', self._populate_visible_tab, add='+')
+        self.technical_notebook.bind('<<NotebookTabChanged>>', self._populate_visible_tab, add='+')
 
     def _open_technical_details(self) -> None:
         self.notebook.select(3)
         self.technical_notebook.select(0)
+        self._populate_visible_tab()
+
+    def _source_state_name(self):
+        report = getattr(self, 'current_report', None)
+        if report is None:
+            return 'empty'
+        bundle = getattr(self, 'current_bundle', None)
+        if bundle is not None:
+            sha = str(report.source_archive_sha256 or '').lower()
+            matches = (getattr(getattr(bundle, 'validation', None), 'ok', False)
+                and len(sha) == 64 and all(c in '0123456789abcdef' for c in sha)
+                and str(getattr(bundle, 'source_archive_sha256', '')).lower() == sha
+                and getattr(getattr(bundle, 'report', None), 'report_id', None) == report.report_id)
+            return 'verified' if matches else 'invalid'
+        fallback = 'loading' if stored_source(report) else 'missing'
+        state = getattr(self, '_source_states', {}).get(self._comparison_key(report), fallback)
+        # A historical success message alone never authorizes the review CTA.
+        return fallback if state == 'verified' else state
+
+    def _remember_source_state(self, report, state, detail=''):
+        if not hasattr(self, '_source_states'):
+            self._source_states, self._source_details = {}, {}
+        key = self._comparison_key(report)
+        self._source_states[key] = state
+        self._source_details[key] = detail
+
+    def _render_source_state(self):
+        if not hasattr(self, 'source_title_var'):
+            return
+        state = self._source_state_name()
+        view = source_view(state)
+        self.source_title_var.set(view.title)
+        self.source_status_var.set(view.detail)
+        self.btn_link_archive.configure(text=view.action, state='normal' if view.enabled else 'disabled')
+        report = getattr(self, 'current_report', None)
+        if report is None:
+            self.source_details_var.set('Wybierz raport, aby zobaczyć dane źródłowe.')
+        else:
+            detail = self._source_details.get(self._comparison_key(report), '')
+            self.source_details_var.set('\n'.join(filter(None, (
+                view.title, detail, 'Plik: ' + (stored_source(report) or 'nie zapisano ścieżki'),
+                'SHA-256: ' + (report.source_archive_sha256 or 'nie zapisano')))))
+        self.relocate_archive_button.configure(state='normal' if report is not None and state!='loading' else 'disabled')
+        for button in (self.science_panel.review_action_button, self.sample_review_link):
+            button.configure(text='Otwórz ocenę wyników', state='normal' if view.review_ready else 'disabled')
+        self.science_panel.review_action_button.configure(
+            bg=self.accent if view.review_ready else self.card_bg, disabledforeground=self.muted)
+        if view.review_ready:
+            self.science_panel.review_progress.grid()
+        else:
+            self.science_panel.review_progress.grid_remove()
+        if state != 'verified':
+            panel = self.science_panel
+            panel.status_var.set('Wczytywanie stanu oceny…' if state=='loading' else
+                'Wybierz raport z listy' if state=='empty' else 'Zdjęcia do oceny są niedostępne')
+            panel.progress_var.set('')
+            panel.progress_info_var.set(view.detail if state!='empty' else '')
+
+    def _source_action(self):
+        if self._source_state_name() in ('missing', 'mismatch'):
+            self.link_source_archive()
+        else:
+            self._open_technical_details()
+
+    def _schedule_source_recovery(self, report):
+        if self._source_debounce_id is not None:
+            self.window.after_cancel(self._source_debounce_id)
+        key = self._comparison_key(report)
+        def begin():
+            self._source_debounce_id = None
+            current = getattr(self, 'current_report', None)
+            if not self._closing and current is not None and self._comparison_key(current)==key:
+                self._begin_source_recovery(report, stored_source(report))
+        self._source_debounce_id = self.window.after(120, begin)
+
+    def _populate_visible_tab(self, _event=None):
+        """Build only the selected view; never expose rows from an earlier report."""
+        if hasattr(self,'image_path_tab'):
+            image_view=self.notebook.select()==str(self.image_path_tab)
+            identity=self.hero_title_label.master
+            identity.grid_remove() if image_view else identity.grid()
+            self.page_heading.grid_remove() if image_view else self.page_heading.grid()
+            self.navigation.grid_configure(row=0 if image_view else 1,columnspan=1 if image_view else 2,pady=0 if image_view else (8,0))
+            self.report_page.configure(pady=8 if image_view else 16)
+            self._set_workspace_width(self.window.winfo_width(),image_view=image_view)
+        report = getattr(self, 'current_report', None)
+        if report is None or self._closing:
+            return
+        bundle = self.current_bundle
+        index = self.notebook.index(self.notebook.select())
+        if index == 0:
+            return  # The summary is updated independently by its worker.
+        key = ('technical', self.technical_notebook.index(self.technical_notebook.select())) if index==3 else ('main', index)
+        if key in self._tab_loaded:
+            return
+        self._tab_loaded.add(key)
+        if index == 1:
+            self._populate_scientific_comparison(report, bundle)
+        elif index == 2:
+            self._populate_crops(report, bundle)
+        elif index == 4:
+            self._populate_image_path(report,bundle)
+        else:
+            actions = (
+                lambda: self._populate_summary(report, bundle),
+                lambda: self._populate_config(report),
+                lambda: self._populate_latency(report, bundle),
+                lambda: self._populate_artifacts(report, bundle),
+                lambda: self._populate_quality(report),
+                lambda: self._populate_diagnostics(report, bundle),
+                lambda: self._populate_raw(report, bundle),
+            )
+            actions[key[1]]()
+
+    def _refresh_loaded_review_views(self):
+        self._tab_loaded.difference_update({('main', 2), ('technical', 0), ('technical', 4)})
+        self._populate_visible_tab()
 
     def _science_cache_key(self, report, bundle) -> tuple:
         sha = str(getattr(report, 'source_archive_sha256', '') or '').lower()
@@ -2273,7 +2824,8 @@ class MobileReportBrowser:
         self._science_sequence += 1
         token = self._science_sequence
         if bundle is None or not getattr(getattr(bundle, 'validation', None), 'ok', False):
-            self.science_panel.render(build_overview(report, None))
+            self.science_panel.render(build_overview(report, None, loading=self._source_state_name()=='loading'))
+            self._render_source_state()
             return
         if (str(bundle.source_archive_sha256).lower() != str(report.source_archive_sha256).lower()
                 or str(bundle.report.report_id) != str(report.report_id)):
@@ -2283,7 +2835,9 @@ class MobileReportBrowser:
         self._science_requested_key = cache_key
         if not force and cache_key in self._science_cache:
             self.science_panel.render(build_overview(report, bundle, self._science_cache[cache_key]))
-            self._populate_crops(report, bundle)
+            self._ux_review_snapshot = self._science_cache[cache_key].get('_ui_review_snapshot', {})
+            self._refresh_loaded_review_views()
+            self._render_source_state()
             return
         self.science_panel.render(build_overview(report, bundle, loading=True))
 
@@ -2291,6 +2845,7 @@ class MobileReportBrowser:
             try:
                 science = science_from_verified_bundle(bundle)
                 review_root = Path(getattr(CONFIG, "DIR_7_RANKINGS_MOBILE_PACKAGES", CONFIG.DIR_7_RANKINGS / "mobile_packages"))
+                science['_ui_review_snapshot'] = desktop_status(report, bundle, review_root)
                 try:
                     # Canonical status is already computed from the same SHA-pinned
                     # review; this projection adds display-only text GT by subject_key.
@@ -2339,7 +2894,9 @@ class MobileReportBrowser:
         elif error:
             self._science_error_by_key[cache_key] = error
         self.science_panel.render(build_overview(selected, current_bundle, science, error=error))
-        self._populate_crops(selected, current_bundle)
+        self._ux_review_snapshot = (science or {}).get('_ui_review_snapshot', {})
+        self._sync_final_action()
+        self._refresh_loaded_review_views()
 
     def _refresh_review_on_focus(self, event) -> None:
         if event.widget is not self.window or self._closing:
@@ -2348,7 +2905,6 @@ class MobileReportBrowser:
         if report is None or bundle is None:
             return
         if self._science_cache_key(report, bundle) != self._science_requested_key:
-            self._populate_crops(report, bundle)
             self._update_scientific_dashboard(report, bundle, force=True)
 
     def _set_status(self, text: str, tone: str = "info") -> None:
@@ -2386,60 +2942,89 @@ class MobileReportBrowser:
             pass
 
     def _comparison_status_of(self, report):
-        key=self._comparison_key(report)
-        # Initial list is light-weight: use metadata + known original locator.
-        # Full manifests are checked here; original .alprsession is not read.
-        bundle=self._matching_cached_bundle(report)
-        info=report_identity(report,bundle)
-        sha=str(getattr(report,"source_archive_sha256","") or "").lower()
-        from .mobile_report_source_recovery import stored_source
-        source=str(getattr(bundle,"path","") or stored_source(report) or "")
-        path=Path(source)
-        results=None
-        for ancestor in path.parents:
-            if ancestor.name.lower()=="02_sesje":
-                candidate=ancestor.parent/"03_wyniki"
-                if candidate.is_dir():results=candidate
-                break
-        review_root=Path(getattr(CONFIG,"DIR_7_RANKINGS_MOBILE_PACKAGES",CONFIG.DIR_7_RANKINGS/"mobile_packages"))
-        diagnostic = dict(browser_module=__name__, browser_module_path=__file__,
-                          source_locator=source, report_id=str(report.report_id))
-        if not hasattr(self, "_comparison_diagnostics"):
-            self._comparison_diagnostics = {}
-        self._comparison_diagnostics[key] = diagnostic
-        return imported_verification(info["session_id"],sha,results,review_root,
-                                     diagnostics=diagnostic)
+        review_root = Path(getattr(CONFIG, 'DIR_7_RANKINGS_MOBILE_PACKAGES', CONFIG.DIR_7_RANKINGS/'mobile_packages'))
+        return inspect_report_status(report, self._matching_cached_bundle(report), review_root)[0]
 
     def _refresh_report_list(self, select_report_id: str = "", *, auto_select: bool = True) -> None:
-        """Refresh operator verification and source-pinned export status."""
-        try:
-            self.store._load()
-        except Exception:
-            pass
-        try:
-            self.store.reports = [_compact_mobile_report_for_store(report) for report in self.store.reports]
-        except Exception:
-            pass
-        self._ordered_reports = sorted(self.store.reports, key=lambda row: str(row.measured_at or ""), reverse=True)
-        self._comparison_verification = {
-            self._comparison_key(report):self._comparison_status_of(report)
-            for report in self._ordered_reports
-        }
-        # Selection expresses intent. A GT change invalidates quality inside
-        # the analyzer, not the operator's choice to inspect the source.
-        self._comparison_checked = {
-            key for key in self._comparison_checked
-            if key in self._comparison_verification
-        }
+        """Publish the index first; validate review exports incrementally off Tk."""
+        if self._closing or self._import_in_progress:
+            return
+        self._list_sequence += 1
+        token = self._list_sequence
+        self._list_loading = True
+        self.btn_import_reports.configure(state='disabled')
+        self.report_count_var.set('Wczytywanie listy raportów…')
+        cached = dict(self.bundle_by_report_id)
+        review_root = Path(getattr(CONFIG, 'DIR_7_RANKINGS_MOBILE_PACKAGES', CONFIG.DIR_7_RANKINGS/'mobile_packages'))
+
+        def worker():
+            try:
+                # Each refresh owns its snapshot; cancelled reads must not
+                # mutate the store used by a newer refresh or by import.
+                snapshot = MobilePackageExperimentStore()
+                snapshot.reports = [_compact_mobile_report_for_store(r) for r in snapshot.reports]
+                rows = sorted(snapshot.reports, key=lambda r: str(r.measured_at or ''), reverse=True)
+            except Exception as exc:
+                self._run_on_ui(lambda error=str(exc): self._finish_report_list_error(token, error))
+                return
+            self._run_on_ui(lambda: self._finish_report_list(token, snapshot, rows, select_report_id, auto_select))
+            batch = {}
+            published = time.monotonic()
+            for report in rows:
+                if self._closing or token != self._list_sequence:
+                    return
+                key = self._comparison_key(report)
+                bundle = cached.get(report.report_id)
+                if bundle is not None and str(bundle.source_archive_sha256).lower() != key[1]:
+                    bundle = None
+                try:
+                    batch[key] = inspect_report_status(report, bundle, review_root)
+                except Exception as exc:
+                    from .mobile_compare_review_gate import Verification
+                    batch[key] = (Verification('UNREADABLE', 'Nie można odczytać', str(exc)), None, {})
+                if len(batch) >= 8 or time.monotonic()-published >= .25:
+                    self._run_on_ui(lambda values=batch: self._finish_report_statuses(token, values))
+                    batch = {}
+                    published = time.monotonic()
+            if batch:
+                self._run_on_ui(lambda values=batch: self._finish_report_statuses(token, values))
+
+        threading.Thread(target=worker, daemon=True, name='alpr-report-list').start()
+
+    def _finish_report_list_error(self, token, error):
+        if self._closing or token != self._list_sequence:
+            return
+        self._list_loading = False
+        self.btn_import_reports.configure(state='normal' if self.store is not None else 'disabled')
+        self.report_count_var.set('Nie udało się odczytać listy raportów.')
+        self._set_status(error, 'error')
+
+    def _finish_report_list(self, token, store, rows, select_report_id, auto_select):
+        if self._closing or token != self._list_sequence:
+            return
+        self.store = store
+        self._list_loading = False
+        self.btn_import_reports.configure(state='normal')
+        self._ordered_reports = rows
+        self._comparison_verification = {}
+        self._comparison_diagnostics = {}
+        self._source_available = {}
+        self._list_status_pending = len(rows)
+        keys = {self._comparison_key(r) for r in rows}
+        self._comparison_checked.intersection_update(keys)
         self._update_comparison_basket_status(silent=True)
         self._apply_report_filter(select_report_id=select_report_id, auto_select=auto_select, refresh_preview=True)
-        # Only legacy truncated notes need enrichment. Reuse SHA-pinned recovery
-        # and its cache; filtering/refreshing must not scan every archive.
-        for report in self._ordered_reports:
-            if phone_session_metadata(report, self._matching_cached_bundle(report)).note.state == 'TRUNCATED':
-                path = stored_source(report)
-                if path:
-                    self._begin_source_recovery(report, path)
+
+    def _finish_report_statuses(self, token, values):
+        if self._closing or token != self._list_sequence:
+            return
+        for key, (state, available, diagnostic) in values.items():
+            if key not in self._comparison_verification:
+                self._list_status_pending -= 1
+            self._comparison_verification[key] = state
+            self._source_available[key] = available
+            self._comparison_diagnostics[key] = diagnostic
+        self._apply_report_filter(auto_select=False, preserve_preview=True)
 
     def _size_report_list_columns(self) -> None:
         """Fit this session table to its actual heading font and Windows DPI."""
@@ -2455,21 +3040,78 @@ class MobileReportBrowser:
             'Powt.': ('r03',), 'Data': ('09.11.2026', '23:59 +02:00'),
             'Weryfikacja': ('Nie rozpoczęto', 'Wymaga eksportu', 'Niepełna MT+MZ', 'eksport wymagany'),
         }
-        total = 0
-        for column in tree.cget('displaycolumns'):
+        self._full_list_columns = ('Wybor','Nazwa','Wariant','Powt.','Weryfikacja','Data')
+        self._list_column_widths = {}
+        for column in self._full_list_columns:
             title = tree.heading(column, 'text').rstrip(' ↑↓')
             # Reserve both arrows once, so sorting does not move the separators.
             headings = (title,) if column == 'Wybor' else (title + ' ↑', title + ' ↓')
             width = max([heading_font.measure(text) for text in headings]
                         + [row_font.measure(text) for text in samples.get(column, ())]) + padding
+            if column == 'Nazwa':width = max(200, width)
+            self._list_column_widths[column] = width
             tree.column(column, width=width, minwidth=width, stretch=(column == 'Nazwa'))
-            total += width
-        # Prefer enough room for every visible column, while preserving the
-        # ability to narrow the pane and scroll on a smaller display.
-        self.report_split.paneconfigure(self._report_list_pane, width=total + 42)
+        self._list_fit_signature = None
+
+    def _resize_workspace(self, event):
+        if event.widget is not self.window or self._closing or event.width == self._layout_width:
+            return
+        self._layout_width = event.width
+        image_view=hasattr(self,'image_path_tab') and self.notebook.select()==str(self.image_path_tab)
+        self._set_workspace_width(event.width,image_view=image_view)
+
+    def _set_workspace_width(self,available,*,image_view=False):
+        width = 320 if image_view else min(760, max(320, int(available*.38)), max(320, available-636))
+        self.report_split.paneconfigure(self._report_list_pane, width=width)
+
+    def _schedule_list_fit(self, _event=None):
+        if self._closing:return
+        if self._list_fit_job is not None:
+            self.window.after_cancel(self._list_fit_job)
+        self._list_fit_job = self.window.after_idle(self._fit_report_list)
+
+    def _fit_report_list(self):
+        self._list_fit_job = None
+        if self._closing:return
+        tree = self.report_table.tree
+        available = max(1, tree.winfo_width()-4)
+        compact = available < sum(self._list_column_widths.values())
+        signature = (available, compact)
+        if signature == self._list_fit_signature:return
+        self._list_fit_signature = signature
+        self._compact_report_list = compact
+        self._minimal_report_list = available < 380
+        columns = ('Wybor','Nazwa') if self._minimal_report_list else ('Wybor','Nazwa','Weryfikacja') if compact else self._full_list_columns
+        tree.configure(displaycolumns=columns)
+        fixed = sum(self._list_column_widths[c] for c in columns if c != 'Nazwa')
+        for column in columns:
+            width = max(70, available-fixed) if column=='Nazwa' else self._list_column_widths[column]
+            tree.column(column, width=width, minwidth=70 if column=='Nazwa' else width, stretch=column=='Nazwa')
+        if hasattr(self, '_ordered_reports'):
+            self._apply_report_filter(auto_select=False, preserve_preview=True)
+
+    def _session_list_caption(self, report, info, repeat, status):
+        phone = phone_session_metadata(report, self._matching_cached_bundle(report))
+        named = phone.name.state == 'PRESENT'
+        title = phone.name.value if named else 'Notatka: ' + phone.note.value if phone.note.value else phone_name_caption(phone)
+        detail = phone.note.value if named else ''
+        if self._compact_report_list:
+            detail = f"{info['variant_short']} · {repeat} · {local_measurement_time(report.measured_at, compact=True)}"
+        if self._minimal_report_list:
+            detail = status.replace('\n', ' ') + ' · ' + detail
+        width = max(40, int(self.report_table.tree.column('Nazwa', 'width'))-16)
+        key = self._comparison_key(report)
+        signature = (title, detail, width)
+        cached = self._list_caption_cache.get(key)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        lines = [mobile_report_style.elide(text, self._report_list_font, width) for text in (title, detail) if text]
+        caption = '\n'.join(lines)
+        self._list_caption_cache[key] = (signature, caption)
+        return caption
 
     def _update_sort_headings(self):
-        titles=dict(Nazwa='Nazwa / notatka z telefonu',Data='Data',Wariant='Wariant',Scena='Materiał',Weryfikacja='Weryfikacja',p95='P95',**{'Powt.':'Powt.'})
+        titles=dict(Nazwa='Sesja / notatka',Data='Data',Wariant='Wariant',Scena='Materiał',Weryfikacja='Ocena',p95='P95',**{'Powt.':'Powt.'})
         for column in SORT_COLUMNS:
             arrow=(' ↓' if self._report_sort_descending else ' ↑') if column==self._report_sort_column else ''
             self.report_table.tree.heading(column,text=titles[column]+arrow,command=lambda c=column:self._sort_reports(c))
@@ -2508,12 +3150,8 @@ class MobileReportBrowser:
             try:selection_identity(r,self._matching_cached_bundle(r));ready=True
             except ValueError:ready=False
             status=('Zatwierdzona\npełna ocena' if state and state.ready else
-                'Zatwierdzona\nogr. miary' if state and state.state=='APPROVED_LIMITED' else state.label if state else 'Nieustalona')
+                'Zatwierdzona\nogr. miary' if state and state.state=='APPROVED_LIMITED' else state.label if state else 'Sprawdzanie…')
             status = status.replace(' · ', '\n')
-            from .mobile_report_source_recovery import stored_source
-            try:source_available=Path(stored_source(r)).is_file()
-            except OSError:source_available=False
-            if not source_available:status='Nieczytelne\nźródło'
             tick="☑" if key in self._comparison_checked else "☐" if ready else "—"
             tag="success" if state and state.approved else "warning" if state and state.state in ("STALE","NEEDS_EXPORT","IN_PROGRESS") else "muted"
             stamp=report_measurement_time(r)
@@ -2523,7 +3161,7 @@ class MobileReportBrowser:
             else:date=stamp.strftime('%d.%m.%Y\n%H:%M bez strefy') if stamp else '—'
             scenario=info['scenario'] or '—'
             if len(scenario)>11 and '_' in scenario:scenario='\n'.join(scenario.rsplit('_',1))
-            return (tick,phone_list_caption(phone_session_metadata(r,self._matching_cached_bundle(r))),date,
+            return (tick,self._session_list_caption(r,info,repeat,status),date,
                     info["variant_short"],scenario,repeat,
                     status,_format_ms(_pipeline_p95(r)),{"tag":tag})
         tree=self.report_table.tree
@@ -2543,8 +3181,8 @@ class MobileReportBrowser:
                 tree.move(iid,'',index)
         finally:self._suppress_report_select=False
         ready_count=sum(1 for state in self._comparison_verification.values() if state.approved)
-        self.report_count_var.set(f"{len(filtered)} z {len(all_reports)} raportów · {ready_count} zatwierdzonych"
-            +f" · koszyk: {len(self._comparison_checked)}")
+        self.report_count_var.set(f"Raporty: {len(filtered)} / {len(all_reports)} · zatwierdzone: {ready_count}"
+            +(f" · sprawdzanie: {self._list_status_pending}" if self._list_status_pending else ''))
         if not filtered:
             if getattr(self,'current_report',None) is not None and all_reports:
                 self.report_count_var.set(self.report_count_var.get()+' · podgląd poza filtrem')
@@ -2637,6 +3275,13 @@ class MobileReportBrowser:
         except Exception:
             pass
 
+    def _fit_phone_note(self, _event=None):
+        if self._closing:return
+        lines = self.phone_note_text.count('1.0', 'end-1c', 'displaylines')
+        height = min(3, max(1, (lines[0] if lines else 0)+1))
+        if int(self.phone_note_text.cget('height')) != height:
+            self.phone_note_text.configure(height=height)
+
     def _show_validation_details(self) -> None:
         bundle = getattr(self, "current_bundle", None)
         if not bundle:
@@ -2691,9 +3336,6 @@ class MobileReportBrowser:
     def _update_comparison_basket_status(self,*,silent=False):
         count=len(self._comparison_checked)
         self.btn_compare_open.configure(text=f'Porównaj wybrane ({count})',state='normal' if count>=2 and not self._comparison_busy else 'disabled')
-        if hasattr(self,'report_count_var'):
-            text=self.report_count_var.get().split(' · koszyk:')[0]
-            self.report_count_var.set(text+f' · koszyk: {count}')
         if not silent:self._set_status(f'Wybrano {count} sesji do analizy. Dostępność źródeł i każdej miary zostanie sprawdzona w module.')
 
     def _open_mobile_comparison(self):
@@ -2832,6 +3474,9 @@ class MobileReportBrowser:
         threading.Thread(target=worker,daemon=True,name="alpr-mobile-compare-source-read").start()
 
     def import_report(self) -> None:
+        if self.store is None or self._list_loading:
+            self._set_status('Poczekaj na wczytanie listy raportów.')
+            return
         if self._import_in_progress:
             self._set_status("Import raportów już trwa. Poczekaj na zakończenie albo zamknij okno, aby przerwać odświeżanie UI.", "warning")
             return
@@ -3012,7 +3657,6 @@ class MobileReportBrowser:
         self.current_bundle = None
         if hasattr(self, "btn_link_archive"):
             self.btn_link_archive.configure(state="disabled")
-            self.btn_link_archive.grid_remove()
         if hasattr(self, "source_status_var"):
             self.source_status_var.set("")
         self.current_report = None
@@ -3035,6 +3679,7 @@ class MobileReportBrowser:
         self._replace_text(self.log_text, "")
         self._replace_text(self.raw_text, "")
         self._draw_latency_chart()
+        self._render_source_state()
 
     def _show_report_hint(self, report_count: int) -> None:
         self._science_sequence += 1
@@ -3044,7 +3689,6 @@ class MobileReportBrowser:
         self.current_bundle = None
         if hasattr(self, "btn_link_archive"):
             self.btn_link_archive.configure(state="disabled")
-            self.btn_link_archive.grid_remove()
         if hasattr(self, "source_status_var"):
             self.source_status_var.set("")
         self.current_report = None
@@ -3075,6 +3719,7 @@ class MobileReportBrowser:
         self._replace_text(self.log_text, "")
         self._replace_text(self.raw_text, "")
         self._draw_latency_chart()
+        self._render_source_state()
 
     def _matching_cached_bundle(self, report):
         """Do not show old details for another archive with a reused report ID."""
@@ -3112,14 +3757,33 @@ class MobileReportBrowser:
         self._source_sequence += 1
         token = self._source_sequence
         self._source_load_tokens[report_id] = token
+        self._remember_source_state(report, 'loading')
         if getattr(getattr(self, "current_report", None), "report_id", None) == report_id:
-            self.source_status_var.set("Sprawdzam SHA-256 oraz tożsamość archiwum…")
+            if manual:
+                if self._source_debounce_id is not None:
+                    self.window.after_cancel(self._source_debounce_id)
+                    self._source_debounce_id = None
+                self.current_bundle = None
+                self._tab_loaded.clear()
+                self._ux_review_snapshot = {}
+                self._crop_photo = None
+                self.crop_image_label.configure(image='')
+                self._update_cards(report, None)
+                self._update_scientific_dashboard(report, None)
+                self._populate_visible_tab()
+            self._render_source_state()
         def worker() -> None:
-            result = restore_source(report, path)
+            try:
+                result = restore_source(report, path)
+            except Exception as exc:
+                from .mobile_report_source_recovery import SourceLinkResult
+                result = SourceLinkResult('invalid', str(exc), path=str(path))
             self._run_on_ui(lambda result=result: self._finish_source_recovery(report, result, token, manual=manual))
         threading.Thread(target=worker, daemon=True, name="alpr-source-verify").start()
 
     def _finish_source_recovery(self, report, result, token: int, *, manual: bool) -> None:
+        if getattr(self, '_closing', False):
+            return
         report_id = str(report.report_id)
         if self._source_load_tokens.get(report_id) != token:
             return  # A newer, explicitly selected source takes precedence.
@@ -3128,13 +3792,17 @@ class MobileReportBrowser:
                   and selected_report.source_archive_sha256 == report.source_archive_sha256)
         if not result.ok:
             self._source_failures[report_id] = result.detail
+            self._remember_source_state(report, result.status, result.detail)
             if active:
-                self.source_status_var.set(result.detail + "  Użyj «Podłącz archiwum».")
+                self._render_source_state()
             if manual and active:
                 messagebox.showwarning("Nie połączono archiwum", result.detail, parent=self.window)
             return
         self._source_failures.pop(report_id, None)
+        self._remember_source_state(report, 'verified', result.detail)
         self.bundle_by_report_id[report_id] = result.bundle
+        if hasattr(self, '_source_available'):
+            self._source_available[self._comparison_key(report)] = True
         if (hasattr(self, '_ordered_reports')
                 and phone_session_metadata(report, result.bundle) != phone_session_metadata(report)):
             self._apply_report_filter(auto_select=False, preserve_preview=True)
@@ -3160,13 +3828,11 @@ class MobileReportBrowser:
                 self._source_failures[report_id] = "Archiwum zweryfikowano, lecz nie zapisano nowej ścieżki: " + str(exc)[:140]
         if active:
             self._show_report(linked_report, result.bundle)
-            n = len(result.bundle.trace_rows)
-            crops = sum(entry.name.startswith("samples/crops/") for entry in result.bundle.entries)
             if report_id in self._source_failures:
-                self.source_status_var.set(self._source_failures[report_id])
-            else:
-                self.source_status_var.set(
-                    f"Integralność źródła potwierdzona (ZIP/SHA-256)  ·  {n} pomiarów czasu  ·  {crops} wyciętych tablic")
+                self._source_details[self._comparison_key(linked_report)] = self._source_failures[report_id]
+            self._render_source_state()
+        if linked_report is not report:
+            self._refresh_report_list(auto_select=False)
 
     def _show_report(self, report: MobileBenchmarkReport | None, bundle: MobileReportBundle | None = None) -> None:
         if report is None:
@@ -3189,44 +3855,47 @@ class MobileReportBrowser:
                 axis_var.set('time')  # new session: prefer its real clock, if documented
         self.current_bundle = bundle
         self.current_report = report
-        if bundle is not None:
-            n = len(bundle.trace_rows)
-            c = sum(e.name.startswith("samples/crops/") for e in bundle.entries)
-            self.source_status_var.set(f"Integralność źródła potwierdzona (ZIP/SHA-256)  ·  {n} pomiarów czasu  ·  {c} wyciętych tablic")
-        if hasattr(self, "btn_link_archive"):
-            self.btn_link_archive.configure(state="normal")
-            if bundle is None:
-                self.btn_link_archive.grid()
-            else:
-                self.btn_link_archive.grid_remove()
-        if bundle is None:
-            self.source_status_var.set(self._source_failures.get(report.report_id,
-                "Dane zbiorcze są dostępne. Do wykresów i zdjęć potrzebne jest oryginalne archiwum."))
+        if hasattr(self,'image_path_canvas'):
+            self._image_path_token += 1
+            self.image_path_canvas.clear_image()
+            self.image_path_caption.set('Wybierz zapis klatki w zakładce Ścieżka obrazu.')
+            self._image_path_case = None
+            self._image_path_source = None;self._image_path_rows=[];self._image_path_attempts=[]
+            self._image_path_active_assessment=None;self._image_path_assessment_sha=None;self._image_path_table_rows={}
+            self.image_path_table.delete(*self.image_path_table.get_children())
+            self.image_path_summary.set('Odczyt wybranej sesji…')
+            self.image_path_frame.configure(values=());self.image_path_frame.set('')
+            self.image_path_attempt.configure(values=());self.image_path_attempt.set('')
+            self.image_path_result.grid_remove();self.image_path_result_scroll.grid_remove();self._replace_text(self.image_path_result,'')
+            self.image_path_screen.grid_remove();self.image_path_canvas.grid()
+            for button in self.image_path_buttons.values():button.configure(state='disabled')
+        self._tab_loaded = set()
+        self._ux_review_snapshot = {}
+        self._crop_photo = None
+        self.crop_image_label.configure(image='')
+        self._render_source_state()
         if hasattr(self, "btn_review_samples"):
             self.btn_review_samples.configure(state="normal" if (bundle or report.source_path) else "disabled")
         self._update_cards(report, bundle)
-        self._populate_summary(report, bundle)
-        self._populate_scientific_comparison(report, bundle)
-        self._populate_config(report)
-        self._populate_latency(report, bundle)
-        self._populate_artifacts(report, bundle)
-        self._populate_quality(report)
-        self._populate_diagnostics(report, bundle)
-        self._populate_crops(report, bundle)
-        self._populate_raw(report, bundle)
+        self._populate_visible_tab()
         self._update_scientific_dashboard(report, bundle)
+        self._sync_final_action()
         if bundle is None:
             original = stored_source(report)
             if original:
-                self._begin_source_recovery(report, original)
-            else:
-                self.source_status_var.set("Nie zapisano ścieżki źródła. Użyj «Podłącz archiwum».")
+                self._schedule_source_recovery(report)
 
     def open_sample_review(self) -> None:
         report = getattr(self, "current_report", None)
         if report is None:
             self._set_status("Wybierz sesję z listy raportów.", "warning")
             return
+        if not source_view(self._source_state_name()).review_ready:
+            self._set_status(source_view(self._source_state_name()).detail, 'warning')
+            return
+        from .final180_tv import authentic_final_bundle
+        if authentic_final_bundle(getattr(self,'current_bundle',None)):
+            self.open_final_analysis();return
         from .z4_mobile_sample_review import open_mobile_sample_review
         open_mobile_sample_review(self, report, self.current_bundle)
 
@@ -3252,18 +3921,21 @@ class MobileReportBrowser:
         models = identity_from_bundle(bundle)
         from .mobile_measurement_availability import polish_model_caption
         phone = phone_session_metadata(report, bundle)
-        self.hero_title_var.set(phone_name_caption(phone))
+        self.hero_title_var.set(phone_name_caption(phone) if phone.name.state=='PRESENT' else
+            'Raport · '+local_measurement_time(report.measured_at, compact=True))
         if hasattr(self, 'phone_note_text'):
             self._replace_text(self.phone_note_text, phone_note_caption(phone))
+            self._fit_phone_note()
         meta = (f"Seria: {info['series'] or 'brak danych'} · Wariant: {info['variant']} · "
                 f"Powtórzenie: {report_repeat(report)[0]}\n"
-                f"Scenariusz: {info['scenario'] or 'brak danych'} · {local_measurement_time(report.measured_at, compact=True)}")
+                f"Scenariusz: {info['scenario'] or 'brak danych'}")
+        if phone.name.state == 'PRESENT':
+            meta += ' · ' + local_measurement_time(report.measured_at, compact=True)
         if bundle and bundle.validation.warnings:
-            meta += f"  ·  {len(bundle.validation.warnings)} uwaga o archiwum (Szczegóły)"
+            meta += f"  ·  Uwagi do archiwum: {len(bundle.validation.warnings)}"
         self.hero_meta_var.set(meta)
         self.selected_report_info_var.set(selected_report_caption(report, bundle))
-        review_root = Path(getattr(CONFIG, "DIR_7_RANKINGS_MOBILE_PACKAGES", CONFIG.DIR_7_RANKINGS / "mobile_packages"))
-        snapshot = desktop_status(report, bundle, review_root)
+        snapshot = self._ux_review_snapshot or dict(title='Stan oceny wczytywany', detail='Poczekaj na odczyt decyzji operatora.')
         self._ux_review_snapshot = snapshot
         self.review_status_var.set(f"{snapshot['title']}  •  {snapshot['detail']}")
         if bundle:

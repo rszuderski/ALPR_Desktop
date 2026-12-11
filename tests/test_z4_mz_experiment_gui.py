@@ -37,6 +37,9 @@ class RecordingTrainer(_SlowTrainer):
 @pytest.fixture
 def host(frozen,monkeypatch):
     protocol,repo,_=frozen
+    from auto_annotation_tool.training.online_augmentation import make_recipe
+    protocol['training'].update(make_recipe(target='char'))
+    protocol['protocol_sha256']=shared_preflight.canonical_sha256({k:v for k,v in protocol.items() if k!='protocol_sha256'})
     value=_Host(Path(protocol['dataset']['path']))
     value.trainer=RecordingTrainer()
     value.mz_mode_var=_Var(False)
@@ -227,7 +230,24 @@ def test_normal_gui_keeps_editable_values_and_has_no_strict_flags(host):
     request=value.trainer.requests[0]
     assert request['epochs']==17 and request['batch_size']==12 and request['img_size']==640
     assert request['lr0']==.09 and request['device']=='cpu' and request['base_model']=='yolo11n'
-    assert 'strict_experiment' not in request and 'training_protocol' not in request
+    assert 'strict_experiment' not in request
+    assert request['training_protocol']['online_augmentation']['profile']=='Neutralny ALPR'
+    assert request['training_protocol']['augmentations']==[]
+
+
+def test_archived_protocol_is_viewable_but_cannot_start_or_change_its_file(host,monkeypatch):
+    value,protocol,repo=host
+    protocol['training'].pop('online_augmentation')
+    path=repo/'archived.json';path.write_text(json.dumps(protocol),encoding='utf-8');before=path.read_bytes()
+    verify=Mock(side_effect=AssertionError('An archived view must not claim current preflight'))
+    monkeypatch.setattr(gui,'prepare_mz_experiment',verify)
+    gui.load_protocol(value,path);pump(value)
+    assert gui.is_active(value) and 'archiwalny' in value.mz_status_var.get()
+    assert value.btn_start_train.cget('state')=='disabled' if hasattr(value.btn_start_train,'cget') else value.btn_start_train.config['state']=='disabled'
+    runtime._start_training(value);pump(value)
+    assert value.trainer.calls==0
+    assert path.read_bytes()==before
+    verify.assert_not_called()
 
 
 def test_background_refresh_cannot_reenable_dataset_or_override_frozen_device(host):
@@ -245,17 +265,43 @@ def test_section_builds_real_tk_controls_without_constructing_trainer():
     root.withdraw()
     try:
         frame=ttk.Frame(root)
-        value=SimpleNamespace(frame=frame,_register_train_left_wrap_target=lambda *args,**kwargs:None)
+        value=SimpleNamespace(frame=frame,epochs_var=tk.IntVar(root,value=100),_register_train_left_wrap_target=lambda *args,**kwargs:None)
         section=gui.build_section(value,frame)
         root.update_idletasks()
-        assert section.cget('text').strip()=='Eksperyment kontrolowany'
-        assert value.mz_mode_check.cget('text')=='Tryb kontrolowany'
-        assert value.mz_load_button.cget('text')=='Wczytaj protokół eksperymentu'
-        assert tuple(value.mz_variant_combo.cget('values'))==('MZ-n','MZ-s')
+        assert value.mz_mode_check.cget('text')=='Eksperyment kontrolowany'
+        assert not value.mz_details.winfo_manager()
+        assert value.mz_load_button.cget('text')=='Protokół eksperymentu'
+        menu=root.nametowidget(value.mz_load_button.cget('menu'))
+        assert menu.entrycget(0,'label')=='Wczytaj protokół…'
+        assert 'syntetyków A/B' in menu.entrycget(1,'label')
+        assert not value.mz_variant_combo.cget('values') and not value.mz_variant_var.get()
+        assert value.mz_budget_limit is value.epochs_var
+        value.epochs_var.set(23);assert value.mz_budget_limit.get()==23
         assert not value.mz_mode_var.get()
         assert section.winfo_reqheight()<180
     finally:
         root.destroy()
+
+
+def test_synthetic_pair_switch_updates_dataset_counts_and_parent_description(host):
+    value,old,repo=host
+    protocol=deepcopy(old)
+    protocol['schema']=shared_preflight.SYNTHETIC_PAIR_SCHEMA
+    original=protocol.pop('dataset')
+    augmented={**deepcopy(original),'path':str(repo/'augmented'),'dataset_id':'DS-PAIR-B','train_count':original['train_count']+1}
+    protocol['datasets']={'A':original,'B':augmented}
+    parent=protocol['models']['MZ-n']
+    protocol['models']={'A':parent,'B':deepcopy(parent)}
+    protocol['budget']={'mode':'epochs','limit':100}
+    gui._apply_selection(value,MZExperimentSelection(protocol,'A',{}))
+    assert value.dataset_var.get()==original['path']
+    gui._apply_selection(value,MZExperimentSelection(protocol,'B',{}))
+    assert value.dataset_var.get()==augmented['path']
+    assert value.dataset_variant_var.get()=='DS-PAIR-B'
+    assert value._step4_dataset_summary_split_counts['train']==augmented['train_count']
+    assert gui.frozen_model_origin(value)=='Wspólny checkpoint rodzica z protokołu'
+    assert value.base_custom_var.get()==parent['checkpoint']
+    assert not value.trainer.calls
 
 
 def use_normal_plate_context(value,repo):

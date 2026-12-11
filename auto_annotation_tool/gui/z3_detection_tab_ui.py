@@ -190,7 +190,7 @@ def build_detection_tab(
     self.detect_left_panel = left_panel
     self.detect_right_panel = right_panel
     split.add(left_panel, minsize=560, stretch="always")
-    split.add(right_panel, minsize=280, width=300, stretch="never")
+    split.add(right_panel, minsize=300, width=330, stretch="never")
 
     left_panel.grid_rowconfigure(0, weight=0)
     left_panel.grid_rowconfigure(1, weight=1)
@@ -306,6 +306,11 @@ def build_detection_tab(
     self.preview_badge_legend.grid(row=1, column=0, sticky="ew")
     self.preview_canvas.bind("<Configure>", self._on_preview_canvas_configure)
     self.preview_canvas.bind("<Map>", self._on_preview_canvas_configure, add="+")
+    def show_initial_plate(_event=None):
+        if getattr(self,'preview_metadata',None) and not getattr(self,'_preview_render_state',None):
+            self._suppress_preview_reload_on_list_select=False
+            self._schedule_preview_select_render(delay_ms=100)
+    self.preview_canvas.bind('<Map>',show_initial_plate,add='+')
     self.preview_canvas.bind("<Enter>", self._on_preview_canvas_enter, add="+")
     self.preview_canvas.bind("<ButtonPress-1>", self._on_preview_canvas_press, add="+")
     self.preview_canvas.bind("<ButtonPress-3>", self._on_preview_canvas_secondary_press, add="+")
@@ -1270,15 +1275,30 @@ def build_detection_tab(
     self.preview_layout_filter_buttons = {}
     self._apply_preview_sort_bar_style()
 
-    self.plates_listbox = tk.Listbox(
+    from .z2_image_listbox import ImageListbox
+    from .resource_list_presentation import install_filters,headings,describe
+    filters=install_filters(self,self.preview_sort_bar,z3=True)
+    filters.grid(row=1,column=0,sticky='ew',pady=4)
+    titles=('Status','Fotografia','Tablica','Zbiór','Układ');weights=(19,38,10,21,12)
+    headings(self.preview_sort_bar,titles,weights).grid(row=2,column=0,sticky='ew')
+    self.plates_listbox = ImageListbox(
         self.preview_list_host,
-        font=("Consolas", 10),
+        owner=self,
+        font=("Segoe UI", 10),
         selectmode=tk.EXTENDED,
         exportselection=False,
         activestyle="none",
         cursor="arrow",
     )
     self.plates_listbox.grid(row=1, column=0, sticky="nsew", pady=0)
+    self.plates_listbox.set_columns(titles,lambda i,label:describe(self,self.preview_metadata[self._listbox_pid_by_index[i]],z3=True,label=label)[0],weights)
+    self.preview_list_intro_lbl.configure(text='Wybierz tablicę. O — zatwierdź własną korektę; Q/E — nawigacja. Referencje zewnętrzne nie wymagają ponownego zatwierdzania.')
+    self.plates_legend_frame.grid_remove()
+    self.preview_resource_actions_menu=tk.Menu(self.preview_import_focus_frame,tearoff=False)
+    self.preview_resource_actions_menu.add_command(label='Dodaj tablice lub zdjęcia…',command=self.preview_add_material_btn.invoke)
+    self.preview_resource_actions_menu.add_command(label='Eksportuj wycięcia tablic…',command=self.preview_export_material_btn.invoke)
+    self.preview_resource_actions=ttk.Menubutton(self.preview_import_focus_frame,text='Zasoby wycinków…',menu=self.preview_resource_actions_menu)
+    self.preview_resource_actions.grid(row=0,column=0,columnspan=2,sticky='ew')
 
     scroll = WebSlimScrollbar(self.preview_list_host, command=self.plates_listbox.yview)
     scroll.grid(row=1, column=1, sticky="ns", padx=(6, 0))
@@ -1394,7 +1414,7 @@ def build_detection_tab(
     except Exception:
         pass
     try:
-        right_panel.configure(width=300)
+        right_panel.configure(width=330)
     except Exception:
         pass
 
@@ -3008,7 +3028,7 @@ def build_detection_tab(
 
     self.btn_to_dataset = ttk.Button(
         self.btn_to_dataset_pulse_frame,
-        text="Dalej → Integracje i dataset",
+        text="Dalej → Tworzenie zbioru znaków",
         command=self.go_to_substep_3,
         state=tk.DISABLED,
         style="WorkflowCardPrimary.TButton"

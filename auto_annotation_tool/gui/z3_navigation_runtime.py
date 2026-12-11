@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 from pathlib import Path
 
@@ -71,7 +73,7 @@ def _contract_is_backfill(contract: dict | None) -> bool:
 
 def campaign_step3_pz2_current_contract_ready(host) -> bool:
     try:
-        if not bool(getattr(host, "_step3_linear_mode", False)) or not CAMPAIGN.get_active_project_name():
+        if not bool(getattr(host, "_step3_linear_mode", False)) or not resolve_work_context(host).project:
             return False
         current_iteration = int(CAMPAIGN.get_current_iteration_num() or 0)
         contracts = dict((CAMPAIGN.get_iteration_state() or {}).get("t06_contracts") or {})
@@ -86,7 +88,7 @@ def campaign_step3_pz2_current_contract_ready(host) -> bool:
 
 def campaign_step3_requires_current_pz2_for_pz3(host) -> bool:
     try:
-        if not bool(getattr(host, "_step3_linear_mode", False)) or not CAMPAIGN.get_active_project_name():
+        if not bool(getattr(host, "_step3_linear_mode", False)) or not resolve_work_context(host).project:
             return False
     except Exception:
         return False
@@ -203,7 +205,7 @@ def _on_main_nb_tab_changed(self, event=None):
     except Exception:
         selected_tab = ""
 
-    campaign_context = bool(getattr(self, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+    campaign_context = bool(getattr(self, "_step3_linear_mode", False) and resolve_work_context(self).project)
     if campaign_context:
         force_pz2_entry = bool(getattr(self, "_campaign_force_pz2_entry", False))
         force_pz3_entry = bool(getattr(self, "_campaign_force_pz3_entry", False))
@@ -291,7 +293,7 @@ def _on_main_nb_tab_changed(self, event=None):
         except Exception:
             pass
 
-    if not (getattr(self, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name()):
+    if not (getattr(self, "_step3_linear_mode", False) and resolve_work_context(self).project):
         return
 
     self._persist_step3_progress()
@@ -305,7 +307,7 @@ def campaign_step3_pz2_base_ready(self) -> bool:
     do kroku eksportu.
     """
     try:
-        if not bool(getattr(self, "_step3_linear_mode", False)) or not CAMPAIGN.get_active_project_name():
+        if not bool(getattr(self, "_step3_linear_mode", False)) or not resolve_work_context(self).project:
             return False
         if bool(getattr(self, "_campaign_step3_hold_pz2_after_reextract", False)):
             return False
@@ -432,7 +434,7 @@ def can_restore_step3_substep(self, substep: int) -> bool:
         if campaign_step3_pz2_base_ready(self):
             return True
         try:
-            if bool(getattr(self, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name()) and bool(
+            if bool(getattr(self, "_step3_linear_mode", False) and resolve_work_context(self).project) and bool(
                 self._get_campaign_step3_annotation_readiness().get("ok")
             ):
                 return True

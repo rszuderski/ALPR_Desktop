@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ..workflow_context import resolve_work_context
 
 import time
 from pathlib import Path
@@ -51,7 +52,7 @@ def apply_campaign_step2_workflow_preset(
         from ..campaign_manager import CAMPAIGN
 
         campaign_default_manual = bool(
-            CAMPAIGN.get_active_project_name()
+            resolve_work_context(host).project
             and int(CAMPAIGN.get_current_step() or 0) == 2
             and target in {"plate", "char"}
         )
@@ -207,7 +208,7 @@ def open_campaign_step2_entry(
     try:
         from ..campaign_manager import CAMPAIGN
 
-        active_project = CAMPAIGN.get_active_project_name()
+        active_project = resolve_work_context(host).project
         incoming_context = dict(source_context or {})
         t02_at_review = bool(
             str(incoming_context.get("z2_work_mode") or "").strip().lower() == "t02_at_review"
@@ -355,7 +356,8 @@ def open_campaign_step2_entry(
                 "z2_work_mode": "t02_at_review",
             }
         elif repair_origin_gate_id == "T06":
-            expected_context = {}
+            expected_context = dict(graph_context,graph_edge_key=repair_origin_edge_key or 'e4z_to_e1',
+                graph_gate_id='T06',graph_visible_gate_id='T06',graph_display_gate_id='T06')
         elif target == "char" and current_step_for_graph == 2:
             expected_context = {
                 "source": str(graph_context.get("source") or "campaign_graph_canonicalized"),
@@ -679,6 +681,18 @@ def open_campaign_step2_entry(
             graph_context.setdefault("input_source", "t02_at_review")
             graph_context.setdefault("z2_work_mode", "t02_at_review")
             host._campaign_graph_entry_context = graph_context
+
+        if target == "char" and not t02_at_review:
+            native_source = dict(CAMPAIGN.get_project_start_plate_source() or {})
+            if native_source.get("source_mode") == "project_resource_import":
+                # The native run contains both empty photographs and provider
+                # BBOX proposals; a blank template would discard repair context.
+                working_run=bootstrap.get('restore_run_dir')
+                working_manifest=host._load_annotation_run_manifest(working_run) if working_run else {}
+                resume_native=bool(working_manifest.get('preserves_active_project_pool') and
+                    host._paths_equivalent(working_manifest.get('project_resource_pool_base'),native_source.get('source_run_path')))
+                graph_context.update(restore_run_dir=str(working_run) if resume_native else native_source.get("source_run_path"),input_dir=native_source.get("source_input_path"),input_source="project_resource_import")
+                host._campaign_graph_entry_context = graph_context
 
         context_restore_run = None
         try:
@@ -1543,7 +1557,7 @@ def _is_campaign_graph_t05_repair_from_t07(host: "AnnotationTab", graph_context:
         context.get("repair_origin_edge_key") or context.get("source_graph_edge_key"),
         context.get("repair_origin_gate_id") or context.get("source_graph_gate_id"),
     )
-    if gate_id == "T04" and origin_gate_id == "T06":
+    if gate_id in {"T04", "T06"} and origin_gate_id == "T06":
         return True
     try:
         return bool(gate_id == "T04" and host._is_campaign_plate_step4_repair_return_mode())
@@ -1618,8 +1632,7 @@ def _apply_campaign_graph_gate_copy_payload(
         payload["badge_tone"] = "success"
         payload["route_tone"] = "muted"
         payload["run_intro_text"] = (
-            f"Z2 zostało otwarte z bramki {CHAR_WORK_GATE_DISPLAY_ID}. Celem jest uzupełnienie lub poprawienie ramek tablic, "
-            "które będą źródłem dalszej pracy nad znakami."
+            "Spacja: zatwierdź fotografię · Shift+Spacja: przyjmij propozycję Pose."
         )
         payload["route_text"] = (
             "Rysuj nowe ramki tablic albo koryguj istniejące na podglądzie. Poprawne obrazy oznaczaj "
@@ -1631,8 +1644,7 @@ def _apply_campaign_graph_gate_copy_payload(
         )
         payload["workflow_start_title"] = "Autoanotacja jako wsparcie"
         payload["workflow_start_intro"] = (
-            "Możesz dalej rysować ramki ręcznie albo uruchomić model jako pomoc. "
-            "Po autoanotacji sprawdź wynik i oznacz poprawne obrazy statusem [OK]."
+            "Model pomaga uzupełniać braki; wynik wymaga kontroli."
         )
         payload["followup_title"] = f"Domknięcie bramki {CHAR_WORK_GATE_DISPLAY_ID}"
         payload["followup_text"] = (

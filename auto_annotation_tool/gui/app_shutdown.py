@@ -4,6 +4,7 @@
 """Sprzątanie runtime i bezpieczne zamykanie aplikacji."""
 
 import gc
+import time
 import tkinter as tk
 from tkinter import messagebox
 
@@ -216,6 +217,58 @@ def _on_closing(self):
                 self._closing_in_progress = False
                 return
 
+        # Close the existing tool controllers before deleting Tk windows.
+        # In particular, destroying a Toplevel bypasses WM_DELETE_WINDOW.
+        self.root._alpr_tools_closing = True
+        presenter = getattr(self.root, "_alpr_final_presentation", None)
+        self.root._alpr_pending_phone_close = presenter is not None and not presenter.closed
+        if presenter is not None and not presenter.closed:
+            presenter._close()
+        # A camera request, restoration and native STOP all finish asynchronously.
+        # A pending close is not a failed save; keep dispatching their Tk callbacks.
+        _wait_for_integrated_tools(self, time.monotonic() + 210)
+    except Exception as exc:
+        _tool_close_failed(self, exc)
+
+
+def _tool_close_failed(self, error):
+    from ..ranking import sorter_bridge
+    sorter_bridge.cancel_shutdown()
+    self.root._alpr_tools_closing = False
+    self._closing_in_progress = False
+    logger.error("Nie zakończono zamykania narzędzi: %s", error)
+    messagebox.showerror("Zamykanie narzędzi", str(error) + "\nDesktop pozostaje otwarty; praca jest zachowana.", parent=self.root)
+
+
+def _wait_for_integrated_tools(self, deadline):
+    from ..ranking import sorter_bridge
+    try:
+        if getattr(self.root, '_alpr_pending_phone_close', False):
+            presenter=getattr(self.root, '_alpr_final_presentation', None)
+            if presenter is not None and not presenter.closed:
+                if getattr(presenter, '_close_error', None):raise OSError(presenter._close_error)
+                if time.monotonic()>=deadline:raise TimeoutError('Wyświetlarka nadal kończy operację lub zapis telefonu. Nie zamknięto Desktopu; poczekaj na jej wynik i ponów zamknięcie.')
+                self.update_status('Zamykam Wyświetlarkę — czekam na zakończenie operacji i zapis…')
+                self.root.after(100,lambda:_wait_for_integrated_tools(self,deadline));return
+            self.root._alpr_pending_phone_close=False
+        if not sorter_bridge.request_close():
+            if time.monotonic()>=deadline:raise TimeoutError('Sortownia nadal zapisuje projekt lub szkic. Desktop pozostaje otwarty; sprawdź komunikat zapisu w Sortowni.')
+            self.update_status('Zamykam Sortownię — czekam na zapis projektu i szkicu…')
+            self.root.after(100,lambda:_wait_for_integrated_tools(self,deadline));return
+        phone=getattr(self.root,'_alpr_phone_connection',None)
+        if phone is not None and not phone.shutdown():
+            if time.monotonic()>=deadline:raise TimeoutError('Konektor telefonu nie zakończył zamykania.')
+            self.root.after(100,lambda:_wait_for_integrated_tools(self,deadline))
+            return
+        if phone is not None:phone.finish_shutdown()
+        _finish_closing(self)
+    except Exception as exc:
+        _tool_close_failed(self, exc)
+
+
+def _finish_closing(self):
+    """Original Desktop cleanup, reached only after the owned tools close."""
+    try:
         try:
             self._save_active_main_tab_preference()
         except Exception:

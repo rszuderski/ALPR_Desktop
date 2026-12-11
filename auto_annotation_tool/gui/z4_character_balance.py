@@ -484,6 +484,18 @@ class _CharacterClassDistributionDialog:
             self.summary_value_labels[key] = value_lbl
 
     def _build_table(self, parent: tk.Widget) -> None:
+        filters=ttk.Frame(parent);filters.grid(row=0,column=0,columnspan=2,sticky='ew',pady=(0,5))
+        ttk.Label(filters,text='Pochodzenie próbek:').pack(side='left')
+        self.origin_var=tk.StringVar(value='Wszystkie')
+        origin=ttk.Combobox(filters,textvariable=self.origin_var,state='readonly',width=22,
+            values=('Wszystkie','Oryginały','Syntetyki','Nieustalone'))
+        origin.pack(side='left',padx=5)
+        self.measure_var=tk.StringVar(value='Wystąpienia znaków')
+        measure=ttk.Combobox(filters,textvariable=self.measure_var,state='readonly',width=26,
+            values=('Wystąpienia znaków','Próbki ze znakiem','Znane fotografie źródłowe'))
+        measure.pack(side='left',padx=5)
+        for control in (origin,measure):control.bind('<<ComboboxSelected>>',lambda _e:self._fill_table(self.result) if self.result else None)
+        ttk.Button(filters,text='Szukaj źródeł klas…',command=self._find_real_sources).pack(side='right')
         columns = (
             "symbol",
             "train",
@@ -497,6 +509,7 @@ class _CharacterClassDistributionDialog:
             "total",
             "share",
             "status",
+            "candidates",
         )
         self.table = ttk.Treeview(parent, columns=columns, show="headings", height=16)
         headings = {
@@ -512,6 +525,7 @@ class _CharacterClassDistributionDialog:
             "total": "Razem",
             "share": "Udział train",
             "status": "Status",
+            'candidates':'Kandydaci',
         }
         widths = {
             "symbol": 54,
@@ -526,14 +540,18 @@ class _CharacterClassDistributionDialog:
             "total": 78,
             "share": 92,
             "status": 145,
+            'candidates':90,
         }
         for column in columns:
             self.table.heading(column, text=headings[column])
             self.table.column(column, width=widths[column], minwidth=42, stretch=column in {"unique_train", "status"})
         scrollbar = ttk.Scrollbar(parent, orient=tk.VERTICAL, command=self.table.yview)
         self.table.configure(yscrollcommand=scrollbar.set)
-        self.table.grid(row=0, column=0, sticky="nsew")
-        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.table.grid(row=1, column=0, sticky="nsew")
+        scrollbar.grid(row=1, column=1, sticky="ns")
+        parent.rowconfigure(0,weight=0);parent.rowconfigure(1,weight=1)
+        horizontal=ttk.Scrollbar(parent,orient='horizontal',command=self.table.xview)
+        horizontal.grid(row=2,column=0,sticky='ew');self.table.configure(xscrollcommand=horizontal.set)
         for status, color in _STATUS_COLORS.items():
             tag = _status_tag(status)
             try:
@@ -967,6 +985,13 @@ class _CharacterClassDistributionDialog:
             return
         synthetic_by_symbol = self._display_synthetic_counts_by_symbol()
         self.table.delete(*self.table.get_children())
+        origin={'Oryginały':'original','Syntetyki':'synthetic','Nieustalone':'unknown'}.get(self.origin_var.get())
+        metric={'Wystąpienia znaków':'occurrences','Próbki ze znakiem':'samples','Znane fotografie źródłowe':'known_source_photographs'}[self.measure_var.get()]
+        def count(row,split):
+            cells=row.origin_breakdown.get(split,{})
+            if origin:return cells.get(origin,{}).get(metric,0)
+            if metric=='known_source_photographs':return row.photograph_counts.get(split,0)
+            return sum(c.get(metric,0) for c in cells.values())
         for row in result.classes:
             diagnostic_count = self._diagnostic_count_for_row(row)
             synthetic_count = max(0, int(synthetic_by_symbol.get(str(row.symbol), 0) or 0))
@@ -982,20 +1007,41 @@ class _CharacterClassDistributionDialog:
                 tk.END,
                 values=(
                     row.symbol,
-                    row.train_count,
+                    count(row,'train'),
                     row.unique_train_plate_count,
                     _STATUS_LABELS.get(row.count_status, row.count_status),
                     _STATUS_LABELS.get(row.diversity_status, row.diversity_status),
                     target_count,
                     f"+{synthetic_count}" if synthetic_count > 0 else "0",
-                    row.val_count,
-                    row.test_count,
-                    row.total_count,
+                    count(row,'val'),
+                    count(row,'test'),
+                    ('—' if metric=='known_source_photographs' else sum(count(row,s) for s in ('train','val','test','unsplit'))),
                     _format_percent(row.train_share),
                     _STATUS_LABELS.get(status, status),
+                    getattr(self,'real_source_candidates',{}).get(row.symbol,{}).get('available_unused_real_sources','—'),
                 ),
                 tags=(_status_tag(status),),
             )
+
+    def _find_real_sources(self):
+        if self.result is None or getattr(self,'_candidate_busy',False):return
+        folder=filedialog.askdirectory(parent=self.window,title='Folder istniejących metadanych fotografii lub anotacji')
+        if not folder:return
+        self._candidate_busy=True
+        def work():
+            try:
+                from ..training.character_class_distribution import find_character_real_source_candidates
+                candidates=find_character_real_source_candidates(self.result.dataset_root,[folder])
+                error=None
+            except Exception as exc:candidates={};error=str(exc)
+            def finish():
+                self._candidate_busy=False
+                if error:messagebox.showerror('Nie odczytano kandydatów',error,parent=self.window)
+                else:
+                    self.real_source_candidates=candidates;self._fill_table(self.result)
+            try:self.window.after(0,finish)
+            except (RuntimeError,tk.TclError):pass
+        threading.Thread(target=work,daemon=True,name='mz-real-source-candidates').start()
 
     def _draw_chart(self) -> None:
         if self.chart is None:
@@ -1826,10 +1872,13 @@ class _CharacterClassDistributionDialog:
                 "planned_synthetic_train_images": max(0, int(getattr(plan, "planned_images", 0) or 0)),
                 "remaining_deficit_by_symbol": dict(getattr(plan, "predicted_deficit_after", {}) or {}),
                 "distribution": self.result.to_dict(),
+                'real_source_candidates':getattr(self,'real_source_candidates',{}),
+                'candidate_scope':'Propozycje z istniejących metadanych; pochodzenie i anotacje wymagają przeglądu.',
                 "augmentation_selection": plan.to_dict() if hasattr(plan, "to_dict") else {},
             }
             output = Path(selected)
             output.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            save_character_class_distribution_csv(self.result,output.with_suffix('.csv'))
         except Exception as exc:
             messagebox.showerror("Błąd eksportu rozkładu", str(exc), parent=self.window)
             return

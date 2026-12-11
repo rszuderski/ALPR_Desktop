@@ -3,11 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import tkinter as tk
+from tkinter import ttk
 from tkinter import messagebox
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..workflow_context import resolve_work_context
 from ..campaign_manager import CAMPAIGN
 from ..config import CONFIG
 from .z4_campaign_flow import return_to_campaign_from_step4
@@ -540,7 +542,7 @@ def refresh_step4_campaign_builder_inputs_ui(host: "TrainingTab"):
         source_provenance = _build_char_pz3_source_provenance(source_dataset)
 
         try:
-            project_name = str(CAMPAIGN.get_active_project_name() or "").strip() or "-"
+            project_name = str(resolve_work_context(host).project or "").strip() or "-"
         except Exception:
             project_name = "-"
         try:
@@ -708,7 +710,7 @@ def refresh_step4_campaign_builder_inputs_ui(host: "TrainingTab"):
     else:
         if route_manager != "pack":
             try:
-                host.step4_route_panel_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8), before=host.step4_mode_right_host)
+                host.step4_route_panel_frame.pack(side=tk.LEFT, fill=tk.Y, before=host.step4_mode_right_host)
             except Exception:
                 pass
 
@@ -1032,20 +1034,17 @@ def refresh_step4_training_inputs_mode_ui(host: "TrainingTab"):
         bool(vm.show_dataset_section),
         fill=tk.X,
         pady=(0, host._train_left_section_gap),
-        before=scope_hint,
+        before=getattr(host,'train_base_shell',None),
     )
     if dataset_title is not None:
         try:
-            if not bool(vm.show_dataset_section):
-                dataset_title.pack_forget()
-            elif not str(dataset_title.winfo_manager()):
-                dataset_title.pack(anchor=tk.W, fill=tk.X)
+            dataset_title.pack_forget()
         except Exception:
             pass
     show_dataset_section = bool(vm.show_dataset_section)
 
-    _set_pack_visible(dataset_intro, bool(vm.show_dataset_section), anchor=tk.W, fill=tk.X, pady=(0, 8), after=dataset_title)
-    _set_pack_visible(dataset_variant_row, bool(vm.show_dataset_section), fill=tk.X, pady=(4, 8), after=dataset_intro)
+    _set_pack_visible(dataset_intro, False)
+    _set_pack_visible(dataset_variant_row, bool(vm.show_dataset_section), fill=tk.X, pady=(4, 8))
     _set_pack_visible(dataset_selected_path, bool(vm.show_dataset_section), anchor=tk.W, fill=tk.X)
     _set_pack_visible(dataset_hint, False, anchor=tk.W, fill=tk.X, pady=(4, 4))
     _set_pack_visible(
@@ -1079,10 +1078,7 @@ def refresh_step4_training_inputs_mode_ui(host: "TrainingTab"):
         if bool(vm.in_campaign)
         else "Od tego modelu zacznie się trening na wybranym datasecie."
     )
-    base_caption_text = (
-        "Wybierz model, od którego zacznie się nowy run. "
-        "To nie jest jeszcze wynik bramki."
-    )
+    base_caption_text = "Wagi startowe nowego treningu. Wznowienie jest osobną akcją w historii."
     host._set_training_widget_text(base_caption, base_caption_text)
 
     if base_combo is not None:
@@ -1096,7 +1092,7 @@ def refresh_step4_training_inputs_mode_ui(host: "TrainingTab"):
             if not bool(vm.show_custom_model):
                 custom_row.pack_forget()
             elif not str(custom_row.winfo_manager()):
-                custom_row.pack(fill=tk.X, pady=2, after=base_combo)
+                custom_row.pack(fill=tk.X, pady=2, after=getattr(host,'training_model_choice_row',base_combo))
         except Exception:
             pass
 
@@ -1166,6 +1162,111 @@ def _step4_route_panel_copy(campaign_active: bool) -> dict[str, str]:
     }
 
 
+def _step4_route_surface_colors(host):
+    palette = host.app.palette
+    panel = palette['panel']
+    mode = str(getattr(host, '_step4_dataset_mode', 'char'))
+    selected = bool(getattr(host, '_step4_route_selected', False))
+    accent = palette['accent'] if mode == 'plate' else palette['success']
+    surface = palette.get('surface_info' if mode == 'plate' else 'surface_success', panel)
+    return (blend_hex_colors(surface, panel, .62) if selected else panel,
+            accent if selected else palette.get('panel_border', palette['border']))
+
+
+def layout_step4_route_surface(host):
+    """Paint the tab/content contour around the existing, stationary widgets."""
+    if not hasattr(host, '_step4_route_surface_items') or getattr(host, '_step4_route_layout_active', False):
+        return
+    host._step4_route_layout_active = True
+    try:
+        left, right = host.step4_route_panel_frame, host.step4_mode_right_host
+        palette = host.app.palette
+        fill, edge = _step4_route_surface_colors(host)
+        width, rw, rh = left.winfo_width(), right.winfo_width(), right.winfo_height()
+        if min(width, rw, rh) < 2:
+            return
+        left.configure(bg=palette['panel'], highlightthickness=0)
+        right.configure(bg=fill)
+        left.itemconfigure(host._step4_route_intro_window, width=width - 12)
+        host.step4_route_intro_lbl.configure(wraplength=width - 40)
+        for widgets in host._step4_route_choice_cards.values():
+            widgets['desc'].configure(wraplength=width - 40)
+        y = host.step4_route_intro_host.winfo_reqheight() + 10
+        height = max(w['frame'].winfo_reqheight() for w in host._step4_route_choice_cards.values()) + 2
+        selected = bool(getattr(host, '_step4_route_selected', False))
+        mode = str(getattr(host, '_step4_dataset_mode', 'char'))
+        gap = None
+        for key, widgets in host._step4_route_choice_cards.items():
+            active = selected and key == mode
+            bg = fill if active else palette['panel_alt']
+            border = edge if active else palette.get('panel_border', palette['border'])
+            polygon, line, window = host._step4_route_surface_items[key]
+            end = width if active else width - 12
+            left.coords(polygon, 0, y, end, y, end, y + height, 0, y + height)
+            left.itemconfigure(polygon, fill=bg)
+            # The active edge is open towards the right panel, like a native tab.
+            points = [end - 1, y, 0, y, 0, y + height, end - 1, y + height]
+            if not active:
+                points += [end - 1, y]
+            left.coords(line, *points); left.itemconfigure(line, fill=border)
+            left.coords(window, 1, y + 1)
+            left.itemconfigure(window, width=width - 14, height=height - 1)
+            if active:
+                gap = (y, y + height)
+            y += height + 12
+        right.itemconfigure(host._step4_mode_body_window, width=rw - 2, height=rh - 2)
+        main, upper = host._step4_mode_outline_items
+        # A hidden route selector (locked campaign route) has a complete contour.
+        if gap and left.winfo_manager() == 'pack':
+            a, b = min(rh - 1, gap[0]), min(rh - 1, gap[1])
+            right.coords(main, 0, 0, rw - 1, 0, rw - 1, rh - 1, 0, rh - 1, 0, b)
+            right.coords(upper, 0, a, 0, 0)
+            right.itemconfigure(upper, state='normal')
+        else:
+            right.coords(main, 0, 0, rw - 1, 0, rw - 1, rh - 1, 0, rh - 1, 0, 0)
+            right.itemconfigure(upper, state='hidden')
+        for item in (main, upper):right.itemconfigure(item, fill=edge)
+    finally:
+        host._step4_route_layout_active = False
+
+
+def style_step4_route_surface(host):
+    if not hasattr(host, '_step4_route_surface_items'):
+        return
+    palette = host.app.palette
+    fill, edge = _step4_route_surface_colors(host)
+    style = ttk.Style(host.frame)
+    # Derive local styles from their current bases: field/button/state styling
+    # remains native, and no global TFrame/TLabel palette is modified.
+    def visit(widget):
+        kind = widget.winfo_class()
+        if kind in ('TFrame', 'TLabel', 'TLabelframe', 'TCheckbutton', 'TRadiobutton'):
+            base = getattr(widget, '_step4_route_base_style', None)
+            if base is None:
+                base = str(widget.cget('style') or kind)
+                widget._step4_route_base_style = base
+            name = 'Step4Route.' + base
+            style.configure(name, background=fill)
+            if kind == 'TLabelframe':
+                style.configure(name + '.Label', background=fill, foreground=palette['fg'])
+            widget.configure(style=name)
+        for child in widget.winfo_children():visit(child)
+    host.step4_mode_body.configure(bg=fill)
+    visit(host.step4_mode_body)
+    style.configure('Step4Route.Step4RouteHeader.TLabelframe', borderwidth=0, relief='flat')
+    # The containing form already has a shared perimeter. Keep only the inner
+    # functional sections, not another frame around the whole scrolling form.
+    for form in (getattr(host, 'ds_creator_frame', None), getattr(host, 'ds_split_frame', None)):
+        if form is not None:
+            style.configure(str(form.cget('style')), borderwidth=0, relief='flat')
+    host.ds_mode_canvas.configure(bg=fill)
+    host.step4_route_intro_host.configure(bg=palette['panel'])
+    host.step4_route_choice_frame.configure(bg=palette['panel'], fg=palette['fg'])
+    style.configure('Step4RouteIntro.TLabel', background=palette['panel'], foreground=palette['muted'])
+    host.step4_route_intro_lbl.configure(style='Step4RouteIntro.TLabel')
+    layout_step4_route_surface(host)
+
+
 def refresh_step4_route_choice_cards(host: "TrainingTab"):
     cards = getattr(host, "_step4_route_choice_cards", {})
     if not cards:
@@ -1183,7 +1284,7 @@ def refresh_step4_route_choice_cards(host: "TrainingTab"):
     surface_info = palette.get("surface_info", panel_alt)
     surface_success = palette.get("surface_success", panel_alt)
 
-    campaign_active = bool(CAMPAIGN.get_active_project_name())
+    campaign_active = bool(resolve_work_context(host).project)
     copy = _step4_route_panel_copy(campaign_active)
     try:
         frame = getattr(host, "step4_route_choice_frame", None)
@@ -1210,7 +1311,7 @@ def refresh_step4_route_choice_cards(host: "TrainingTab"):
     for card_mode, widgets in cards.items():
         is_active = bool(route_selected and card_mode == mode)
         accent_color = accent if card_mode == "plate" else success
-        active_bg = surface_info if card_mode == "plate" else surface_success
+        active_bg = blend_hex_colors(surface_info if card_mode == "plate" else surface_success, panel_bg, .62)
         card_bg = active_bg if is_active else panel_alt
         card_border = accent_color if is_active else border
         title_fg = accent_color if is_active else fg
@@ -1261,6 +1362,8 @@ def refresh_step4_route_choice_cards(host: "TrainingTab"):
                 )
         except Exception:
             pass
+
+    style_step4_route_surface(host)
 
 
 def _schedule_step4_mode_deferred_refresh(host: "TrainingTab"):
@@ -1341,7 +1444,7 @@ def refresh_step4_dataset_mode_ui(host: "TrainingTab", *, lightweight: bool = Fa
 
     vm = host._get_step4_dataset_workflow_view_model()
     mode = getattr(host, "_step4_dataset_mode", "char")
-    campaign_active = bool(CAMPAIGN.get_active_project_name())
+    campaign_active = bool(resolve_work_context(host).project)
     route_selected = bool(getattr(host, "_step4_route_selected", False))
     locked_target = host._get_locked_campaign_training_target()
     route_locked = campaign_active and locked_target in ("char", "plate")
@@ -1517,7 +1620,7 @@ def refresh_step4_campaign_navigation_ui(host: "TrainingTab"):
     try:
         active_target = str(host.get_campaign_training_target() or "").strip().lower()
         show_dataset_adjust_cta = bool(
-            CAMPAIGN.get_active_project_name()
+            resolve_work_context(host).project
             and active_target in {"char", "plate"}
             and bool(getattr(host, "_step4_train_unlocked", False))
         )
@@ -1571,7 +1674,7 @@ def accept_training_input_context(
     select_training: bool = False,
 ) -> bool:
     mode = _normalize_training_context_target(target or getattr(host, "_step4_dataset_mode", "char"))
-    campaign_active = bool(CAMPAIGN.get_active_project_name())
+    campaign_active = bool(resolve_work_context(host).project)
     locked_target = host._get_locked_campaign_training_target()
     if campaign_active and locked_target in ("char", "plate"):
         mode = locked_target
@@ -1694,7 +1797,7 @@ def mark_step4_dataset_ready(
     except Exception:
         pass
 
-    if dataset_text and CAMPAIGN.get_active_project_name():
+    if dataset_text and resolve_work_context(host).project:
         try:
             root = Path(dataset_text)
             if root.is_file() and root.name.lower() == "data.yaml":
@@ -1786,7 +1889,7 @@ def mark_step4_dataset_ready(
         except Exception:
             pass
 
-    if target == "plate" and dataset_text and CAMPAIGN.get_active_project_name():
+    if target == "plate" and dataset_text and resolve_work_context(host).project:
         try:
             remember_source = getattr(host, "_remember_campaign_plate_training_source", None)
             if callable(remember_source):
@@ -1856,7 +1959,7 @@ def set_step4_dataset_mode(host: "TrainingTab", mode: str, *, show_locked_messag
         previous_mode = "char"
     route_changed = mode != previous_mode
     clear_dataset_for_route_change = False
-    campaign_active = bool(CAMPAIGN.get_active_project_name())
+    campaign_active = bool(resolve_work_context(host).project)
     mode_name = "tor treningu" if campaign_active else "typ datasetu"
 
     if route_changed:
@@ -2022,7 +2125,7 @@ def set_step4_dataset_mode(host: "TrainingTab", mode: str, *, show_locked_messag
 
 
 def step4_dataset_go_next(host: "TrainingTab"):
-    if CAMPAIGN.get_active_project_name() and not getattr(host, "_step4_train_unlocked", False):
+    if resolve_work_context(host).project and not getattr(host, "_step4_train_unlocked", False):
         return
 
     try:
@@ -2051,7 +2154,7 @@ def step4_dataset_go_next(host: "TrainingTab"):
     except Exception:
         pass
 
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(host).project:
         try:
             if getattr(host, "_step4_campaign_finish_ready", False):
                 host._guide_step4_finish_action()
@@ -2062,7 +2165,7 @@ def step4_dataset_go_next(host: "TrainingTab"):
 
 
 def step4_dataset_go_back(host: "TrainingTab"):
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(host).project:
         return_to_campaign_from_step4(host)
         return
 
@@ -2072,7 +2175,7 @@ def step4_dataset_go_back(host: "TrainingTab"):
 
 
 def step4_train_go_back(host: "TrainingTab"):
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(host).project:
         try:
             return_to_campaign_from_step4(host)
             return
@@ -2208,6 +2311,9 @@ def resolve_step4_guidance_frame(host: "TrainingTab", attr_name: str):
 
 
 def set_step4_emphasis(host: "TrainingTab", frame_attr: str, enabled: bool, color: str = "#f39c12"):
+    if frame_attr == 'step4_route_panel_frame' and hasattr(host, '_step4_route_surface_items'):
+        layout_step4_route_surface(host)
+        return
     frame = resolve_step4_guidance_frame(host, frame_attr)
     if frame is not None:
         try:
@@ -2241,14 +2347,14 @@ def clear_step4_guidance(host: "TrainingTab"):
 
 
 def guide_step4_route_selection(host: "TrainingTab"):
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(host).project:
         return
     clear_step4_guidance(host)
     set_step4_emphasis(host, "step4_route_panel_frame", True)
 
 
 def guide_step4_builder_action(host: "TrainingTab"):
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(host).project:
         return
     clear_step4_guidance(host)
     frame_attr = "btn_step4_create_frame" if host._step4_dataset_mode == "plate" else "btn_step4_split_frame"
@@ -2256,21 +2362,21 @@ def guide_step4_builder_action(host: "TrainingTab"):
 
 
 def guide_step4_next_action(host: "TrainingTab"):
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(host).project:
         return
     clear_step4_guidance(host)
     set_step4_emphasis(host, "btn_step4_next_frame", True)
 
 
 def guide_step4_training_action(host: "TrainingTab"):
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(host).project:
         return
     clear_step4_guidance(host)
     set_step4_emphasis(host, "btn_step4_start_train_frame", True)
 
 
 def guide_step4_finish_action(host: "TrainingTab"):
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(host).project:
         return
     clear_step4_guidance(host)
     set_step4_emphasis(host, "btn_step4_train_back", True)

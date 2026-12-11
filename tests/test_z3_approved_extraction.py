@@ -162,6 +162,7 @@ def test_t05_entry_ignores_ready_but_unfiltered_xml_before_preview_reuse(data, m
         get_iteration_image_source_dir=lambda iteration:images,get_project_state_dir=lambda:root/'state',
         list_plate_approved_entries=lambda:entries)
     monkeypatch.setattr(flow,'CAMPAIGN',campaign)
+    monkeypatch.setattr('auto_annotation_tool.campaign_manager.CAMPAIGN',campaign)
     class EntryChecked(BaseException):
         pass
     def check(xml, folder):
@@ -219,6 +220,10 @@ def test_real_crop_worker_uses_only_approved_geometry_and_gt(data, monkeypatch):
     host._write_extract_source_manifest = lambda run_dir,**kw:sources.write_extract_source_manifest(host,run_dir,**kw)
     seed = {"source_image":str(images/"BI360FE.jpg"),"source_plate_index":1,"source_bbox":[30,60,65,70],
             "characters":[{"character":"B","bbox":[1,2,10,20],"method":"manual"}],"status":"edited"}
+    from auto_annotation_tool.rectification.plate_rectifier import PlateRectifier
+    import hashlib
+    seed['image_preparation']=dict(PlateRectifier.mz_geometry([[30,60],[65,60],[65,70],[30,70]],(100,100)),
+        rectification_applied=True,source_file_sha256=hashlib.sha256((images/'BI360FE.jpg').read_bytes()).hexdigest())
     wrong_seed = {"source_image":str(images/"BI360FE.jpg"),"source_plate_index":0,"source_bbox":[5,5,95,95],
                   "characters":[{"character":"X","bbox":[1,1,20,20]}]}
     host._campaign_step3_reextract_seed_metadata = {
@@ -229,8 +234,10 @@ def test_real_crop_worker_uses_only_approved_geometry_and_gt(data, monkeypatch):
     host._recalculate_preview_statuses_in_metadata = lambda data:data
     host._merge_reextract_seed_metadata_into_preview = lambda run_dir,**kw:records.merge_reextract_seed_metadata_into_preview(host,run_dir,**kw)
     campaign = SimpleNamespace(get_project_state_dir=lambda:root/"state",list_plate_approved_entries=lambda:entries,
-                               get_active_project_name=lambda:"test",get_iteration_target=lambda:"char",set_step3_preview_dir=Mock())
+                               get_active_project_name=lambda:"test",get_current_iteration_num=lambda:1,
+                               get_iteration_target=lambda:"char",set_step3_preview_dir=Mock())
     monkeypatch.setattr(extraction,"CAMPAIGN",campaign)
+    monkeypatch.setattr('auto_annotation_tool.campaign_manager.CAMPAIGN',campaign)
     monkeypatch.setattr(extraction,"_campaign_step3_context_active",lambda h:True)
     monkeypatch.setattr(extraction,"collect_image_resource_gt_pack_paths",lambda *a,**kw:[])
     monkeypatch.setattr(extraction,"ExtractionProgress",lambda *a:SimpleNamespace(publish=Mock(),close=Mock()))

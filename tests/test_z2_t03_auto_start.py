@@ -105,9 +105,11 @@ def test_t03_navigation_defers_preview_and_does_not_scan_sources_twice(tmp_path,
     campaign.get_iteration_image_source_dir.return_value = tmp_path
     campaign.get_global_model.return_value = ""
     monkeypatch.setattr(navigation, "CAMPAIGN", campaign)
+    monkeypatch.setattr("auto_annotation_tool.campaign_manager.CAMPAIGN", campaign)
     tab = Mock()
     tab.open_campaign_step2_entry.return_value = {"ok": True, "reused_loaded_run": True}
     app = Mock(tabs={"annotation": tab})
+    app.campaign_free_mode = False
     app._get_selected_tab_key.return_value = "annotation"
     jobs = []
     host = SimpleNamespace(app=app, frame=SimpleNamespace(after=lambda delay, cb: jobs.append(cb)),

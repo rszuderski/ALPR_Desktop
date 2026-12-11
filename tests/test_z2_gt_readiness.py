@@ -14,8 +14,10 @@ def plate(gt=None):
 
 
 def entry(key, image, plates):
+    import hashlib
     return {
         "entry_key": key,
+        "source_image_id": 'img-sha256-'+hashlib.sha256(key.encode()).hexdigest(),
         "image_name": image,
         "plates": plates,
     }

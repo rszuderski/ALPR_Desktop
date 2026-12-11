@@ -30,6 +30,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageTk
 
+from ..workflow_context import resolve_work_context
 from ..annotators.runtime_factory import (
     create_combined_plate_annotator,
     create_plate_annotator,
@@ -93,328 +94,43 @@ YOLO = None
 
 
 def _start_plate_dataset_export(self):
-    if not self._ensure_preview_edits_saved("eksport datasetu tablic"):
-        return
+    """Forward the current approved source; all new splits are created by Z4."""
+    if self.is_processing or not self._ensure_preview_edits_saved("przejście do Z4"):
+        return False
+    try:
+        if self._is_free_mode_session_context():
+            run_dir = self._get_preferred_annotation_run_dir(require_xml=True)
+            if run_dir is None:
+                raise ValueError("Nie ma zapisanych anotacji. Otwórz fotografie i oznacz tablice w Z2.")
+            images_dir = self._resolve_step3_images_dir_from_z2_run(run_dir)
+            approved = self._prepare_approved_step3_source_from_z2_run(run_dir, images_dir)
+            if approved is None:return False
+            xml_path = Path(approved) / 'annotations.xml'
+        else:
+            source = self._build_campaign_plate_approved_export_source()
+            if not source:raise ValueError("Brak zatwierdzonego materiału kampanii. Zatwierdź anotacje w Z2.")
+            xml_path, images_dir = Path(source['xml_path']), Path(source['images_dir'])
+        from ..cvat_tools.source_resolver import resolve_xml_images
+        source = resolve_xml_images(xml_path, [images_dir])
+        if not source or not source['matched'] or source['missing_count']:
+            raise ValueError("Nie znaleziono kompletu fotografii dla zatwierdzonych anotacji.")
+        self.app.open_controlled_tab('training')
+        training = self.app.tabs['training']
+        ensure = getattr(training, 'ensure_visible_layout_ready', None)
+        if callable(ensure):ensure(force=True)
+        training._set_step4_dataset_mode('plate')
+        training._set_creator_source_mode('xml')
+        training.cvat_images_var.set(str(source['images_dir']))
+        training.cvat_xml_var.set(str(xml_path))
+        training._cvat_resolved_source = source
+        training.main_nb.select(training.tab_dataset)
+        training._refresh_dataset_creator_cta_state()
+        self.app.update_status(f"Z4: przekazano {source['matched']} fotografii z zatwierdzonymi anotacjami. Podział ustawisz w PZ1.")
+        return True
+    except (OSError, ValueError) as exc:
+        messagebox.showerror('Nie można przekazać materiału do Z4', str(exc), parent=self.frame.winfo_toplevel())
+        return False
 
-    campaign_approved_source = {}
-    if not self._is_free_mode_session_context():
-        try:
-            campaign_approved_source = self._build_campaign_plate_approved_export_source()
-        except Exception as e:
-            logger.debug(f"Nie udało się przygotować ApprovedSet tablic do eksportu: {e}")
-            campaign_approved_source = {}
-
-    run_dir_value = str(self.plate_dataset_run_var.get() or "").strip()
-    images_dir_value = str(self.plate_dataset_images_var.get() or "").strip()
-
-    export_source_kind = "z2_run_export"
-    allowed_export_image_names: set[str] | None = None
-    if campaign_approved_source:
-        run_dir = Path(campaign_approved_source["run_dir"])
-        images_dir = Path(campaign_approved_source["images_dir"])
-        xml_path = Path(campaign_approved_source["xml_path"])
-        export_source_kind = "campaign_approved_set"
-    else:
-        if not run_dir_value:
-            return messagebox.showerror("Brak runu anotacji", "Wskaz folder runu anotacji Z2 zawierajacy annotations.xml.")
-        if not images_dir_value:
-            return messagebox.showerror("Brak obrazów", "Wskaż folder obrazów, na których powstał wybrany run anotacji.")
-
-        run_dir = self._resolve_safe_annotation_run_dir(run_dir_value, require_xml=True)
-        images_dir = Path(images_dir_value)
-
-        if run_dir is None:
-            return messagebox.showerror(
-                "Błędny run anotacji",
-                "Wybrany folder runu anotacji musi lezec w aktywnym workspace Z2 i zawierac annotations.xml.",
-            )
-        if not images_dir.exists() or not images_dir.is_dir():
-            return messagebox.showerror("Brak obrazów", "Wybrany folder obrazów nie istnieje.")
-
-        xml_path = run_dir / "annotations.xml"
-
-    if export_source_kind == "z2_run_export":
-        approval_state = self._get_run_plate_strict_approved_state(run_dir)
-        min_dataset_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
-        approved_dataset_plates = int(approval_state.get("approved_plates", 0) or 0)
-        if (
-            self._is_free_mode_session_context()
-            and approved_dataset_plates < int(min_dataset_plates)
-        ):
-            self._warn_plate_dataset_export_requires_ok(approval_state)
-            self._refresh_step2_action_states()
-            self._refresh_free_mode_workflow_ui()
-            return
-        if not approval_state.get("ok"):
-            self._warn_plate_dataset_export_requires_ok(approval_state)
-            self._refresh_step2_action_states()
-            self._refresh_free_mode_workflow_ui()
-            return
-
-        allowed_export_image_names = set(approval_state.get("approved_filenames") or set())
-        if not allowed_export_image_names:
-            self._warn_plate_dataset_export_requires_ok(approval_state)
-            self._refresh_step2_action_states()
-            self._refresh_free_mode_workflow_ui()
-            return
-
-    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir = self._get_plate_dataset_base_dir() / f"Plates_Z2_{run_dir.name}_{timestamp}"
-    self.plate_dataset_out_var.set(str(out_dir))
-    self.plate_export_progress_var.set(0.0)
-    self._dataset_export_completed = False
-    self.export_plate_dataset_btn.configure(state=tk.DISABLED)
-    self._set_plate_export_status("Rozpoczynam eksport datasetu YOLO Pose...", "success")
-    self._set_preview_processing_overlay(
-        True,
-        title="Trwa eksport datasetu YOLO Pose",
-        details="Lista i podgląd pozostają widoczne, ale są zablokowane do końca eksportu.",
-        cancel_visible=False,
-    )
-    self._update_preview_processing_overlay_progress(
-        pct=0.0,
-        current=0,
-        total=0,
-        filename="",
-        meta_text="0% | przygotowanie eksportu",
-    )
-
-    self._update_plate_dataset_ratio_labels()
-    train = max(0.0, min(1.0, float(self.plate_train_pct.get()) / 100.0))
-    val = max(0.0, min(1.0 - train, float(self.plate_val_pct.get()) / 100.0))
-    ratios = {
-        "train": train,
-        "val": val,
-        "test": max(0.0, 1.0 - train - val)
-    }
-
-    def worker():
-        try:
-            logger.info("=" * 50)
-            logger.info("START EKSPORTU DATASETU TABLIC (Z2 -> YOLO Pose)")
-            logger.info("=" * 50)
-            logger.info(f"Run: {run_dir}")
-            logger.info(f"Obrazy: {images_dir}")
-            logger.info(f"Output: {out_dir}")
-            if allowed_export_image_names is not None:
-                logger.info(f"Eksport ograniczony do statusu OK: {len(allowed_export_image_names)} obrazów.")
-            run_manifest = self._load_annotation_run_manifest(run_dir)
-            manual_stage_enabled = bool(
-                export_source_kind == "z2_run_export"
-                and
-                run_manifest.get("manual_xml_template", False)
-                and not self._is_free_mode_session_context()
-            )
-            stage_result = {
-                "enabled": manual_stage_enabled,
-                "ok": False,
-                "message": "",
-                "pending_count": 0,
-                "stage_images_total": 0,
-                "stage_images_dir": "",
-            }
-
-            self.dataset_creator.annotations = []
-            ok, msg, _ = self.dataset_creator.parse_cvat_xml(
-                xml_path,
-                allowed_image_names=allowed_export_image_names,
-            )
-            if not ok:
-                def finish_xml_error(message=msg):
-                    self._set_preview_processing_overlay(False)
-                    messagebox.showerror("Błędny XML", message)
-                    self._set_plate_export_status(message, "error")
-
-                self._post_to_ui(finish_xml_error)
-                return
-
-            def prog(current, total, image_name):
-                pct = (current / total) * 100 if total > 0 else 0
-                def update_export_progress():
-                    self.plate_export_progress_var.set(pct)
-                    self._update_preview_processing_overlay_progress(
-                        pct=pct,
-                        current=current,
-                        total=total,
-                        filename=image_name,
-                        meta_text=f"{int(round(pct))}% | eksport {current}/{total} obrazów",
-                    )
-                    self._set_plate_export_status(
-                        f"Eksport datasetu: {current}/{total} obrazow... ({image_name})",
-                        "success"
-                    )
-
-                self._post_to_ui(update_export_progress)
-
-            ok, msg, _ = self.dataset_creator.create_dataset(images_dir, out_dir, ratios, prog)
-            if not ok:
-                def finish_export_error(message=msg):
-                    self._set_preview_processing_overlay(False)
-                    messagebox.showerror("Błąd eksportu", message)
-                    self._set_plate_export_status(message, "error")
-
-                self._post_to_ui(finish_export_error)
-                return
-
-            try:
-                self._write_plate_dataset_source_manifest(
-                    out_dir,
-                    source_kind=export_source_kind,
-                    source_run_dir=run_dir,
-                    source_xml_path=xml_path,
-                    source_images_dir=images_dir,
-                )
-            except Exception as e:
-                logger.debug(f"Nie udalo sie zapisac manifestu zrodla datasetu tablic: {e}")
-
-            if manual_stage_enabled:
-                stage_source_image_paths = None
-                try:
-                    if self._get_campaign_iteration_manifest_image_count() > 0:
-                        stage_source_image_paths = self._get_campaign_iteration_manifest_image_paths(images_dir)
-                except Exception:
-                    stage_source_image_paths = None
-                stage_ok, stage_msg, stage_stats = self.dataset_creator.sync_pending_stage(
-                    images_dir,
-                    self._get_manual_plate_stage_dir(),
-                    source_image_paths=stage_source_image_paths,
-                )
-                stage_result["ok"] = bool(stage_ok)
-                stage_result["message"] = str(stage_msg or "").strip()
-                if isinstance(stage_stats, dict):
-                    stage_result["pending_count"] = int(stage_stats.get("pending_count", 0) or 0)
-                    stage_result["stage_images_total"] = int(stage_stats.get("stage_images_total", 0) or 0)
-                    stage_result["stage_images_dir"] = str(stage_stats.get("stage_images_dir") or "").strip()
-                if stage_ok:
-                    logger.info(stage_msg)
-                else:
-                    logger.warning(stage_msg)
-
-            logger.info(f"[OK] Dataset YOLO Pose gotowy: {out_dir}")
-
-            def finish_success():
-                self.plate_export_progress_var.set(100.0)
-                self._update_preview_processing_overlay_progress(
-                    pct=100.0,
-                    current=None,
-                    total=None,
-                    filename="",
-                    meta_text="100% | eksport zakończony",
-                )
-                self._set_preview_processing_overlay(False)
-                self._dataset_export_completed = True
-                stage_note = ""
-                stage_hint = ""
-                if stage_result.get("enabled"):
-                    pending_count = int(stage_result.get("pending_count", 0) or 0)
-                    stage_total = int(stage_result.get("stage_images_total", pending_count) or pending_count)
-                    stage_images_dir = str(stage_result.get("stage_images_dir") or "").strip()
-                    stage_rel = self._format_workspace_relative_path(stage_images_dir) if stage_images_dir else ""
-                    if stage_result.get("ok"):
-                        if pending_count > 0:
-                            stage_note = (
-                                f" Do stage oczekujacych trafilo {pending_count} nieoznaczonych zdjec. "
-                                f"Stage zawiera teraz {stage_total} obrazow: {stage_rel}."
-                            )
-                            stage_hint = (
-                                f" Stage oczekujacych zawiera teraz {stage_total} obrazow. "
-                                f"Do kolejnej rundy recznej anotacji wykorzystaj folder {stage_rel}."
-                            )
-                        else:
-                            stage_note = " Wszystkie zdjecia z tego zestawu maja juz oznaczone tablice."
-                            stage_hint = stage_note
-                    else:
-                        stage_note = f" Dataset powstal, ale stage oczekujacych nie zostal zaktualizowany: {stage_result.get('message')}"
-                        stage_hint = stage_note
-                next_step_text = (
-                    f"Dataset gotowy: {self._format_workspace_relative_path(out_dir)}. "
-                    "Możesz teraz przejść do [Z4], aby rozpocząć trening modelu tablic."
-                )
-                self._set_plate_export_status(
-                    next_step_text,
-                    "success"
-                )
-                if stage_note:
-                    self._set_plate_export_status(next_step_text + stage_note, "success")
-                self._refresh_manual_plate_stage_ui()
-                training_tab = getattr(getattr(self, "app", None), "tabs", {}).get("training")
-                dataset_preloaded = False
-                if training_tab is not None and hasattr(training_tab, "dataset_var"):
-                    try:
-                        training_tab.dataset_var.set(str(out_dir))
-                        if hasattr(training_tab, "_update_training_dataset_hint"):
-                            training_tab._update_training_dataset_hint()
-                        dataset_preloaded = True
-                    except Exception:
-                        pass
-                if dataset_preloaded:
-                    self._set_post_annotation_hint(
-                        "Dataset tablic jest już gotowy i został podstawiony w [Z4]. Możesz przejść do treningu modelu.",
-                        "success"
-                    )
-                if dataset_preloaded and stage_hint:
-                    self._set_post_annotation_hint(
-                        "Dataset tablic jest już gotowy i został podstawiony w [Z4]. Możesz przejść do treningu modelu."
-                        + stage_hint,
-                        "success"
-                    )
-                self._refresh_free_mode_workflow_ui()
-                self._queue_free_mode_session_save()
-
-                if self._is_free_mode_session_context():
-                    choice = self._prompt_post_z2_export_completion_action(out_dir)
-                    if choice == "training":
-                        self._open_step4_training_from_z2_export(out_dir)
-                    elif choice == "finish":
-                        self._clear_free_mode_route_selection()
-                    return
-
-                messagebox.showinfo(
-                    "Sukces",
-                    (
-                        "Dataset YOLO Pose został utworzony poprawnie.\n\n"
-                        f"{out_dir}\n\n"
-                        "Możesz teraz przejść do [Z4], aby rozpocząć trening modelu tablic."
-                        + ("\nŚcieżka datasetu została już podstawiona w Z4." if dataset_preloaded else "")
-                    )
-                )
-
-                if stage_result.get("enabled") and stage_result.get("ok") and str(stage_result.get("stage_images_dir") or "").strip():
-                    pending_count = int(stage_result.get("pending_count", 0) or 0)
-                    stage_total = int(stage_result.get("stage_images_total", pending_count) or pending_count)
-                    messagebox.showinfo(
-                        "Stage oczekujacych",
-                        (
-                            f"Do stage oczekujacych trafilo {pending_count} nieoznaczonych zdjec z tego zestawu.\n\n"
-                            f"Stage zawiera teraz lacznie {stage_total} obrazow.\n"
-                            f"{stage_result.get('stage_images_dir')}\n\n"
-                            "Ten folder mozesz wykorzystac pozniej jako kolejna pule do recznej anotacji."
-                        )
-                    )
-                elif stage_result.get("enabled") and not stage_result.get("ok") and str(stage_result.get("message") or "").strip():
-                    messagebox.showwarning(
-                        "Stage oczekujacych",
-                        stage_result.get("message"),
-                    )
-                self._refresh_free_mode_workflow_ui()
-                self._queue_free_mode_session_save()
-
-            self._post_to_ui(finish_success)
-        except Exception as e:
-            logger.error(f"Blad eksportu datasetu tablic: {e}")
-            def finish_critical_error(err=str(e)):
-                self._set_preview_processing_overlay(False)
-                messagebox.showerror("Krytyczny blad", err)
-                self._set_plate_export_status(
-                    f"Krytyczny blad eksportu: {err}",
-                    "error"
-                )
-
-            self._post_to_ui(finish_critical_error)
-        finally:
-            self._post_to_ui(self._refresh_step2_action_states)
-
-    threading.Thread(target=worker, daemon=True).start()
 
 def _prompt_z2_export_choice(self, state: dict) -> str | None:
     result: dict = {}
@@ -695,7 +411,8 @@ def _start_plate_annotation_package_export(self):
     scope_label = "tylko zatwierdzone [OK]" if approved_only else "wszystkie zapisane"
     export_root = Path(options.get("export_root") or self._get_plate_annotation_exports_base_dir())
     try:
-        annotations = [copy.deepcopy(ann) for ann in self._get_plate_annotation_export_annotations(run_dir)]
+        annotations = [copy.deepcopy(ann) for ann in self._get_plate_annotation_export_annotations(
+            run_dir, include_empty=not approved_only)]
     except Exception as e:
         return messagebox.showerror(
             "Eksport anotacji tablic",
@@ -850,11 +567,24 @@ def _start_plate_annotation_package_export(self):
             "annotation_scope": annotation_scope,
             "annotation_scope_label": scope_label,
             "exported_images": int(images_with_plates),
+            "xml_image_records": len(annotations),
+            "images_without_plate_annotations": len(annotations) - int(images_with_plates),
             "exported_plates": int(total_plates),
             "approved_images_in_source_run": int(approved_images),
             "approved_plates_in_source_run": int(approved_plates),
             "import_hint": "W E1 wybierz import anotacji tablic i wskaż plik annotations.xml z tego katalogu.",
         }
+        from ..ranking.scene_classification import carry_z2,inherit_z2
+        if include_images:
+            scene_binding=carry_z2(package_dir,[r[2] for r in resolved_images],[run_dir,compatible_images_dir])
+        else:
+            scene_binding=inherit_z2(package_dir,run_dir)
+            if not scene_binding and compatible_images_dir:scene_binding=inherit_z2(package_dir,compatible_images_dir)
+        if scene_binding:manifest_payload['scene_classification']=scene_binding
+        from ..input_collections import context,provenance
+        collection_manifest,_=context()
+        manifest_payload['input_collections']=dict(collection_manifest.get('input_collections',{}))
+        manifest_payload['photograph_collections']={str(getattr(ann,'filename','')):provenance(dict(plates=[dict(attributes=d.attributes or {}) for d in getattr(ann,'detections',[])])) for ann in annotations}
         manifest_path.write_text(
             json.dumps(manifest_payload, ensure_ascii=False, indent=2),
             encoding="utf-8",
@@ -868,6 +598,8 @@ def _start_plate_annotation_package_export(self):
                 f"Zakres anotacji: {scope_label}\n"
                 f"Obrazy dołączone do pakietu: {'tak' if include_images else 'nie'}\n"
                 f"Obrazy z anotacjami: {images_with_plates}\n"
+                f"Wszystkie rekordy image w XML: {len(annotations)}\n"
+                "Pusty rekord image nie jest automatyczną deklaracją NO_PLATES.\n"
                 f"Tablice: {total_plates}\n"
                 f"Status OK w runie źródłowym: {approved_images} obrazów / {approved_plates} tablic\n"
             ),
@@ -1160,7 +892,7 @@ def _refresh_plate_dataset_export_sources(self):
         try:
             from ..campaign_manager import CAMPAIGN
 
-            project_active = bool(CAMPAIGN.get_active_project_name()) and not self._is_free_mode_session_context()
+            project_active = bool(resolve_work_context(self).project) and not self._is_free_mode_session_context()
             if project_active:
                 candidate = self._resolve_safe_annotation_run_dir(CAMPAIGN.get_step2_staging_run())
                 if candidate is not None and self._annotation_run_matches_input(candidate, current_input_dir):
@@ -1200,7 +932,7 @@ def _refresh_plate_dataset_export_sources(self):
                 if approval_state.get("ok"):
                     skipped_images = max(0, total_images - approved_images)
                     if self._is_free_mode_session_context():
-                        min_dataset_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
+                        min_dataset_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
                         missing_dataset_plates = max(0, min_dataset_plates - approved_plates)
                         if missing_dataset_plates > 0:
                             self._set_plate_export_status(

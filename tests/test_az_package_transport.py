@@ -697,5 +697,33 @@ class AZPackageAppendTests(unittest.TestCase):
         )
 
 
+    def test_revision_merge_is_independent_of_package_order(self):
+        import copy,itertools
+        from auto_annotation_tool.registry.az_package_transport import append_az_package
+        from auto_annotation_tool.registry.pz2_append_materializer import materialize_az_append_to_preview
+        from auto_annotation_tool.registry.az_revision_store import AZRevisionStore
+        packages=[]
+        for char,trust,status,approved in [('P','auto','needs_fix',False),('E','historical_reference_validated','reference_validated',False),('M','historical_approval','perfect',True),('U','source_local','perfect',True)]:
+            entry=copy.deepcopy(self.crop_entry());entry['az']['payload']=self.az_payload(char)
+            entry['az']['payload']['status']=status;entry['az']['payload']['gold_state']['approved']=approved
+            entry['az'].update(trust_state=trust,source_status=status,payload_sha256=compute_az_payload_sha256(entry['az']['payload']))
+            self.write_package([entry]);packages.append(load_az_package(self.package_dir))
+        for number,order in enumerate(itertools.permutations(packages)):
+            project='PRJ-ORDER-'+str(number)
+            with self.db.transaction() as con:con.execute('INSERT INTO projects(project_id) VALUES(?)',(project,))
+            preview=self.root/('preview'+str(number));images=preview/'images';images.mkdir(parents=True)
+            (preview/'metadata.json').write_text('{}')
+            for package in order:
+                result=append_az_package(self.registry,package,target_project_id=project,iteration_num=1,target_artifact_dir=images)
+                materialize_az_append_to_preview(self.registry,package,preview_dir=preview,target_project_id=project,iteration_num=1,append_result=result)
+            with self.db.read_connection() as con:
+                binding=con.execute('SELECT crop_id FROM project_crop_az WHERE project_id=?',(project,)).fetchone()
+            selected=AZRevisionStore(self.db).get_project_az(project_id=project,crop_id=binding['crop_id'])
+            self.assertEqual(selected['payload']['characters'][0]['character'],'M')
+            metadata=json.loads((preview/'metadata.json').read_text('utf-8'))
+            self.assertEqual(next(iter(metadata.values()))['characters'][0]['character'],'M')
+        with self.db.read_connection() as con:self.assertEqual(con.execute('SELECT count(*) FROM az_revisions').fetchone()[0],4)
+
+
 if __name__ == "__main__":
     unittest.main()

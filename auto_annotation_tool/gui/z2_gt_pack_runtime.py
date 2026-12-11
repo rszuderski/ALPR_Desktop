@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from ..campaign_manager import CAMPAIGN
+from ..workflow_context import resolve_work_context
 from ..config import SESSION, logger
 from ..gt_pack import (
     ALPRGTPack,
@@ -27,6 +28,7 @@ from ..plate_ground_truth import (
     normalize_plate_layout_gt,
     set_plate_ground_truth,
     set_plate_layout_gt,
+    ground_truth_reference_metadata,
 )
 
 PRODUCER = "auto_annotation_tool.desktop.z2"
@@ -51,9 +53,9 @@ def _path_key(path):
 
 
 
-def _active_project_root() -> Path | None:
+def _active_project_root(host) -> Path | None:
     try:
-        name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        name = resolve_work_context(host).project
         root = CAMPAIGN.get_active_project_root_dir() if name else None
     except Exception:
         root = None
@@ -117,7 +119,7 @@ def _default_project_working_pack(
 
 
 def _load_mount_payload(host) -> dict:
-    project_root = _active_project_root()
+    project_root = _active_project_root(host)
     if project_root is not None:
         path = _mount_config_path(project_root)
         if path.exists():
@@ -170,7 +172,7 @@ def _load_mount_payload(host) -> dict:
 
 
 def _persist_mount_payload(host) -> None:
-    project_root = _active_project_root()
+    project_root = _active_project_root(host)
     sources = [
         Path(path)
         for path in list(
@@ -219,8 +221,8 @@ def _persist_mount_payload(host) -> None:
         logger.debug("Nie udało się zapisać mountów GT Pack: %s", exc)
 
 
-def _mount_context_key() -> str:
-    project_root = _active_project_root()
+def _mount_context_key(host=None) -> str:
+    project_root = _active_project_root(host)
     if project_root is None:
         return "free"
     return f"project:{_path_key(project_root)}"
@@ -234,7 +236,7 @@ def _ensure_mount_config_loaded(host) -> None:
     Explicit values injected before the first load remain authoritative, while a
     context switch always reloads the proper project/session payload.
     """
-    context_key = _mount_context_key()
+    context_key = _mount_context_key(host)
     loaded = bool(getattr(host, "_z2_gt_mount_config_loaded", False))
     loaded_key = str(getattr(host, "_z2_gt_mount_context_key", "") or "")
     # Backward compatibility: callers/tests from the pre-context runtime may
@@ -373,7 +375,7 @@ def get_working_gt_pack_path(
         )
     if explicit is None:
         explicit = _default_project_working_pack(
-            _active_project_root()
+            _active_project_root(host)
         )
         if explicit is not None:
             host._z2_gt_working_pack_path = str(explicit)
@@ -425,7 +427,7 @@ def set_gt_pack_mounts(
         else ""
     )
     host._z2_gt_mount_config_loaded = True
-    host._z2_gt_mount_context_key = _mount_context_key()
+    host._z2_gt_mount_context_key = _mount_context_key(host)
     invalidate_gt_pack_status_cache(host)
     if persist:
         _persist_mount_payload(host)
@@ -659,6 +661,7 @@ def _pack_gt_state(pack, plate_id):
     return {
         "kind": "set",
         "text": text,
+        "reference_metadata": dict(state.get('reference_metadata') or {}),
         "source": source or GROUND_TRUTH_SOURCE_MANUAL_Z2,
         "revision_ids": revision_ids,
         "state": state,
@@ -721,10 +724,12 @@ def _resolve_same_plate_across_packs(mounted, *, image_id, plate_id):
     operation, text = next(iter(semantic))
     source = ""
     revision_ids = []
+    reference_metadata={}
     if operation == "set":
         for item in observations:
             if item.get("kind") == "set" and item.get("text") == text:
                 source = str(item.get("source") or "").strip()
+                reference_metadata.update(item.get('reference_metadata') or {})
                 revision_ids.extend(item.get("revision_ids", []) or [])
 
     return {
@@ -733,6 +738,7 @@ def _resolve_same_plate_across_packs(mounted, *, image_id, plate_id):
         "kind": operation,
         "text": text,
         "source": source or GROUND_TRUTH_SOURCE_MANUAL_Z2,
+        "reference_metadata": reference_metadata,
         "revision_ids": sorted(set(str(v) for v in revision_ids if str(v))),
         "observations": observations,
     }
@@ -1157,6 +1163,7 @@ def restore_gt_for_annotation(host, ann):
                         or GROUND_TRUTH_SOURCE_MANUAL_Z2
                     ),
                 )
+                attributes.update(resolved.get('reference_metadata') or {})
                 report["restored"] += 1
                 report["changed"] = True
         elif kind == "clear" and local_gt:
@@ -1342,6 +1349,7 @@ def _sync_item_to_pack(item):
                 text,
                 source=source,
                 producer=PRODUCER,
+                reference_metadata=item.get('reference_metadata'),
             )
         else:
             return {"ok": False, "reason": "invalid_operation"}
@@ -1408,6 +1416,7 @@ def prepare_plate_gt_sync_item(host, ann, det, requested_text):
         "field": "ground_truth", "operation": "set" if normalized else "clear",
         "text": normalized, "layout": get_plate_layout_gt(attributes, default=""),
         "source": str(attributes.get("ground_truth_source") or GROUND_TRUTH_SOURCE_MANUAL_Z2),
+        "reference_metadata": ground_truth_reference_metadata(attributes),
     }
 
 
@@ -1485,6 +1494,7 @@ def sync_plate_gt_after_xml_save(
         "field": "ground_truth",
         "operation": operation,
         "text": normalized,
+        "reference_metadata": ground_truth_reference_metadata(attributes),
         "layout": get_plate_layout_gt(attributes, default=""),
         "source": str(
             attributes.get("ground_truth_source")

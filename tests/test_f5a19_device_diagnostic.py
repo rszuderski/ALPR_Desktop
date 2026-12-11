@@ -4,6 +4,7 @@ Original F16/F18 files are read-only. Positive DEVICE archives are explicitly
 labelled SYNTHETIC_FORMAT_FIXTURE and DEVICE_RUN=NOT_RUN in their provenance.
 """
 from pathlib import Path
+from _private_test_data import private_test_path
 from dataclasses import replace
 import copy
 import hashlib
@@ -17,9 +18,9 @@ from auto_annotation_tool.ranking.mobile_package_experiments import read_mobile_
 from auto_annotation_tool.ranking.mobile_human_review import MobileReviewSession
 from auto_annotation_tool.ranking import mobile_mz_input_evidence as mz
 
-PROOF = Path(r'C:\Users\48572\Desktop\plan\F5A_19_DESKTOP_DEVICE_DOWODY_20261106')
-F16 = Path(r'C:\Users\48572\AndroidStudioProjects\ALPR_v1\app\build\f5a16_mz_scope_0a92f7c3')
-F18 = Path(r'C:\Users\48572\AndroidStudioProjects\ALPR_v1\app\build\f5a18_mz_purpose_c7e14b90')
+PROOF = private_test_path('F5A_19_DESKTOP_DEVICE_DOWODY_20261106')
+F16 = private_test_path('f5a16_mz_scope_0a92f7c3')
+F18 = private_test_path('f5a18_mz_purpose_c7e14b90')
 FORMATS = json.loads((PROOF / 'format_fixture_inventory.json').read_text(encoding='utf-8'))
 ORIGINALS = {r['name']: r for r in json.loads((F18 / 'fixture_inventory.json').read_text(encoding='utf-8'))}
 EXPECTED_F18 = {r['name']: ('INVALID' if r['expected'] == 'REJECT' else r['expected'])

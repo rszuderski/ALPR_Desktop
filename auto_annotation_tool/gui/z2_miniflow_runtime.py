@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Z2 miniflow and route runtime extracted from tab_annotation.py."""
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import json
@@ -1862,7 +1864,7 @@ def _return_to_campaign_wizard(self):
     except Exception:
         return
 
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return
 
     try:
@@ -1936,7 +1938,7 @@ def _return_to_campaign_wizard(self):
         or ""
     ).strip().upper()
     repair_origin_gate_id = campaign_gate_id_for_edge(repair_origin_edge_key, repair_origin_gate_id)
-    if graph_gate_id == "T04" and repair_origin_gate_id == "T06":
+    if graph_gate_id in {"T04", "T06"} and repair_origin_gate_id == "T06":
         stage_num = 4
         stage_label = "E4T / T06"
         return_edge_key = "e4_to_e1"
@@ -2000,7 +2002,7 @@ def _return_to_campaign_wizard(self):
     t05_promotion_result = z2_workflow_methods._promote_campaign_t05_ok_to_approved_pool_before_return(self)
     if bool(t05_promotion_result.get("abort")):
         return
-    if graph_gate_id == "T04" and repair_origin_gate_id == "T06":
+    if graph_gate_id in {"T04", "T06"} and repair_origin_gate_id == "T06":
         try:
             from datetime import datetime as _datetime
             now = _datetime.now().isoformat(timespec="seconds")
@@ -2362,7 +2364,7 @@ def _return_to_campaign_t02_at_review(self, CAMPAIGN, graph_context: dict) -> bo
                 self._promote_run_to_campaign_plate_approved_set(
                     run_dir,
                     force_parse_xml=False,
-                    project_name=str(CAMPAIGN.get_active_project_name() or "").strip() or None,
+                    project_name=str(resolve_work_context(self).project or "").strip() or None,
                 )
                 or {}
             )

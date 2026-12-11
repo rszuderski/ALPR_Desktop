@@ -13,11 +13,37 @@ from ..annotators.plate_model_contract import plate_class_ids
 from .web_slim_scrollbar import WebSlimScrollbar, blend_hex_colors
 
 
-def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | None = None) -> dict | None:
+def registered_plate_models():
+    """Use the same model directories and metadata reader as the Z1 catalog."""
+    from ..config import CONFIG
+    from .campaign_step1_assets import _summarize_project_start_model_candidate
+    from .model_display import build_model_display_ref
+    paths={}
+    roots=list(CONFIG.get_model_search_dirs('plate'))
+    # The application's original workspace may hold historical runs even when
+    # the active research project uses a different workspace.
+    original=Path(__file__).resolve().parents[2]/'Workspace'
+    roots.extend([original/'6_models',original/'5_training_runs/plates'])
+    for root in roots:
+        if Path(root).is_dir():
+            for path in Path(root).rglob('*.pt'):paths.setdefault(str(path.resolve()),Path(root))
+    rows=[]
+    for path,root in paths.items():
+        row=_summarize_project_start_model_candidate(None,Path(path),'plate',root)
+        ref=build_model_display_ref(path,target_hint='plate')
+        identity=row['identity'] if row.get('status')=='Pasuje' else 'typ do sprawdzenia po wyborze'
+        row['label']=f"{ref.id} · {identity} · {Path(path).name}"
+        rows.append(row)
+    return sorted(rows,key=lambda row:(not row['target_match'],row['label']))
+
+
+def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | None = None, configure_only=False) -> dict | None:
     self = host
     scope_open_visible_state = {
         # The modal locks annotation editing; it only changes selection/settings.
         "annotations": list(getattr(self, "current_annotations", []) or []),
+        "run_dir":str(getattr(self,'current_annotation_run_dir','') or ''),
+        "annotations_container":id(getattr(self,'current_annotations',None)),
         "image_map": dict(getattr(self, "_preview_image_path_map", {}) or {}),
         "preview_index": getattr(self, "current_preview_index", None),
         "approved_filenames": set(getattr(self, "_preview_approved_filenames", set()) or set()),
@@ -51,7 +77,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     auto_bucket_paths = list(bucket_paths.get("auto") or [])
     problem_bucket_paths = list(bucket_paths.get("problem") or [])
 
-    if not all_source_paths:
+    if not all_source_paths and not configure_only:
         if protected_skip_count > 0:
             try:
                 messagebox.showinfo(
@@ -83,20 +109,21 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     dialog_styler = getattr(self.app, "style_dialog_window", None)
     if callable(dialog_styler):
         try:
-            dialog_styler(dialog, title="Zakres autoanotacji", geometry="760x620", parent=self.frame)
+            dialog_styler(dialog, title="Ustawienia autoanotacji", geometry="1280x900", parent=self.frame)
+            dialog.resizable(True,True)
             try:
                 dialog.grab_release()
             except Exception:
                 pass
         except Exception:
             try:
-                dialog.title("Zakres autoanotacji")
+                dialog.title("Ustawienia autoanotacji")
                 dialog.resizable(False, False)
             except Exception:
                 pass
     else:
         try:
-            dialog.title("Zakres autoanotacji")
+            dialog.title("Ustawienia autoanotacji")
             dialog.resizable(False, False)
         except Exception:
             pass
@@ -160,6 +187,8 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
 
     body_content = tk.Frame(scroll_canvas, bg=panel_bg, bd=0, highlightthickness=0)
     body_window_id = scroll_canvas.create_window((0, 0), window=body_content, anchor="nw")
+    model_scope_cards=tk.Frame(body_content,bg=panel_bg)
+    model_scope_cards.pack(fill=tk.X)
 
     def _sync_scope_modal_scrollregion(_event=None):
         try:
@@ -309,55 +338,15 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
         owner_map_bind_id = None
         owner_focus_bind_id = None
 
-    title_lbl = tk.Label(
-        body_content,
-        text="Najpierw wybierz model tablic, potem zakres autoanotacji",
-        bg=panel_bg,
-        fg=fg,
-        font=("Segoe UI", 10, "bold"),
-        anchor="w",
-        justify=tk.LEFT,
-    )
-    title_lbl.pack(anchor=tk.W, fill=tk.X)
-
-    tk.Label(
-        body_content,
-        text=(
-            "Najważniejsze i wymagane ustawienie tego okna to model tablic (YOLO Pose). "
-            "Bez niego autoanotacja nie wystartuje. Dopiero po wyborze modelu ustawisz zakres pracy, "
-            "próg pewności, dopasowanie oraz opcjonalne wsparcie pojazdami."
-        ),
-        bg=panel_bg,
-        fg=muted,
-        font=("Segoe UI", 9),
-        anchor="w",
-        justify=tk.LEFT,
-        wraplength=560,
-    ).pack(anchor=tk.W, fill=tk.X, pady=(6, 14))
-
-    tk.Label(
-        body_content,
-        text=(
-            "To okno możesz zostawić otwarte. Jeśli chcesz użyć zaznaczenia z listy, "
-            "zaznacz obrazy po lewej stronie, a przycisk „Uruchom autoanotację” odblokuje się od razu."
-        ),
-        bg=panel_bg,
-        fg=muted,
-        font=("Segoe UI", 9, "italic"),
-        anchor="w",
-        justify=tk.LEFT,
-        wraplength=520,
-    ).pack(anchor=tk.W, fill=tk.X, pady=(0, 14))
-
     progress_var = tk.DoubleVar(master=dialog, value=0.0)
     progress_status_var = tk.StringVar(
         master=dialog,
-        value="Gotowe do uruchomienia autoanotacji.",
+        value="Wybierz model tablic i fotografie do oznaczenia.",
     )
     progress_counts_var = tk.StringVar(master=dialog, value="oczekiwanie na start")
     progress_file_var = tk.StringVar(master=dialog, value="")
 
-    selected_mode_var = tk.StringVar(value="all")
+    selected_mode_var = tk.StringVar(value="selected" if selected_count else "filtered")
     include_manual_var = tk.BooleanVar(value=False)
     include_auto_var = tk.BooleanVar(value=False)
     include_problem_var = tk.BooleanVar(value=False)
@@ -510,9 +499,9 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
             highlightbackground=border,
             highlightcolor=border,
             padx=12,
-            pady=10,
+            pady=6,
         )
-        card.pack(fill=tk.X, pady=(0, 10))
+        card.pack(fill=tk.X, pady=(0, 6))
         toggle = build_modal_toggle(
             card,
             kind="radio",
@@ -592,36 +581,16 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
         return content
 
     settings_card = build_section_card(
-        body_content,
+        model_scope_cards,
         "1",
         "Model do autoanotacji",
         "Sprawdź status modeli i wybierz model tablic dla bieżącego uruchomienia.",
         pady=(2, 14),
     )
+    from .z2_mt_assistance import operation_settings_widgets
+    commit_operations=operation_settings_widgets(self,settings_card)
 
-    tk.Label(
-        settings_card,
-        text="Model tablic (YOLO Pose)",
-        bg=field_bg,
-        fg=fg,
-        font=("Segoe UI", 9, "bold"),
-        anchor="w",
-        justify=tk.LEFT,
-    ).pack(anchor=tk.W, fill=tk.X)
 
-    tk.Label(
-        settings_card,
-        text=(
-            "Autoanotacja nie ruszy bez aktywnego modelu tablic. Model projektu jest domyślny, "
-            "a opcje awaryjne służą do jednorazowego wskazania pliku .pt."
-        ),
-        bg=field_bg,
-        fg=muted,
-        font=("Segoe UI", 9),
-        anchor="w",
-        justify=tk.LEFT,
-        wraplength=540,
-    ).pack(anchor=tk.W, fill=tk.X, pady=(4, 10))
 
     project_model_path = (
         None
@@ -656,7 +625,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     modal_plate_adopt_var = tk.BooleanVar(value=False)
     default_picker_scope = "free" if self._is_free_mode_session_context() else "project"
     modal_plate_picker_scope_var = tk.StringVar(value=default_picker_scope)
-    plate_emergency_visible_var = tk.BooleanVar(value=False)
+    plate_emergency_visible_var = tk.BooleanVar(value=True)
     modal_vehicle_picker_scope_var = tk.StringVar(value=default_picker_scope)
     modal_conf_var = tk.DoubleVar(value=float(self.conf_var.get() or 0.25))
     modal_use_vehicle_var = tk.BooleanVar(value=bool(self._get_auto_vehicle_choice() == "use"))
@@ -897,7 +866,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
         padx=10,
         pady=8,
     )
-    model_status_card.pack(fill=tk.X, pady=(0, 10))
+    model_status_card.pack(fill=tk.X, pady=(0, 6))
 
     tk.Label(
         model_status_card,
@@ -942,6 +911,8 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     project_model_status_lbl = _add_model_status_row("Model projektu (MT)", project_model_status_var, tone="muted")
     active_model_status_lbl = _add_model_status_row("Aktywny model autoanotacji", active_model_status_var, tone="muted")
     model_decision_status_lbl = _add_model_status_row("Co zostanie użyte", model_decision_status_var, tone="muted")
+    project_model_status_lbl.master.pack_forget()
+    model_decision_status_lbl.master.pack_forget()
 
     model_status_buttons = tk.Frame(model_status_card, bg=panel_bg, bd=0, highlightthickness=0)
     model_status_buttons.pack(fill=tk.X, pady=(8, 0))
@@ -1114,8 +1085,24 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
             decision_text = "Autoanotacja nie wystartuje, dopóki nie będzie aktywnego modelu tablic."
             active_tone = "warning"
 
+        if active_path is not None:
+            label=next((key for key,row in model_catalog.items() if _same_model_path(active_path,Path(row['path']))),None)
+            if label is None:
+                label=f"Plik zewnętrzny · {active_identity or 'typ do sprawdzenia'} · {active_path.name}"
+                model_catalog[label]={'path':str(active_path)}
+                model_catalog_combo.configure(values=list(model_catalog))
+            model_catalog_var.set(label)
         project_model_status_var.set(project_text)
         active_model_status_var.set(active_text)
+        if active_path:
+            try:
+                selected_device=self._get_effective_yolo_device_choice()
+                device=str(self._device_to_ultralytics(selected_device))
+                if device.isdigit():
+                    import torch
+                    device='CUDA:'+device+' · '+torch.cuda.get_device_name(int(device))
+            except Exception:device='auto'
+            active_model_status_var.set(active_text+'\nWagi: '+str(active_path)+'\nUrządzenie: '+device)
         model_decision_status_var.set(decision_text)
         project_color = success if project_tone == "success" else palette.get("warning", "#f39c12") if project_tone == "warning" else muted
         active_color = success if active_tone == "success" else palette.get("warning", "#f39c12")
@@ -1139,6 +1126,21 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     plate_path_row = tk.Frame(plate_model_mode_host, bg=field_bg, bd=0, highlightthickness=0)
     plate_path_entry = ttk.Entry(plate_path_row, textvariable=modal_plate_path_var)
     plate_path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+    model_catalog_var=tk.StringVar(master=dialog)
+    model_catalog_rows=registered_plate_models()
+    model_catalog={row['label']:row for row in model_catalog_rows}
+    model_catalog_combo=ttk.Combobox(plate_model_mode_host,textvariable=model_catalog_var,
+                                    state='readonly',values=list(model_catalog),width=62)
+    model_catalog_combo.pack(fill=tk.X,pady=(5,3),before=plate_model_hint_lbl)
+    ttk.Button(plate_model_mode_host,text='Szczegóły modelu',command=_show_scope_models_details).pack(anchor=tk.W,before=plate_model_hint_lbl)
+    def select_registered_model(_event=None):
+        row=model_catalog.get(model_catalog_var.get())
+        if row:
+            ok,message,info=validate_model_file(Path(row['path']))
+            if not ok:
+                messagebox.showerror('Model do autoanotacji',message,parent=dialog);return
+            modal_plate_path_var.set(row['path']);plate_mode_var.set('custom');refresh_scope_choices()
+    model_catalog_combo.bind('<<ComboboxSelected>>',select_registered_model)
 
     def prompt_model_picker_scope_for_file_dialog(model_label: str) -> str | None:
         if self._is_free_mode_session_context():
@@ -1247,7 +1249,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
 
     ttk.Button(
         plate_path_row,
-        text="Wybierz",
+        text="Plik .pt…",
         command=choose_plate_model_for_modal,
     ).pack(side=tk.RIGHT, padx=(5, 0))
 
@@ -1279,16 +1281,16 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
 
     params_section = build_section_card(
         body_content,
-        "2",
-        "Parametry detekcji",
-        "Ustaw próg pewności oraz opcjonalne wsparcie modelem pojazdów.",
+        "3",
+        "Zakres operacji",
+        "Uzupełnij braki i zaproponuj Pose. Referencje pozostają zachowane; nowe obiekty wymagają przyjęcia z menu Z2.",
     )
 
     conf_card = tk.Frame(params_section, bg=field_bg, bd=0, highlightthickness=0)
     conf_card.pack(fill=tk.X, pady=(0, 10))
     tk.Label(
         conf_card,
-        text="Próg pewności detekcji tablic",
+        text="4. Parametry detekcji — próg pewności tablic",
         bg=field_bg,
         fg=fg,
         font=("Segoe UI", 9, "bold"),
@@ -1424,12 +1426,17 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
         command=choose_vehicle_model_for_modal,
     ).pack(side=tk.RIGHT, padx=(5, 0))
 
+    commit_operations.frame.pack_forget()
+    commit_operations.frame.pack(fill=tk.X,pady=6)
     scope_section = build_section_card(
-        body_content,
-        "3",
+        model_scope_cards,
+        "2",
         "Zakres pracy",
         "Wybierz obrazy do przetworzenia i ochronę istniejącej pracy.",
     )
+    # Native cards share the same scrolling surface; model, photos, operations,
+    # parameters, then the existing fixed footer/run action.
+    plate_emergency_header.pack_forget()
 
     options_title_lbl = tk.Label(
         scope_section,
@@ -1440,20 +1447,8 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
         anchor="w",
         justify=tk.LEFT,
     )
-    options_title_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+    # The section header already names this group.
 
-    tk.Label(
-        scope_section,
-        text=(
-            "Dopiero po wyborze modelu tablic zdecyduj, na jakim zakresie obrazów uruchomić autoanotację."
-        ),
-        bg=field_bg,
-        fg=muted,
-        font=("Segoe UI", 9),
-        anchor="w",
-        justify=tk.LEFT,
-        wraplength=560,
-    ).pack(anchor=tk.W, fill=tk.X, pady=(6, 10))
 
     protection_notice_var = tk.StringVar(value="")
     protection_notice_lbl = tk.Label(
@@ -1494,7 +1489,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     protection_desc_var = tk.StringVar(
         value=(
             "Włączona ochrona pomija gotowe lub ręcznie przepracowane obrazy, nawet jeśli są zaznaczone. "
-            "Wyłącz ją tylko wtedy, gdy świadomie chcesz pozwolić autoanotacji nadpisać istniejącą pracę."
+            "Wyłącz pomijanie, aby dodać propozycje także do tych fotografii. Referencje pozostają zachowane."
         )
     )
     tk.Label(
@@ -1512,6 +1507,12 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     options_host = tk.Frame(scope_section, bg=field_bg, bd=0, highlightthickness=0)
     options_host.pack(fill=tk.BOTH, expand=True)
 
+    def filtered_scope_paths():
+        return self._resolve_preview_scope_paths(getattr(self,'_preview_list_display_indices',[]),
+            candidate_path_map=scope_candidate_path_map,
+            protected_filenames=scope_protected_filenames if protect_existing_var.get() else set())
+    build_option_card(parent=options_host,value='filtered',title='Aktualny filtr listy',
+        description=f"Widoczna kolejka: {len(getattr(self,'_preview_list_display_indices',[]))} fotografii. Ochrona [OK]/korekt jest uwzględniana przed uruchomieniem.")
     all_card, all_desc_var = build_option_card(
         options_host,
         value="all",
@@ -1664,6 +1665,29 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     refresh_selected_counter_visibility()
 
     footer = tk.Frame(body, bg=panel_bg, bd=0, highlightthickness=0)
+    # Existing cards can share a row on wide displays; use the same controls
+    # and scroll surface at smaller window sizes.
+    card_layout_mode=[None]
+    def layout_cards(event=None):
+        wide=body_content.winfo_width()>=1100 and not configure_only
+        if card_layout_mode[0]==wide:return
+        card_layout_mode[0]=wide
+        for card in (settings_card.master,scope_section.master):card.pack_forget();card.grid_forget()
+        model_scope_cards.columnconfigure(0,weight=1,uniform='scope_cards')
+        model_scope_cards.columnconfigure(1,weight=1 if wide else 0,uniform='scope_cards' if wide else '')
+        if wide:
+            settings_card.master.grid(row=0,column=0,sticky='nsew',padx=(0,5))
+            scope_section.master.grid(row=0,column=1,sticky='nsew',padx=(5,0))
+        else:
+            settings_card.master.grid(row=0,column=0,sticky='ew')
+            scope_section.master.grid(row=1,column=0,sticky='ew')
+        if configure_only:scope_section.master.grid_remove()
+    body_content.bind('<Configure>',layout_cards,add='+')
+    bucket_card.pack_forget()
+    protection_toggle['label'].configure(text='Pomijaj [OK] i ręczne korekty')
+    protection_desc_var.set('Wyłączenie pomijania pozwala dodać propozycje MT. Referencje i ręczne obiekty pozostają zachowane.')
+    model_decision_status_lbl.master.pack_forget()
+    plate_model_quality_table.pack_forget()
     footer.pack(fill=tk.X, pady=(4, 0))
 
     footer_progress_panel = tk.Frame(
@@ -1679,7 +1703,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     footer_progress_panel.pack(anchor=tk.W, fill=tk.X, pady=(0, 8))
     tk.Label(
         footer_progress_panel,
-        text="4. Start i postęp autoanotacji",
+        text="5. Uruchomienie i postęp autoanotacji",
         bg=field_bg,
         fg=fg,
         font=("Segoe UI", 9, "bold"),
@@ -1899,7 +1923,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
 
     cancel_btn = ttk.Button(buttons, text="Anuluj", command=choose_cancel)
     cancel_btn.pack(side=tk.RIGHT)
-    next_btn = ttk.Button(buttons, text="Uruchom autoanotację")
+    next_btn = ttk.Button(buttons, text="Zapisz konfigurację" if configure_only else "Uruchom autoanotację")
     next_btn.pack(side=tk.RIGHT, padx=(0, 8))
 
     def resolve_bucket_paths() -> list[Path]:
@@ -1951,8 +1975,17 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
             pass
 
     def choose_next() -> None:
+        commit_operations()
         mode = str(selected_mode_var.get() or "").strip().lower()
-        if mode == "selected":
+        if configure_only:
+            result['choice']='settings'
+            result['payload']=dict(mode='settings',image_paths=[])
+        elif mode == 'filtered':
+            paths=filtered_scope_paths()
+            if not paths:return
+            result['choice']='filtered'
+            result['payload']=dict(mode='filtered',label=f'Aktualny filtr: {len(paths)} fotografii',image_paths=paths,protect_existing=bool(protect_existing_var.get()))
+        elif mode == "selected":
             live_scope = self._collect_plate_auto_scope_candidates(
                 candidate_image_paths=all_source_paths,
                 protect_existing=bool(protect_existing_var.get()),
@@ -2093,10 +2126,14 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
             )
             return
 
-        try:
-            _show_scope_progress_view()
-        except Exception:
-            pass
+        if configure_only:
+            result['payload']['configuration_only']=True
+            _cleanup_scope_modal()
+        else:
+            try:
+                _show_scope_progress_view()
+            except Exception:
+                pass
         try:
             dialog_done_var.set(True)
         except Exception:
@@ -2195,10 +2232,11 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
                     "Licznik poniżej rozdziela zaznaczone wiersze, zdjęcia kierowane do autoanotacji oraz liczbę tablic już zapisanych w tych zdjęciach. "
                     "Ochrona jest włączona, więc obrazy ręcznie anotowane/poprawione albo ze statusem [OK] zostaną pominięte mimo zaznaczenia."
                     if bool(protect_existing_var.get())
-                    else "Licznik poniżej rozdziela zaznaczone wiersze, zdjęcia kierowane do autoanotacji oraz liczbę tablic już zapisanych w tych zdjęciach. Ochrona jest wyłączona, więc autoanotacja może nadpisać także obrazy [OK] oraz ręcznie anotowane/poprawione."
+                    else "Wybrane fotografie otrzymają propozycje MT. Źródłowe obiekty i ręczne korekty pozostają zachowane."
                 )
             )
             selected_rows_count_var.set(str(live_selected_row_count))
+            selected_desc_var.set('Wybrane fotografie i zapisane tablice — rzeczywisty zakres w liczniku poniżej.')
             selected_process_count_var.set(str(live_selected_count))
             selected_plate_count_var.set(str(live_selected_plate_count))
             selected_rows_count_lbl.configure(fg=(success if live_selected_row_count > 0 else muted))
@@ -2247,7 +2285,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
 
         try:
             next_btn.configure(
-                text="Uruchom autoanotację",
+                text="Zapisz konfigurację" if configure_only else "Uruchom autoanotację",
                 state=(
                     tk.NORMAL
                     if _scope_model_inputs_ready(live_selected_count > 0)
@@ -2300,9 +2338,9 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
             protection_desc_var.set(
                 (
                     "Ochrona jest włączona: autoanotacja pominie obrazy [OK] oraz ręcznie anotowane/poprawione. "
-                    "Wyłącz ją tylko wtedy, gdy świadomie chcesz pozwolić modelowi nadpisać istniejące ramki."
+                    "Wyłącz pomijanie, aby dodać propozycje także do tych fotografii. Referencje pozostaną zachowane."
                     if protection_enabled
-                    else "Ochrona jest wyłączona: do autoanotacji mogą trafić także obrazy [OK] oraz ręcznie anotowane/poprawione. To tryb świadomego nadpisywania."
+                    else "Wszystkie wybrane fotografie mogą otrzymać propozycje MT. Istniejące obiekty, referencje i ręczne korekty pozostają zachowane."
                 )
             )
             all_desc_var.set(
@@ -2314,12 +2352,13 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
                 (
                     "Licznik poniżej rozdziela zaznaczone wiersze, zdjęcia kierowane do autoanotacji oraz tablice już zapisane w tych zdjęciach. Ochrona pominie obrazy [OK] oraz ręcznie anotowane/poprawione."
                     if str(selected_mode_var.get() or "").strip().lower() == "selected" and protection_enabled
-                    else "Licznik poniżej rozdziela zaznaczone wiersze, zdjęcia kierowane do autoanotacji oraz tablice już zapisane w tych zdjęciach. Ochrona jest wyłączona, więc istniejące ramki mogą zostać nadpisane."
+                    else "Licznik pokazuje wybrane fotografie i zapisane tablice. MT doda propozycje, zachowując istniejące referencje."
                     if str(selected_mode_var.get() or "").strip().lower() == "selected"
                     else "To okno możesz zostawić otwarte. Zaznacz obrazy na liście po lewej, a przycisk „Uruchom autoanotację” odblokuje się automatycznie. Liczniki rozdzielają zdjęcia od istniejących tablic."
                 )
             )
             selected_rows_count_var.set(str(live_selected_row_count))
+            selected_desc_var.set('Wybrane fotografie i zapisane tablice — rzeczywisty zakres w liczniku poniżej.')
             selected_process_count_var.set(str(live_selected_count))
             selected_plate_count_var.set(str(live_selected_plate_count))
             selected_rows_count_lbl.configure(fg=(success if live_selected_row_count > 0 else muted))
@@ -2416,7 +2455,8 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
 
         use_project_model = str(plate_mode_var.get() or "").strip().lower() == "project"
         plate_custom_active = not use_project_model
-        emergency_visible = bool(plate_emergency_visible_var.get())
+        emergency_visible = True
+        if self._is_free_mode_session_context():plate_emergency_header.pack_forget();custom_plate_toggle["row"].pack_forget()
         try:
             plate_emergency_btn.configure(
                 text=("Ukryj opcje awaryjne" if emergency_visible else "Pokaż opcje awaryjne")
@@ -2433,7 +2473,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
             pass
         self._set_widget_packed(
             custom_plate_toggle["row"],
-            emergency_visible,
+            emergency_visible and not self._is_free_mode_session_context() and project_model_path is not None,
             anchor=tk.W,
             fill=tk.X,
             pady=(4, 0),
@@ -2443,6 +2483,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
             bool(emergency_visible and plate_custom_active),
             fill=tk.X,
             pady=(4, 0),
+            before=plate_model_hint_lbl,
         )
         self._set_widget_packed(
             plate_adopt_check["row"],
@@ -2452,7 +2493,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
         )
         self._set_widget_packed(
             plate_adopt_hint_lbl,
-            bool((not self._is_free_mode_session_context()) and emergency_visible and plate_custom_active),
+            bool((not self._is_free_mode_session_context()) and emergency_visible and plate_custom_active and modal_plate_adopt_var.get()),
             anchor=tk.W,
             fill=tk.X,
             pady=(3, 0),
@@ -2484,8 +2525,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
                     )
                 else:
                     hint_text = (
-                        "Ten plik zostanie użyty tylko w bieżącej autoanotacji Z2. "
-                        "Model projektu (MT) pozostanie bez zmian."
+                        "Wybrany model: " + self._get_model_identity_caption(str(modal_plate_path_var.get() or ""))
                     )
                 plate_model_hint_lbl.configure(
                     text=hint_text,
@@ -2535,16 +2575,20 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
         self._set_plate_auto_scope_selection_mode(mode == "selected", dialog=dialog)
         if mode == "selected":
             can_continue = live_selected_count > 0
+        elif mode == 'filtered':
+            can_continue = bool(filtered_scope_paths())
         elif mode == "buckets":
             can_continue = bool(resolve_bucket_paths())
         else:
             can_continue = bool(live_all_paths)
 
-        can_continue = _scope_model_inputs_ready(can_continue)
+        can_continue = _scope_model_inputs_ready(True if configure_only else can_continue)
+        if not bool(getattr(self,"_plate_auto_scope_progress_modal_active",False)):
+            progress_status_var.set("Możesz uruchomić autoanotację." if can_continue else "Wybierz dostępny model tablic i co najmniej jedną fotografię.")
 
         try:
             next_btn.configure(
-                text="Uruchom autoanotację",
+                text="Zapisz konfigurację" if configure_only else "Uruchom autoanotację",
                 state=(tk.NORMAL if can_continue else tk.DISABLED),
             )
         except Exception:
@@ -2606,6 +2650,9 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     cleanup_done = {"value": False}
 
     def _restore_scope_open_preview_state_if_cancelled() -> None:
+        if id(getattr(self,'current_annotations',None))!=scope_open_visible_state['annotations_container']:return
+        if str(getattr(self,'current_annotation_run_dir','') or '')!=scope_open_visible_state['run_dir']:return
+        if not scope_open_visible_state['annotations']:return
         choice = str(result.get("choice") or "").strip().lower()
         if choice and choice != "cancel":
             return
@@ -2658,6 +2705,9 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
         if cleanup_done.get("value"):
             return
         cleanup_done["value"] = True
+        if not result.get('choice'):result['choice']='cancel'
+        try:dialog_done_var.set(True)
+        except tk.TclError:pass
         if getattr(self, "_plate_auto_scope_modal_refresh_callback", None) is refresh_scope_choices:
             self._plate_auto_scope_modal_refresh_callback = None
         if getattr(self, "_plate_auto_scope_modal_selection_refresh_callback", None) is refresh_selected_scope_counter:
@@ -2764,6 +2814,9 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     except Exception:
         pass
     refresh_scope_choices()
+    if configure_only:
+        next_btn.configure(text='Zapisz konfigurację')
+        footer_progress_panel.pack_forget()
     try:
         _bind_scope_modal_scroll_children(body_content)
         scroll_canvas.bind("<MouseWheel>", _scope_modal_redirect_wheel, add="+")
@@ -2772,7 +2825,7 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     except Exception:
         pass
     try:
-        self._fit_borderless_dialog(dialog, parent=self.frame, min_width=760, min_height=620)
+        self._fit_borderless_dialog(dialog, parent=self.frame, min_width=860 if configure_only else 1280, min_height=650 if configure_only else 900)
         dialog.update_idletasks()
         try:
             scroll_canvas.yview_moveto(0.0)
@@ -2788,13 +2841,14 @@ def prompt_plate_auto_scope_choice(host, *, candidate_image_paths: list[Path] | 
     except Exception:
         pass
     dialog.bind("<Escape>", lambda _e: choose_cancel())
-    dialog.wait_variable(dialog_done_var)
+    if not dialog_done_var.get():dialog.wait_variable(dialog_done_var)
 
     choice = str(result.get("choice") or "").strip().lower()
     if not choice or choice == "cancel":
         _cleanup_scope_modal()
         return None
     payload = result.get("payload")
+    if configure_only and isinstance(payload,dict):return payload
     if isinstance(payload, dict) and payload.get("image_paths"):
         return payload
     return {"mode": "all", "label": "Cały zestaw zdjęć", "image_paths": all_paths}

@@ -27,6 +27,7 @@ from pathlib import Path, PurePosixPath
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+from ..workflow_context import resolve_work_context
 from ..campaign_manager import CAMPAIGN
 from ..config import (
     CONFIG,
@@ -187,6 +188,7 @@ def _set_training_preparing_ui_state(self, *, text: str = "Przygotowanie trening
         pass
 
     z4_mz_experiment.refresh_controls(self)
+    z4_fine_tune_protocol.refresh_monitor(self)
 
 def _update_training_preflight_progress(self, stage: str, progress: float, detail: str = ""):
     stage_text = str(stage or "Przygotowanie treningu").strip()
@@ -236,6 +238,8 @@ def _start_training(self, _mz_selection=None):
         return
     if not YOLO_AVAILABLE:
         return messagebox.showerror("Błąd", "Brak ultralytics.")
+    if getattr(self,'mz_mode_var',None) is not None and self.mz_mode_var.get() and not z4_mz_experiment.is_active(self):
+        return messagebox.showinfo('Eksperyment kontrolowany', 'Wczytaj poprawny protokół albo wyłącz eksperyment kontrolowany.')
 
     try:
         pinned_state = dict(self._get_pinned_step4_result_state() or {})
@@ -306,9 +310,9 @@ def _start_training(self, _mz_selection=None):
 
         self._current_training_dataset_is_pose = bool(is_pose_dataset)
         inferred_target = self._infer_dataset_target(str(dataset_root)) or ("plate" if is_pose_dataset else "char")
-        selected_target = "char" if strict_request is not None else self._get_selected_training_target()
+        selected_target = strict_request.get('training_target','char') if strict_request is not None else self._get_selected_training_target()
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             if inferred_target != selected_target:
                 selected_label = self._format_training_target_label(selected_target)
                 inferred_label = self._format_training_target_label(inferred_target)
@@ -322,7 +326,7 @@ def _start_training(self, _mz_selection=None):
             # Storage was bound when the target/variant was selected. Rebinding here
             # would reload history and replace the trainer on every Start.
 
-        if CAMPAIGN.get_active_project_name() and not is_pose_dataset:
+        if resolve_work_context(self).project and not is_pose_dataset:
             self._pending_campaign_model_type = "char"
         else:
             self._pending_campaign_model_type = None
@@ -346,7 +350,7 @@ def _start_training(self, _mz_selection=None):
         return
 
     # Rozpoznaj, czy wybrany model jest modelem pose.
-    model_task = "detect" if strict_request is not None else z4_training_metrics._training_base_model_task_lightweight(self, base_key, base_model)
+    model_task = ("pose" if selected_target=='plate' else 'detect') if strict_request is not None else z4_training_metrics._training_base_model_task_lightweight(self, base_key, base_model)
 
     # Zablokuj niezgodne pary dataset-model przed startem treningu.
     if model_task is not None and is_pose_dataset and model_task != "pose":
@@ -387,17 +391,20 @@ def _start_training(self, _mz_selection=None):
                 "parent_best_map50": float(getattr(fine_tune_parent_run, "best_map50", 0.0) or 0.0),
                 "parent_best_map50_95": float(getattr(fine_tune_parent_run, "best_map50_95", 0.0) or 0.0),
             }
+    elif strict_request is None and self._is_custom_base_model_key(base_key) and Path(str(base_model)).suffix.lower()=='.pt':
+        fine_tune_metadata = dict(lineage_mode='fine_tune',parent_model_path=str(base_model),
+            parent_model_name=Path(base_model).name,parent_model_target=selected_target,parent_run_id='')
 
     try:
         requested_imgsz = strict_request["img_size"] if strict_request is not None else self._safe_training_int_value("imgsz_var", default=640, minimum=0)
     except Exception:
         requested_imgsz = 0
     # Z4FTGUI001-FIX02 runtime protocol
-    fine_tune_protocol = (
-        z4_fine_tune_protocol.collect(self)
-        if fine_tune_metadata and strict_request is None
-        else {}
-    )
+    try:
+        fine_tune_protocol = (z4_fine_tune_protocol.request_protocol(self, fine_tune=bool(fine_tune_metadata))
+                              if strict_request is None else {})
+    except (ValueError,TypeError,tk.TclError) as exc:
+        return messagebox.showerror('Ustawienia treningu', f'Popraw wartość w ustawieniach zaawansowanych: {exc}')
 
     if is_pose_dataset and requested_imgsz < 256:
         return messagebox.showerror(
@@ -437,10 +444,13 @@ def _start_training(self, _mz_selection=None):
     self._append_train_log(f"START TRENINGU | Nazwa: {strict_request['name'] if strict_request is not None else self.name_var.get()}")
     if strict_request is not None:
         protocol = _mz_selection.protocol
+        selected_data = z4_mz_experiment.selected_dataset(protocol, _mz_selection.variant)
+        snapshot = selected_data.get('training_dataset_snapshot') or {}
         self._append_train_log("Tryb: eksperyment kontrolowany • STRICT")
         for label, value in (("Experiment ID", protocol["experiment_id"]), ("Wariant", _mz_selection.variant),
-            ("Dataset ID", protocol["dataset"]["dataset_id"]), ("Protocol SHA", protocol["protocol_sha256"]),
-            ("Assignment SHA", protocol["dataset"]["assignment_sha256"]), ("Split SHA", protocol["dataset"]["split_sha256"])):
+            ("Dataset ID", selected_data["dataset_id"]), ("Protocol SHA", protocol["protocol_sha256"]),
+            ("Assignment SHA", selected_data.get('assignment_sha256','brak osobnego zapisu')),
+            ("Split SHA", selected_data.get('split_sha256') or snapshot.get('split_sha256','brak zapisu'))):
             self._append_train_log(f"{label}: {value}")
     self._append_train_log(f"Dataset: {dataset_path}")
     self._append_train_log(f"Wybór w polu 'Model startowy treningu (.pt)': {base_model_display}")
@@ -460,7 +470,7 @@ def _start_training(self, _mz_selection=None):
     )
     if fine_tune_protocol:
         self._append_train_log(
-            "Fine-tuning runtime: "
+            "Ustawienia wykonania: "
             f"polityka={fine_tune_protocol.get('memory_policy')} | "
             f"AMP={fine_tune_protocol.get('amp')} | mosaic={fine_tune_protocol.get('mosaic')} | "
             f"cache={fine_tune_protocol.get('cache')} | workers={fine_tune_protocol.get('workers')} | "
@@ -473,7 +483,7 @@ def _start_training(self, _mz_selection=None):
     if not self._begin_step4_operation("z4.training.run", "Z4: przygotowanie treningu"):
         return
 
-    request = dict(strict_request, validate_custom_model=False) if strict_request is not None else {
+    request = dict(strict_request, validate_custom_model=strict_request.get('validate_custom_model',False)) if strict_request is not None else {
         "name": str(self.name_var.get() or ""),
         "dataset_path": dataset_path,
         "base_model": base_model,
@@ -499,8 +509,15 @@ def _start_training(self, _mz_selection=None):
         # odczyta go z TrainingRun po zapisaniu przez start_training().
         request["training_protocol"] = protocol_request
 
+    from .compute_stations import execution_request
+    try:
+        execution_request(self, request)
+    except ValueError as exc:
+        self._end_step4_operation("z4.training.run")
+        return messagebox.showerror("Stanowisko obliczeniowe", str(exc))
+
     _set_training_preparing_ui_state(self, text="Przygotowanie treningu: waliduję i zamrażam dane...", progress=5.0)
-    detached_models = _detach_gpu_resources_before_training(self)
+    detached_models = [] if request.get("execution_backend") else _detach_gpu_resources_before_training(self)
     trainer = self.trainer
 
     def progress_callback(stage, progress, detail=""):
@@ -528,12 +545,13 @@ def _start_training(self, _mz_selection=None):
         )
         self._last_training_completion_summary_run_id = None
         try:
-            self._remember_campaign_plate_training_source(dataset_root)
+            if not request.get("execution_backend"):
+                self._remember_campaign_plate_training_source(dataset_root)
         except Exception as e:
             logger.debug(f"Nie udało się zapamiętać źródła treningu tablic: {e}")
         self._step4_campaign_finish_ready = False
         try:
-            if CAMPAIGN.get_active_project_name():
+            if resolve_work_context(self).project and not request.get("execution_backend"):
                 CAMPAIGN.set_step4_finish_state(False)
         except Exception:
             pass
@@ -570,7 +588,7 @@ def _start_training(self, _mz_selection=None):
         except Exception:
             pass
 
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(self).project:
             self._pending_campaign_model_type = self.get_campaign_training_target()
             try:
                 label = "znaków" if self._pending_campaign_model_type == "char" else "tablic"
@@ -612,7 +630,8 @@ def _start_training(self, _mz_selection=None):
         run_id = None
         error_text = ""
         try:
-            _release_detached_gpu_resources(detached_models)
+            if not request.get("execution_backend"):
+                _release_detached_gpu_resources(detached_models)
             run_id = trainer.start_training(**request, progress_callback=progress_callback)
             validation = getattr(trainer, "_last_preflight_dataset_validation", None)
             if not run_id and isinstance(validation, dict) and not validation.get("ok"):
@@ -665,7 +684,10 @@ def _resolve_training_end_feedback(self, success: bool, msg: str) -> tuple[str, 
     return "Trening zakończony błędem.", "#c0392b"
 
 def _bind_trainer_callbacks(self):
+    bound_trainer = self.trainer
     def on_batch_progress(epoch, batch_idx, total_batches, batch_pct):
+        if self.trainer is not bound_trainer:
+            return
         run = self.trainer.current_run
         if not run:
             return
@@ -719,6 +741,8 @@ def _bind_trainer_callbacks(self):
         self._ui(update_ui)
 
     def on_epoch(epoch, metrics):
+        if self.trainer is not bound_trainer:
+            return
         run = self.trainer.current_run
         if not run: return
         pct = (epoch / max(1, run.epochs)) * 100.0
@@ -748,7 +772,7 @@ def _bind_trainer_callbacks(self):
         interpretation = self._build_training_best_epoch_summary(epoch_metrics, epoch=epoch)
 
         # Formatowanie logu na żywo
-        if self.get_campaign_training_target() == "plate":
+        if (getattr(run, "training_target", "") or self.get_campaign_training_target()) == "plate":
             pose_map50 = self._metric_float(metrics.get("pose_map50", map50))
             pose_map50_95 = self._metric_float(metrics.get("pose_map50_95", map50_95))
             box_map50 = self._metric_float(metrics.get("box_map50", map50))
@@ -784,6 +808,10 @@ def _bind_trainer_callbacks(self):
         self._ui(update_ui)
 
     def on_end(success, msg):
+        if self.trainer is not bound_trainer:
+            return
+        from .compute_stations import remote_run
+        is_remote = remote_run(self)
         safe_msg = self._sanitize_training_text(msg)
         try:
             self._end_step4_operation("z4.training.run")
@@ -791,7 +819,7 @@ def _bind_trainer_callbacks(self):
             logger.debug(f"Nie udalo sie zwolnic blokady Z4 po zakonczeniu treningu: {e}")
         end_line = f"[KONIEC] {'SUKCES' if success else 'BŁĄD/STOP'} | {safe_msg}"
         self._append_train_log(end_line)
-        if not success:
+        if not success and not is_remote:
             for gpu_line in self._build_training_gpu_memory_lines(
                 getattr(getattr(self, "trainer", None), "current_run", None).device
                 if getattr(getattr(self, "trainer", None), "current_run", None) is not None
@@ -802,7 +830,7 @@ def _bind_trainer_callbacks(self):
         if getattr(self, "_latest_training_metrics", {}):
             self._append_train_log(f"[OCENA] {final_interpretation}")
         self._end_step4_operation("z4.training.run")
-        if not success and CAMPAIGN.get_active_project_name():
+        if not success and resolve_work_context(self).project and not is_remote:
             self._step4_campaign_finish_ready = False
             try:
                 CAMPAIGN.set_step4_finish_state(False)
@@ -813,7 +841,7 @@ def _bind_trainer_callbacks(self):
             current_run_id = str(getattr(self, "current_run_id", "") or "").strip()
             current_run = self.history.get_run(current_run_id) if current_run_id else None
             registry_status = str(getattr(current_run, "status", "") or "").strip().lower()
-            if current_run_id and CAMPAIGN.get_active_project_name():
+            if current_run_id and resolve_work_context(self).project:
                 self._remember_campaign_training_run_in_registry(
                     run_id=current_run_id,
                     status=registry_status or (TrainingStatus.COMPLETED.value if success else TrainingStatus.FAILED.value),
@@ -823,7 +851,7 @@ def _bind_trainer_callbacks(self):
             pass
 
         status_text, status_color = self._resolve_training_end_feedback(success, safe_msg)
-        if success and CAMPAIGN.get_active_project_name():
+        if success and resolve_work_context(self).project and not is_remote:
             try:
                 self._preferred_campaign_training_result_run_id = str(getattr(self, "current_run_id", "") or "").strip()
             except Exception:
@@ -846,6 +874,8 @@ def _bind_trainer_callbacks(self):
         self._ui(self._refresh_training_start_state)
 
     def on_resource_sample(sample):
+        if self.trainer is not bound_trainer:
+            return
         summary = str((sample or {}).get("summary_text") or format_resource_sample_line(sample or {})).strip()
         if not summary:
             return
@@ -886,6 +916,8 @@ def _bind_trainer_callbacks(self):
     self.trainer.on_training_end = on_end
     self.trainer.on_resource_sample = on_resource_sample
     self.trainer.on_resource_report = on_resource_report
+    self.trainer.on_remote_log = lambda text: self._ui(lambda: self._append_to_step4_process_console(text)) if self.trainer is bound_trainer else None
+    self.trainer.on_remote_status = lambda text: self._ui(lambda: self._set_training_widget_text(self.train_progress_label, text)) if self.trainer is bound_trainer else None
 
 def _reload_history_snapshot_from_disk(self) -> bool:
     trainer = getattr(self, "trainer", None)
@@ -972,7 +1004,7 @@ def _get_pinned_history_result_keys(self) -> tuple[set[str], set[str]]:
             model_keys.add(model_key)
 
     try:
-        project_name = CAMPAIGN.get_active_project_name()
+        project_name = resolve_work_context(self).project
         project_data = (CAMPAIGN.state.get("projects", {}) or {}).get(project_name, {}) if project_name else {}
     except Exception:
         project_data = {}
@@ -1005,6 +1037,7 @@ def _get_pinned_history_result_keys(self) -> tuple[set[str], set[str]]:
     return run_ids, model_keys
 
 def _set_training_running_ui_state(self, run_id: str | None = None, *, status_text: str | None = None):
+    z4_fine_tune_protocol.refresh_monitor(self)
     resolved_run_id = str(run_id or getattr(self, "current_run_id", "") or "").strip()
 
     try:
@@ -1101,22 +1134,92 @@ def _update_training_history_progress(self, *, run_id, epoch=None, total_epochs=
             ref = refs.get(row_id, {}) if isinstance(refs, dict) else {}
             target = ref.get("target") or str(getattr(current_run, "training_target", "") or "") or self.get_campaign_training_target()
             z4_training_metrics._refresh_history_epoch_tables(self, current_run, target=target)
+        if changed:
+            _fit_history_columns(self)
         return changed
     except tk.TclError:
         # The view may have been closed while a progress callback was queued.
         return False
 
 
+def _sync_history_checks(self):
+    if getattr(self, "_history_checkboxes_enabled", False) is not True:
+        return
+    tree = self.tree
+    selected = set(tree.selection())
+    for iid in tree.get_children():
+        tick = "☑" if iid in selected else "☐"
+        if tree.item(iid, "text") != tick:
+            tree.item(iid, text=tick)
+
+
+def _toggle_history_check(self, event, *, keyboard=False):
+    tree = self.tree
+    if keyboard:
+        iid = tree.focus()
+    else:
+        if tree.identify_column(event.x) != "#0" or tree.identify_region(event.x, event.y) not in {"tree", "cell"}:
+            return None
+        iid = tree.identify_row(event.y)
+    if iid and tree.exists(iid):
+        tree.focus_set()
+        tree.focus(iid)
+        if iid in tree.selection():
+            tree.selection_remove(iid)
+        else:
+            tree.selection_add(iid)
+        _sync_history_checks(self)
+    return "break"
+
+
+def _toggle_all_history_checks(self):
+    tree = self.tree
+    rows = tree.get_children()
+    if set(rows) == set(tree.selection()):
+        tree.selection_remove(*rows)
+    else:
+        tree.selection_set(rows)
+    _sync_history_checks(self)
+
+
+def _fit_history_columns(self):
+    if getattr(self, "_history_checkboxes_enabled", False) is not True:
+        return
+    from tkinter import font as tkfont
+    tree = self.tree
+    try:
+        if not tree.winfo_exists():
+            return
+        style = ttk.Style(tree)
+        body = tkfont.Font(root=tree, font=style.lookup("Treeview", "font") or "TkDefaultFont")
+        heading = tkfont.Font(root=tree, font=style.lookup("Treeview.Heading", "font") or "TkHeadingFont")
+        padding = max(16, body.measure("  ") + 10)
+        rowheight = max(24, body.metrics("linespace") + 8)
+        if str(style.lookup("TrainingHistory.Treeview", "indent")) != "0" or str(style.lookup("TrainingHistory.Treeview", "rowheight")) != str(rowheight):
+            style.configure("TrainingHistory.Treeview", indent=0, rowheight=rowheight)
+        check_width = max(54, heading.measure("Wybór") + padding)
+        tree.column("#0", width=check_width, minwidth=check_width, stretch=False, anchor=tk.CENTER)
+        rows = tree.get_children()
+        for column in tree["columns"]:
+            required = max([heading.measure(tree.heading(column, "text"))] + [body.measure(tree.set(iid, column)) for iid in rows]) + padding
+            tree.column(column, width=required, minwidth=required, stretch=column in {"Model", "Dataset", "Run"})
+    except tk.TclError:
+        # A theme/progress callback can arrive while the view is being closed.
+        return
+
+
 def _load_history(self):
     if not hasattr(self, "tree"):
         return
-    selected_run_id = ""
+    selected_run_ids = ()
+    focused_run_id = ""
     try:
         selection = self.tree.selection()
         if selection:
-            selected_run_id = str(selection[0] or "").strip()
+            selected_run_ids = tuple(str(iid) for iid in selection)
+        focused_run_id = str(self.tree.focus() or "")
     except Exception:
-        selected_run_id = ""
+        selected_run_ids = ()
 
     try:
         self._reload_history_snapshot_from_disk()
@@ -1150,7 +1253,7 @@ def _load_history(self):
             project_scope = "history"
 
         for run in source_history.get_all_runs():
-            if CAMPAIGN.get_active_project_name():
+            if resolve_work_context(self).project:
                 iid = str(run.id)
             else:
                 scope = source_target if source_target in {"plate", "char", "vehicle"} else f"project@{project_scope}"
@@ -1165,7 +1268,7 @@ def _load_history(self):
             entries.append((iid, source_target, run))
     entries.sort(key=lambda entry:str(getattr(entry[2], "created_at", "") or ""), reverse=True)
     for iid, source_target, run in entries:
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(self).project:
             try:
                 if not self._does_history_run_match_active_campaign_target(run):
                     continue
@@ -1187,7 +1290,7 @@ def _load_history(self):
                 ).strip().lower()
             except Exception:
                 run_target = ""
-        if not CAMPAIGN.get_active_project_name() and source_target in {"plate", "char", "vehicle"}:
+        if not resolve_work_context(self).project and source_target in {"plate", "char", "vehicle"}:
             run_target = source_target
         self._history_row_refs[iid]["target"] = run_target
         target_label = self._format_history_run_target_label(run_target)
@@ -1244,19 +1347,13 @@ def _load_history(self):
             f"{float(best_map):.3f}",
         ), tags=row_tags)
 
-    if selected_run_id:
-        for item_id in self.tree.get_children():
-            try:
-                values = self.tree.item(item_id, "values")
-            except Exception:
-                values = ()
-            if str(item_id) == str(selected_run_id):
-                try:
-                    self.tree.selection_set(item_id)
-                    self.tree.focus(item_id)
-                except Exception:
-                    pass
-                break
+    surviving = [iid for iid in selected_run_ids if self.tree.exists(iid)]
+    if surviving:
+        self.tree.selection_set(surviving)
+        self.tree.focus(focused_run_id if focused_run_id in surviving else surviving[0])
+
+    _sync_history_checks(self)
+    _fit_history_columns(self)
 
     self._on_run_selected()
     try:
@@ -1287,7 +1384,7 @@ def _campaign_training_result_target(self) -> str:
     return target if target in {"plate", "char"} else ""
 
 def _campaign_training_result_candidates(self) -> list:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return []
     try:
         self._reload_history_snapshot_from_disk()
@@ -1420,6 +1517,11 @@ def _selected_campaign_training_result_run(self):
         return None
 
 def _refresh_campaign_training_result_selector(self):
+    result_host = getattr(self, 'campaign_training_result_host', None)
+    if result_host is not None:
+        if resolve_work_context(self).campaign:
+            if not result_host.winfo_manager():result_host.pack(fill=tk.X, before=self.right_nb)
+        else:result_host.pack_forget()
     selector = getattr(self, "campaign_training_result_entry", None)
     if selector is None:
         selector = getattr(self, "campaign_training_result_combo", None)
@@ -1514,7 +1616,7 @@ def _refresh_campaign_training_result_selector(self):
         except Exception:
             pass
 
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         _set_title(False)
         _rebuild_campaign_result_menu([])
         _set_selector_enabled(False)
@@ -1526,7 +1628,7 @@ def _refresh_campaign_training_result_selector(self):
                 text=f"Podepnij jako wynik bramki {_step4_finish_gate_display_id()}",
                 command=self._use_campaign_training_result_choice,
             )
-        _set_status("POZA KAMPANIĄ", "muted")
+        _set_status("", "muted")
         return
 
     candidates = _campaign_training_result_candidates(self)
@@ -1691,7 +1793,7 @@ def _promote_selected_run_model_to_campaign(self):
             "Brak runu",
             "Najpierw wybierz zakończony run treningu z historii."
         )
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return messagebox.showwarning(
             "Brak projektu",
             f"Wynik bramki {_step4_finish_gate_display_id()} można wskazać tylko w aktywnej kampanii."
@@ -1823,7 +1925,7 @@ def _resume_selected_run(self):
         return
 
     if not self._is_history_run_resume_allowed(run):
-        if self._is_history_run_resumable(run) and CAMPAIGN.get_active_project_name():
+        if self._is_history_run_resumable(run) and resolve_work_context(self).project:
             return messagebox.showerror(
                 "Wznowienie niedostępne",
                 "W kampanii możesz wznowić tylko ostatni wznowialny run aktywnego toru.\n\n"
@@ -1905,7 +2007,7 @@ def _resume_selected_run(self):
         self._last_training_completion_summary_run_id = None
         self._step4_campaign_finish_ready = False
         try:
-            if CAMPAIGN.get_active_project_name():
+            if resolve_work_context(self).project:
                 CAMPAIGN.set_step4_finish_state(False)
         except Exception:
             pass
@@ -1940,7 +2042,7 @@ def _resume_selected_run(self):
         self._training_started_monotonic = time.perf_counter()
         self._training_started_wall_clock = datetime.datetime.now()
         self._append_train_log(f"[RESUME] Wznowiono trening z checkpointu: {last_weights}")
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(self).project:
             self._pending_campaign_model_type = self.get_campaign_training_target()
             try:
                 self._remember_campaign_training_run_in_registry(
@@ -2051,7 +2153,7 @@ def _show_history_context_menu(self, event=None):
             validation_ready = False
         try:
             promotable = bool(
-                CAMPAIGN.get_active_project_name()
+                resolve_work_context(self).project
                 and str(getattr(selected_run, "status", "") or "").strip().lower() == TrainingStatus.COMPLETED.value
                 and self._infer_history_run_target(selected_run) in {"plate", "char"}
                 and self._resolve_history_run_best_weights(selected_run) is not None
@@ -2163,7 +2265,7 @@ def _is_history_run_fine_tune_candidate(self, run) -> bool:
     if run is None:
         return False
 
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         if not z4_history_runtime._history_run_matches_active_storage(self, run):
             return False
     else:
@@ -2220,7 +2322,7 @@ def _select_selected_run_as_fine_tune_base(self):
             "Brak runu",
             "Najpierw wybierz ukończony run z historii treningów."
         )
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         if not z4_history_runtime._ensure_history_run_storage_for_action(self, run):
             return
     if not self._is_history_run_fine_tune_candidate(run):
@@ -2265,14 +2367,11 @@ def _select_selected_run_as_fine_tune_base(self):
         )
     except Exception:
         pass
-    return messagebox.showinfo(
-        "Dotrenowanie ustawione",
-        (
-            f"Model z runu {run_label} został ustawiony jako punkt startowy dotrenowania.\n\n"
-            "Teraz wybierz wariant datasetu i parametry, a potem użyj `Rozpocznij trening`. "
-            "Powstanie nowy run-kandydat; poprzedni model nie zostanie nadpisany."
-        ),
-    )
+    # Selection only: keep the current dataset and every training parameter.
+    if hasattr(self,'main_nb') and hasattr(self,'tab_train'):
+        self.main_nb.select(self.tab_train)
+    try:self.train_left_canvas.yview_moveto(0.)
+    except Exception:pass
 
 
 def _select_selected_ranking_run_as_fine_tune_base(self):
@@ -2363,7 +2462,7 @@ def _show_ranking_context_menu(self, event=None):
     if has_run:
         try:
             promotable = bool(
-                CAMPAIGN.get_active_project_name()
+                resolve_work_context(self).project
                 and str(getattr(run, "status", "") or "").strip().lower() == TrainingStatus.COMPLETED.value
                 and self._infer_history_run_target(run) in {"plate", "char"}
                 and self._resolve_history_run_best_weights(run) is not None
@@ -2493,6 +2592,57 @@ def _open_current_run_details_folder(self):
         )
     return self._open_path(Path(output_dir))
 
+
+def _training_details_report(self, *, save_as=False):
+    """Export the selected historical run, never the active training form."""
+    from ..training.training_report import TrainingReportGenerator
+    run = getattr(self, '_run_details_current_run', None)
+    if run is None:
+        return messagebox.showwarning('Raport treningu', 'Wybierz trening w historii i otwórz jego szczegóły.')
+    destination = None
+    if save_as:
+        destination = filedialog.asksaveasfilename(parent=self._run_details_dialog,
+            title='Zapisz raport treningu', defaultextension='.html',
+            initialfile='raport_treningu.html', filetypes=[('Raport HTML', '*.html')])
+        if not destination:
+            return None
+    try:
+        # Derived reports live outside the historical run. Existing reports,
+        # checkpoints, CSV and history are never overwritten by viewing/export.
+        report = TrainingReportGenerator.openable_report(run.to_dict(), CONFIG.WORKSPACE_DIR / 'reports/training')
+        if destination:
+            return TrainingReportGenerator.save_copy(report, Path(destination))
+        self._open_path(report)
+        return report
+    except Exception as exc:
+        return messagebox.showerror('Nie zapisano raportu', f'Nie można przygotować raportu wybranego treningu: {exc}')
+
+def _verify_open_run_details(self, run, dialog):
+    """Update only this still-open card after the bounded checkpoint/log read."""
+    from ..training.run_evidence import verified_run_parameters, run_identity
+    identity=run_identity(run);token=object();self._run_details_verification_token=token
+    messages=queue.Queue();timer=[None];alive=[True]
+    def task():
+        try:messages.put(verified_run_parameters(run))
+        except Exception as exc:messages.put(dict(identity=identity,error=str(exc)))
+    def poll():
+        if not alive[0] or self._run_details_verification_token is not token:return
+        try:value=messages.get_nowait()
+        except queue.Empty:
+            timer[0]=dialog.after(50,poll);return
+        if run_identity(getattr(self,'_run_details_current_run',run))!=identity:return
+        self._run_details_evidence=value
+        self._set_metric_table_rows(self.run_details_config_tree,self._build_training_run_detail_rows(run))
+    def destroyed(event):
+        if event.widget is not dialog:return
+        alive[0]=False
+        if timer[0]:
+            try:dialog.after_cancel(timer[0])
+            except tk.TclError:pass
+    dialog.bind('<Destroy>',destroyed,add='+')
+    threading.Thread(target=task,daemon=True).start();timer[0]=dialog.after(50,poll)
+
+
 def _open_run_details_modal(self, run):
     if run is None:
         return messagebox.showwarning(
@@ -2585,7 +2735,8 @@ def _open_run_details_modal(self, run):
         )
 
         actions = ttk.Frame(shell, style="Panel.TFrame")
-        actions.pack(fill=tk.X, pady=(12, 0))
+        # Reserve the footer before the expanding tables, also at 125% DPI.
+        actions.pack(side=tk.BOTTOM, before=body, fill=tk.X, pady=(12, 0))
         ttk.Button(
             actions,
             text="Pokaż wykresy treningu",
@@ -2604,6 +2755,13 @@ def _open_run_details_modal(self, run):
             command=self._open_current_run_validation_modal,
             style="WorkflowCard.TButton",
         ).pack(side=tk.LEFT, padx=(0, 8))
+        report_button = ttk.Menubutton(actions, text='Raport', style='TMenubutton')
+        report_menu = tk.Menu(report_button, tearoff=False)
+        report_menu.add_command(label='Otwórz raport HTML', command=lambda: _training_details_report(self))
+        report_menu.add_command(label='Zapisz raport HTML jako…', command=lambda: _training_details_report(self, save_as=True))
+        report_button.configure(menu=report_menu)
+        report_button.pack(side=tk.LEFT, padx=(0, 8))
+        self.run_details_report_menu = report_menu
         ttk.Button(
             actions,
             text="Zamknij",
@@ -2612,6 +2770,7 @@ def _open_run_details_modal(self, run):
 
     self._run_details_current_run_id = run_id
     self._run_details_current_run = run
+    self._run_details_evidence = None
     try:
         self.run_details_title_lbl.configure(text=f"Szczegóły runu: {run_ref.id or self._shorten_training_text(run_name, 72)}")
     except Exception:
@@ -2631,6 +2790,8 @@ def _open_run_details_modal(self, run):
         getattr(self, "run_details_metric_tree", None),
         self._build_training_run_metric_rows(run),
     )
+    self.run_details_metric_tree.heading(self.run_details_metric_tree['columns'][2], text="Maks. historii")
+    _verify_open_run_details(self, run, dialog)
 
     try:
         # Wyczyść transient również przy ponownym pokazaniu istniejącego okna.
@@ -2818,7 +2979,7 @@ def _load_ranking(self):
             return str(Path(raw))
 
     project_model_paths: set[str] = set()
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         try:
             for candidate in self._collect_project_ranking_model_candidates(target):
                 try:

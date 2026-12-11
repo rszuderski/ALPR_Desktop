@@ -144,6 +144,7 @@ def test_parallel_admissions_cannot_register_the_same_image_twice(tmp_path):
 
 def test_record_iteration_ingest_uses_the_shared_guard(tmp_path):
     manager = CampaignManager.__new__(CampaignManager)
+    manager._ingest_manifest_cache = {}
     manager.state = {"projects": {"demo": {"current_iteration": 1}}}
     manager._resolve_project_name = lambda name=None: "demo"
     manager.get_iteration_raw_dir = lambda *args: tmp_path / "raw"

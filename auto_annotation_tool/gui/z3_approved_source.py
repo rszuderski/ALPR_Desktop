@@ -15,6 +15,8 @@ from ..plate_import_validation import project_plate_conflicts, conflict_shape_ke
 
 
 def build_approved_plate_source(entries, state_dir) -> dict:
+    from ..campaign_image_identity import ImageHashIndex
+    index=ImageHashIndex(Path(state_dir)/'image_hash_index.json')
     conflicts = project_plate_conflicts(state_dir)
     conflict_index = {conflict_shape_key(c["filename"], c["image_size"], c["polygon"]): c for c in conflicts}
     records = []
@@ -22,6 +24,9 @@ def build_approved_plate_source(entries, state_dir) -> dict:
         source = Path(str(entry.get("source_image_path") or "")).resolve()
         if not source.is_file():
             raise ValueError(f"Brakuje zatwierdzonego obrazu: {entry.get('image_name') or source}")
+        expected=entry.get('source_file_sha256')
+        if expected and index.fingerprint(source)!=expected:
+            raise ValueError(f"Zmieniona fotografia SHA-256: {entry.get('image_name') or source}")
         plates = []
         for plate in entry.get("plates") or []:
             points = [(float(x), float(y)) for x, y in plate.get("polygon", [])]

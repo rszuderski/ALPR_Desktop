@@ -18,7 +18,7 @@ def test_history_rows_have_project_scope():
 def test_external_completed_run_can_be_finetune_parent_in_free_mode():
     source = read("auto_annotation_tool/gui/z4_training_runtime.py")
     assert "active_target = str(self._get_selected_training_target()" in source
-    assert "if CAMPAIGN.get_active_project_name():" in source
+    assert "if resolve_work_context(self).project:" in source
 
 def test_parent_history_dir_is_persisted_for_resolution():
     source = read("auto_annotation_tool/gui/z4_training_metrics.py")

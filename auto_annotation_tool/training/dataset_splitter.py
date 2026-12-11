@@ -82,6 +82,7 @@ class DatasetSplitter:
                         return False,'Ten wariant zawiera już syntetyki. Podziel zbiór źródłowy, potem wygeneruj syntetyki tylko dla nowego train.',{}
                     return self._split_character_groups(source_dir, output_dir, ratios, manifest, progress_callback)
             except (ValueError, OSError, TypeError, KeyError) as exc:
+                logger.exception("Nie udało się przygotować grupowego splitu datasetu źródłowego")
                 return False, f"Niepoprawny manifest źródłowy: {exc}", {}
         
         # Zbierz wszystkie obrazy

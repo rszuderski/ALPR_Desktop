@@ -9,6 +9,8 @@ Pomost datasetowy pozostaje tylko na potrzeby kampanii.
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 import hashlib
 import os
@@ -820,7 +822,7 @@ def _open_selected_run_analysis(self, event=None):
     self._open_run_analysis_window(run)
 
 def _collect_project_ranking_model_candidates(self, target: str | None = None) -> list[Path]:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return []
     normalized_target = CONFIG.normalize_task_target(target or self._get_ranking_task_target())
     if normalized_target not in {"plate", "char"}:
@@ -1004,7 +1006,7 @@ def _get_ranking_scope(self) -> str:
     if raw in {"Projekt", "Globalne"}:
         return raw
     try:
-        return "Projekt" if CAMPAIGN.get_active_project_name() else "Globalne"
+        return "Projekt" if resolve_work_context(self).project else "Globalne"
     except Exception:
         return "Globalne"
 
@@ -1025,7 +1027,7 @@ def _ranking_model_candidate_scope(self, path_like, target: str | None = None) -
     normalized_target = CONFIG.normalize_task_target(target or self._get_ranking_task_target())
     project_keys: set[str] = set()
     try:
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(self).project:
             for candidate in _collect_project_ranking_model_candidates(self, normalized_target):
                 key = _ranking_path_key(candidate)
                 if key:
@@ -2563,7 +2565,7 @@ def _build_ranking_panel_v2(self, parent):
     self.rank_data_dir = tk.StringVar()
     self.rank_split_var = tk.StringVar(value="test")
     if not hasattr(self, "rank_scope_var"):
-        default_scope = "Projekt" if CAMPAIGN.get_active_project_name() else "Globalne"
+        default_scope = "Projekt" if resolve_work_context(self).project else "Globalne"
         self.rank_scope_var = tk.StringVar(value=default_scope)
     self.rank_progress_var = tk.DoubleVar(value=0.0)
     self.btn_run_rank = None

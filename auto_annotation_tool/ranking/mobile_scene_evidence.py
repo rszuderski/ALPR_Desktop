@@ -68,7 +68,7 @@ def ids(value):
         raise ValueError('Duplicate identity')
     return set(value)
 
-def _validate_contract(archive, descriptor, session, attempts):
+def _validate_contract(archive, descriptor, session, attempts, f6=None):
     caps = descriptor.get('capabilities', {})
     if not caps.get('scene_evidence_v1') and (not caps.get('mt_detection_roles_v1')):
         return {'available': False}
@@ -87,6 +87,9 @@ def _validate_contract(archive, descriptor, session, attempts):
         raise ValueError('F5A evidence contract violation')
 
     def rows(name):
+        if f6 and f6.get('available'):
+            from .mobile_f6_execution_evidence import checked_rows
+            return list(checked_rows(archive,name,json.loads(archive.read('manifest.json'))))
         info = archive.getinfo(name)
         if not info.file_size <= 32 * 1024 * 1024:
             raise ValueError('Evidence index too large')
@@ -159,7 +162,8 @@ def _validate_contract(archive, descriptor, session, attempts):
             if not (row['source_frame_entry'] is None and row['source_frame_sha256'] is None):
                 raise ValueError('F5A evidence contract violation')
         calls = ids(row['mt_invocation_ids'])
-        if not calls <= invocations.keys():
+        known_starts = set(invocations) | (set(f6.get('mt_invocations', {})) if f6 and f6.get('available') else set())
+        if not calls <= known_starts:
             raise ValueError('Scene references a nonexistent MT')
         if not not scene_calls & calls:
             raise ValueError('Invocation assigned to multiple scenes')
@@ -176,6 +180,13 @@ def _validate_contract(archive, descriptor, session, attempts):
         if not row['links_status'] in {'COMPLETE', 'INCOMPLETE'}:
             raise ValueError('F5A evidence contract violation')
         for mp in row['mp_observations']:
+            needed=set(('source_stamp trace_frame_id execution_status selected_rois').split())
+            if mp.get('execution_status') in ('EXECUTED','NOT_RUN'):
+                needed.update(('raw_count','rejected_class_count','rejected_class_ids'))
+            if mp.get('execution_status')=='NOT_RUN':needed.add('not_run_reason')
+            missing=needed-set(mp)
+            if missing:
+                raise ValueError('MP_OBSERVATION_FIELDS_MISSING: '+','.join(sorted(missing)))
             stamp(mp['source_stamp'])
             integer(mp['trace_frame_id'])
             if not mp['execution_status'] in {'EXECUTED', 'NOT_RUN', 'FAILED'}:
@@ -305,7 +316,7 @@ def _index(archive, name, manifest):
     _require(not text.startswith('\ufeff'), 'F5A JSONL BOM forbidden')
     return [json.loads(line, object_pairs_hook=_unique_fields) for line in text.splitlines() if line.strip()]
 
-def read_extension(archive, descriptor, session, manifest, report):
+def read_extension(archive, descriptor, session, manifest, report, *, f6=None):
     """Native reader extension; absent legacy capability carries no scene claim."""
     import csv
     import io
@@ -319,12 +330,22 @@ def read_extension(archive, descriptor, session, manifest, report):
         return dict(available=False, status='ABSENT', scenes=(), roles=())
     _require(all(declared), 'F5A v1 producer declares scene and role capabilities together')
     _require(session.get('experiment_type') == 'roi_budget', 'F5A extension outside roi_budget')
-    attempts_text = _checked_bytes(archive, 'samples/attempts.csv', manifest, 32 * 1024 * 1024).decode('utf-8-sig')
-    attempts = list(csv.DictReader(io.StringIO(attempts_text)))
-    summary = _validate_contract(archive, descriptor, session, attempts)
-    scenes = _index(archive, descriptor['scene_evidence_file'], manifest)
-    roles = _index(archive, descriptor['mt_detection_roles_file'], manifest)
-    _require(type(session.get('scene_evidence_pending_loss_unknown')) is bool, 'Missing pending-loss qualification')
+    active_f6=bool(f6 and f6.get('available'))
+    if active_f6:
+        from .mobile_f6_execution_evidence import checked_hash, checked_rows
+        checked_hash(archive,'samples/attempts.csv',manifest)
+        with archive.open('samples/attempts.csv') as stream:
+            attempts=list(csv.DictReader(io.TextIOWrapper(stream,encoding='utf-8-sig')))
+        scenes=list(checked_rows(archive,descriptor['scene_evidence_file'],manifest))
+        roles=list(checked_rows(archive,descriptor['mt_detection_roles_file'],manifest))
+    else:
+        attempts_text = _checked_bytes(archive, 'samples/attempts.csv', manifest, 32 * 1024 * 1024).decode('utf-8-sig')
+        attempts = list(csv.DictReader(io.StringIO(attempts_text)))
+        scenes = _index(archive, descriptor['scene_evidence_file'], manifest)
+        roles = _index(archive, descriptor['mt_detection_roles_file'], manifest)
+    summary = _validate_contract(archive, descriptor, session, attempts, f6=f6)
+    pending=session.get('scene_evidence_pending_loss_unknown', (session.get('f6_evidence') or {}).get('pending_loss_unknown') if active_f6 else None)
+    _require(type(pending) is bool, 'Missing pending-loss qualification')
     for key in SUMMARY_FIELDS:
         value = session.get(key)
         if key.endswith('_complete'):
@@ -333,7 +354,7 @@ def read_extension(archive, descriptor, session, manifest, report):
             integer(value)
         _require(manifest.get(key) == value == report.get('research_collection', {}).get(key), 'Extension summary conflict')
     _require(session['scene_evidence_written'] + session['scene_evidence_missing'] == session['scene_evidence_expected'], 'Scene denominator conflict')
-    if session['scene_evidence_pending_loss_unknown']:
+    if pending:
         _require(not session['scene_evidence_complete'], 'Unknown pending loss cannot be complete')
     by_call = {}
     last = -1
@@ -395,5 +416,5 @@ def read_extension(archive, descriptor, session, manifest, report):
             verified_images.add(entry)
     summary.update(status='VALID' if summary['scene_evidence_complete'] and summary['mt_detection_roles_complete'] else 'PARTIAL',
                    scenes=tuple(scenes), roles=tuple(roles), contract_sha256=CONTRACT_SHA256,
-                   pending_loss_unknown=session['scene_evidence_pending_loss_unknown'])
+                   pending_loss_unknown=pending)
     return summary

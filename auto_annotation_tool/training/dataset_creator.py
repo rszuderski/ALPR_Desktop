@@ -74,6 +74,7 @@ class DatasetCreator:
     
     def __init__(self):
         self.annotations: List[PlateAnnotation] = []
+        self.preview_annotations: List[PlateAnnotation] = []
         self._pose_parse_errors: list[str] = []
         self.xml_image_names: set[str] = set()
         self.annotated_image_names: set[str] = set()
@@ -163,6 +164,7 @@ class DatasetCreator:
         }
         
         self.annotations = []
+        self.preview_annotations = []
         self._pose_parse_errors = []
         self.xml_image_names = set()
         self.annotated_image_names = set()
@@ -225,6 +227,7 @@ class DatasetCreator:
                                 points=points,
                                 attributes={a.get('name', ''): a.text or '' for a in poly.findall('attribute')},
                             )
+                            self.preview_annotations.append(annotation)
                             annotation.to_yolo_pose()  # Validate before accepting this source.
                             self.annotations.append(annotation)
                             self.annotated_image_names.add(img_name)
@@ -294,7 +297,7 @@ class DatasetCreator:
                 images_data[ann.image_name] = []
             images_data[ann.image_name].append(ann)
         
-        from .scene_split import assign_scene_splits, check_new_split_destination, save_scene_assignment
+        from .scene_split import assign_scene_splits, check_new_split_destination, save_scene_assignment, scene_groups
         image_names = list(images_data)
         n_total = len(image_names)
         try:
@@ -302,7 +305,8 @@ class DatasetCreator:
             if split_ratios.get("train", 0) <= 0 or split_ratios.get("val", 0) <= 0:
                 raise ValueError("YOLO Pose wymaga niepustych splitów train i val.")
             grouped, assignment = assign_scene_splits(
-                [{"name": name, "image": Path(images_dir) / name} for name in image_names], split_ratios)
+                [{"name": name, "image": Path(images_dir) / name} for name in image_names], split_ratios,
+                source_groups=scene_groups(images_dir))
         except (OSError, ValueError) as exc:
             return False, str(exc), stats
         splits = {split: {item["name"] for item in items} for split, items in grouped.items()}
@@ -356,6 +360,8 @@ class DatasetCreator:
         # Utwórz data.yaml
         self._create_data_yaml(output_dir)
         save_scene_assignment(output_dir, assignment)
+        from ..ranking.scene_classification import carry_training
+        carry_training(output_dir,[images_dir])
         
         return True, f"Utworzono dataset: {stats['total']} obrazów", stats
     
@@ -408,6 +414,16 @@ class DatasetCreator:
 
     @staticmethod
     def _save_stage_manifest(manifest_path: Path, payload: Dict) -> None:
+        from ..input_collections import context,memberships
+        from ..campaign_image_identity import photograph_sha256
+        manifest,by_sha=context()
+        by_path={str(Path(path)):row for row in by_sha.values() for path in (row.get('source_path'),row.get('target_path')) if path}
+        for entry in payload.get('entries',{}).values():
+            path=str(Path(entry.get('source_dir',''))/entry.get('image_name',''))
+            row=by_path.get(path)
+            if row:
+                entry.update(source_identity_sha256=photograph_sha256(row),collection_ids=list(row.get('collection_ids',[])))
+        payload['input_collections']=dict(manifest.get('input_collections',{}))
         manifest_path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2),
             encoding='utf-8',

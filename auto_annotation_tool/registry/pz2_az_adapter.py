@@ -125,6 +125,8 @@ def pz2_metadata_to_az_payload(
     expected_text = _expected_text(data)
     if expected_text:
         payload["expected_text"] = expected_text
+    from ..plate_ground_truth import ground_truth_reference_metadata
+    payload['text_reference_metadata']=ground_truth_reference_metadata(dict(data.get('plate_attributes') or {},**data))
 
     return canonicalize_az_payload(payload)
 
@@ -164,8 +166,18 @@ def derive_pz2_revision_context(
         source_kind = "pz2_detect"
         trust_state = "auto"
 
-    if excluded:
+    if (data.get('annotation_selection') or {}).get('requires_version_selection'):
+        effective_status = 'version_selection_required'
+    elif (data.get('annotation_selection') or {}).get('active') is False:
+        effective_status = 'superseded_by_reference'
+    elif excluded:
         effective_status = "excluded"
+    elif data.get('az_version_conflict'):
+        effective_status = 'version_selection_required'
+    elif _external_reference_current(data):
+        effective_status = 'accepted_external_reference'
+        source_kind = 'external_reference'
+        trust_state = 'accepted_external_reference'
     elif approved:
         effective_status = "approved"
     elif status == "perfect":
@@ -231,6 +243,7 @@ def az_revision_to_pz2_metadata(
         )
 
     result = copy.deepcopy(dict(base_data))
+    result['crop_identity_sha256'] = payload_identity
 
     layout_raw = payload.get("layout")
     layout_raw = layout_raw if isinstance(layout_raw, Mapping) else {}
@@ -322,6 +335,7 @@ def az_revision_to_pz2_metadata(
     expected_text = str(payload.get("expected_text") or "").strip().upper()
     if expected_text:
         result["ground_truth_text"] = expected_text
+    result.update(payload.get('text_reference_metadata') or {})
 
     # REVIEW nie jest odtwarzany z decyzji projektu źródłowego.
     # Dla cross-project importu tworzymy lokalny stan TARGET=in_progress.
@@ -363,7 +377,16 @@ def az_revision_to_pz2_metadata(
         "requires_review": bool(imported_pending_review),
     }
 
+    if effective_status == 'accepted_external_reference':
+        from ..gui.z3_review_runtime import accept_external_character_reference
+        accept_external_character_reference(result, revision_id=str(revision['az_revision_id']),
+            payload_sha256=str(revision['payload_sha256']), provider=str(revision.get('source_kind') or 'external_reference'))
     return result
+
+
+def _external_reference_current(data):
+    from ..gui.z3_review_runtime import external_character_reference_is_current
+    return external_character_reference_is_current(data)
 
 
 def _az_layout_kind_to_pz2(value: Any) -> str:

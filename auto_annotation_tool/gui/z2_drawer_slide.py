@@ -7,14 +7,15 @@ from .campaign_sidebar import ProjectSidebarToggle
 
 class PreviewDrawerSlide:
     def __init__(self, owner, *, clock=perf_counter, host=None):
+        from ..config import SESSION
         self.owner = owner
         self.panel = owner.preview_overlay_dock
         self.host = host if host is not None else owner.canvas_frame
         self.clock = clock
-        self.hidden = False
+        self.hidden = bool(SESSION.get('annotation','tools_drawer_hidden',True))
         self.active = False
-        self.visible = 1.0
-        self.target = 1.0
+        self.visible = 0.0 if self.hidden else 1.0
+        self.target = self.visible
         self._job = None
         self._geometry = None
         self._destroyed = False
@@ -30,6 +31,21 @@ class PreviewDrawerSlide:
         self.button.place_forget()
         self.panel.bind("<Destroy>", self._destroy, add="+")
         self.panel.bind("<Configure>", self._configure, add="+")
+        self.host.bind("<Configure>", self._host_configure, add="+")
+
+    def _host_configure(self,event):
+        """Keep the existing dock at its right inset after pane reattachment."""
+        if self._destroyed or event.widget is not self.host or self._geometry is None:return
+        old_width,x,y,width,height=self._geometry
+        new_width,new_height=int(event.width),int(event.height)
+        if new_width <= 1 or new_height <= 1:return
+        x=max(8,new_width-(old_width-x))
+        y=max(68, int(getattr(self.owner, '_preview_hud_bottom_in_view', 60))+12)
+        height=min(height,max(24,new_height-y-10))
+        self._geometry=(new_width,x,y,width,height)
+        self._paint()
+        compass=getattr(self.owner,'preview_hint_frame',None)
+        if compass is not None and compass.winfo_ismapped():compass.lift()
 
     def _configure(self, event):
         if event.widget is self.panel and self._job is not None:
@@ -38,17 +54,26 @@ class PreviewDrawerSlide:
     def place(self, frame_width, x, y, width, height, *, fullscreen, toggle_y=6):
         if self._destroyed:
             return
+        # Rendering controls can flush Tk's pending allocation. Re-read the
+        # host after that render instead of restoring its previous dimensions.
+        actual_width=self.host.winfo_width()
+        if actual_width <= 1:actual_width=frame_width
+        x=max(8,x+actual_width-frame_width)
+        frame_width=actual_width
+        y=max(y, toggle_y + 4)
+        if self.host.winfo_height() > 1:
+            height=min(height,max(24,self.host.winfo_height()-y-10))
         if fullscreen and getattr(self.button, "orientation", "horizontal") != "vertical":
             y = max(y, toggle_y + 6 + self.button._height)
         self._geometry = (frame_width, x, y, width, height)
-        if fullscreen != self.active:
+        if not self.active:
             self._cancel()
-            self.active = fullscreen
-            self.visible = self.target = 0.0 if fullscreen and self.hidden else 1.0
+            self.active = True
+            self.visible = self.target = 0.0 if self.hidden else 1.0
         palette = get_runtime_palette(self.owner)
         if palette != self.button.palette:
             self.button.set_palette(palette)
-        if fullscreen:
+        if self.active:
             self.button.set_collapsed(self.hidden)
             if getattr(self.button, "orientation", "horizontal") == "vertical":
                 self.button.place(
@@ -67,6 +92,9 @@ class PreviewDrawerSlide:
         if not self.active or self._destroyed:
             return
         self.hidden = not self.hidden
+        from ..config import SESSION
+        SESSION.set('annotation','tools_drawer_hidden',self.hidden)
+        SESSION.save_session()
         self._cancel()
         self.target = 0.0 if self.hidden else 1.0
         self._from = self.visible

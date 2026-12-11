@@ -105,6 +105,8 @@ def canonical_raw_detection_hash(raw_detection: dict | None) -> str:
         ).strip().upper(),
         "characters": prepared,
     }
+    if 'postprocessing_policy' in raw:
+        core['postprocessing_policy']=raw['postprocessing_policy']
     payload = json.dumps(
         core,
         ensure_ascii=False,

@@ -31,6 +31,7 @@ GEOMETRY_REASONS = {
     'UNDETERMINED': 'Nie można ustalić pełnego obrysu',
 }
 PROTOCOL = 'MANUAL_SOURCE_PHOTOGRAPH_NO_PREDICTIONS_V1'
+ASSISTED_PROTOCOL = 'MANUAL_SOURCE_PHOTOGRAPH_ASSISTED_V1'
 OUTPUT_FOLDER = '04_GT_FOTOGRAFII_Z4'
 
 
@@ -259,20 +260,24 @@ class PhotoReference:
     """Source/save adapter, not an Android review or a scoring engine."""
     def __init__(self, material, path=None):
         self.material = material
+        self.annotation_protocol = getattr(material, 'annotation_protocol', PROTOCOL)
+        self.predictions_exposed = getattr(material, 'predictions_exposed', False)
         self.path = Path(path or material.default_output).resolve()
         if self.path == material.sort_path or self.path == material.tv_path or self.path.suffix != '.json' or self.path.is_relative_to(material.root):
             raise ValueError('Referencję zapisz poza katalogiem oryginalnych fotografii.')
         self._disk_sha = digest(self.path) if self.path.exists() else None
         self.data = read_json(self.path) if self.path.exists() else dict(schema=SCHEMA,
             reference_id=str(uuid.uuid4()), revision=0, last_image_id=material.order[0],
-            annotation_protocol=PROTOCOL, predictions_exposed=False,
+            annotation_protocol=self.annotation_protocol, predictions_exposed=self.predictions_exposed,
             dataset_independence=material.independence,
             source_manifests={Path(p).name:v['sha256'] for p,v in material.proof.items()},
             images=copy.deepcopy(material.images), reviews={}, events=[])
         self._validate(self.data)
 
     def _validate(self, data):
-        if data.get('schema') not in (SCHEMA, SCHEMA_V2, SCHEMA_V3) or data.get('annotation_protocol') != PROTOCOL or data.get('predictions_exposed') is not False:
+        if (data.get('schema') not in (SCHEMA, SCHEMA_V2, SCHEMA_V3)
+                or data.get('annotation_protocol') != self.annotation_protocol
+                or data.get('predictions_exposed') is not self.predictions_exposed):
             raise ValueError('Nieobsługiwany kontrakt referencji. Nie zmieniono istniejącego pliku.')
         if data.get('source_manifests') != {Path(p).name:v['sha256'] for p,v in self.material.proof.items()}:
             raise ValueError('Referencja dotyczy innych manifestów materiału.')
@@ -395,17 +400,30 @@ class PhotoReference:
         if state['objects']:return 'Wymaga uzupełnienia'
         return 'W trakcie' if key in self.data['reviews'] else 'Do oznaczenia'
 
+    def _refresh_annotation_context(self):
+        context = getattr(self.material, 'annotation_context', None)
+        if callable(context) and context().get('predictions_exposed') and not self.predictions_exposed:
+            self.predictions_exposed = True
+            self.annotation_protocol = ASSISTED_PROTOCOL
+
     def _save(self, changed, key, action):
+        if getattr(self.material, 'readonly', False):
+            raise ValueError('Zamrożona referencja jest tylko do odczytu; przygotuj nową wersję manifestu.')
         self.material.verify(key)
+        self._refresh_annotation_context()
+        changed['predictions_exposed'] = self.predictions_exposed
+        changed['annotation_protocol'] = self.annotation_protocol
         self._validate(changed)
         with _write_lock(self.path.with_suffix('.write.lock')):
             current=digest(self.path) if self.path.exists() else None
             if current != self._disk_sha:
                 raise ValueError('Oceny zmieniły się w innym oknie. Otwórz referencję ponownie; niezapisane zmiany pozostają w tym oknie.')
-            if current and self.data['schema']!=changed['schema']:
+            context_changed = (self.data['predictions_exposed'] != changed['predictions_exposed'] or
+                               self.data['annotation_protocol'] != changed['annotation_protocol'])
+            if current and (self.data['schema']!=changed['schema'] or context_changed):
                 # Same lock and exact pre-migration bytes. A failed backup blocks
                 # the save. Never overwrite a previously created backup.
-                target=changed['schema'].rsplit('.',1)[-1]
+                target='context' if context_changed else changed['schema'].rsplit('.',1)[-1]
                 backup=self.path.with_name(f'{self.path.stem}.pre-{target}-{current}.json')
                 original=self.path.read_bytes()
                 if hashlib.sha256(original).hexdigest()!=current:
@@ -419,12 +437,13 @@ class PhotoReference:
             changed['revision']=self.data['revision']+1
             changed['last_image_id']=key
             changed['events'].append(dict(at=datetime.now(timezone.utc).isoformat(),action=action,
-                image_id=key,revision=changed['revision'],predictions_exposed=False))
+                image_id=key,revision=changed['revision'],predictions_exposed=self.predictions_exposed))
             _atomic_write_json(self.path,changed)
             self._disk_sha=digest(self.path)
             self.data=changed
 
     def _change(self, key, action, change):
+        self._refresh_annotation_context()
         state=self.state(key);result=change(state)
         self._validate_state(key,state)
         if state==self.state(key):return result
@@ -435,7 +454,7 @@ class PhotoReference:
             changed['schema']=SCHEMA_V2
         review=changed['reviews'].setdefault(key,dict(versions={'initial':dict(state=blank())},timeline=['initial'],cursor=0))
         vid='version-'+uuid.uuid4().hex
-        review['versions'][vid]=dict(state=state,action=action,annotation_protocol=PROTOCOL,predictions_exposed=False)
+        review['versions'][vid]=dict(state=state,action=action,annotation_protocol=self.annotation_protocol,predictions_exposed=self.predictions_exposed)
         review['timeline']=review['timeline'][:review['cursor']+1]+[vid]
         review['cursor']+=1
         self._save(changed,key,action)

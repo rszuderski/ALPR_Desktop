@@ -73,6 +73,8 @@ def from_sorter(path, population, *, require_completed=True):
     if require_completed and source.get('copy_status') != 'completed':
         raise ValueError('Najpierw zatwierdź zapis fotografii w Sortowni.')
     selected = set(source.get('selected_image_sha256', []))
+    if not require_completed and source.get('material_purpose')=='classification':
+        selected=set(source.get('classification_population_sha256',selected))
     if not set(population) <= selected:
         raise ValueError('Manifest Sortowni nie obejmuje fotografii materiału (SHA).')
     data = empty(population, source['tag_catalog'])

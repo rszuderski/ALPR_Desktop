@@ -1,5 +1,6 @@
 """F5A/21 original Android TV crop delivery; mutations/GT stay in private copies."""
 from pathlib import Path
+from _private_test_data import private_test_path
 import copy
 import hashlib
 import json
@@ -13,8 +14,8 @@ from auto_annotation_tool.ranking.mobile_package_experiments import read_mobile_
 from auto_annotation_tool.ranking.mobile_human_review import MobileReviewSession
 from auto_annotation_tool.ranking import mobile_tv_bbox_evidence as tv
 
-PRODUCER = Path(r'C:\Users\48572\Desktop\plan\F5A_20_ANDROID_DOWODY_20261106')
-PROOF = Path(r'C:\Users\48572\Desktop\plan\F5A_21_DESKTOP_TV_BBOX_DOWODY_20261107')
+PRODUCER = private_test_path('F5A_20_ANDROID_DOWODY_20261106')
+PROOF = private_test_path('F5A_21_DESKTOP_TV_BBOX_DOWODY_20261107')
 INVENTORY = {r['name']: r for r in json.loads((PRODUCER / 'fixture_inventory.json').read_text(encoding='utf-8'))}
 REFERENCE = json.loads((PROOF / 'canonical_java_reference.json').read_text(encoding='utf-8'))
 

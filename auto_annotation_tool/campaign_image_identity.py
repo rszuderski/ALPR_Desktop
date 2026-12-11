@@ -19,6 +19,17 @@ SCHEMA = "alpr.campaign.image-hash-index.v1"
 MANIFEST_IDENTITY = "alpr.campaign.image-identity.v1"
 
 
+def photograph_sha256(record):
+    """Stored photograph identity; names and locations are never identities."""
+    for field in ('source_identity_sha256', 'source_image_id', 'source_sha256', 'source_file_sha256', 'content_sha256'):
+        value=str((record or {}).get(field) or '').lower().removeprefix('img-sha256-').removeprefix('src-sha256-')
+        if re.fullmatch('[0-9a-f]{64}',value):return value
+    nested={photograph_sha256(p.get('attributes',{})) for p in (record or {}).get('plates',[]) if isinstance(p,dict)}-{''}
+    if len(nested)>1:raise ValueError('AT zawiera obiekty przypisane do różnych SHA fotografii.')
+    if nested:return next(iter(nested))
+    return ''
+
+
 class IdentityRejected(ValueError):
     def __init__(self, summary):
         self.summary = summary
@@ -262,6 +273,15 @@ def save_manifest_with_identity(manifest, manifest_path, *, progress=None, appro
         prepared = {**manifest, "image_identity_schema": MANIFEST_IDENTITY,
                     "selected_images": accepted, "selected_count": len(accepted),
                     "identity_summary": summary, **planner.gt_statistics(accepted)}
+        # A newly named E1 input set may contain already known photographs.
+        # Membership survives by SHA; changing a directory/name never replaces it.
+        previous_manifest=_read(manifest_path)
+        previous_rows={r.get('content_sha256'):r for r in previous_manifest.get('selected_images',[])}
+        prepared['input_collections']={**previous_manifest.get('input_collections',{}),**prepared.get('input_collections',{})}
+        for row in accepted:
+            previous=previous_rows.get(row.get('content_sha256'),{})
+            ids=list(dict.fromkeys([*previous.get('collection_ids',[]),*row.get('collection_ids',[])]))
+            if ids:row['collection_ids']=ids
         names = sorted({item["name"].strip().lower() for item in accepted})
         prepared["image_set_token"] = (f"iset_{len(names):05d}_" + hashlib.sha1("\n".join(names).encode("utf-8")).hexdigest()[:20]) if names else ""
         histogram = Counter()

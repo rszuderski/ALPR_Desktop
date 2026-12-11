@@ -7,6 +7,7 @@ rejected until an explicit, label-aware orientation conversion is available).
 from __future__ import annotations
 
 from collections import Counter
+import itertools
 from decimal import Decimal
 import math
 from pathlib import Path
@@ -22,18 +23,59 @@ ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 SCHEMA = 'alpr.external_annotations.v1'
 
 
-def source_pairs(source_root):
+def normalize_provider_polygon(points,size):
+    """Reduce redundant boundary vertices, never manufacture reference corners.
+
+    Exact/quantized collinearity may yield an accepted external reference.
+    Approximate reductions remain explicit proposals with measurable errors.
+    """
+    p=np.asarray(points,dtype=float)
+    result=dict(policy='source_polygon_quad.v1',original_polygon=points,status='requires_review',quad=None,proposal=None)
+    if p.ndim!=2 or p.shape[1]!=2 or not 4<=len(p)<=12 or not np.isfinite(p).all():return result
+    original_area=abs(float(cv2.contourArea(p.astype(np.float32))))
+    hull=cv2.convexHull(p.astype(np.float32)).reshape(-1,2)
+    convexity=original_area/max(abs(float(cv2.contourArea(hull))),1e-12)
+    candidates=[]
+    for ids in itertools.combinations(range(len(p)),4):
+        q=p[list(ids)].astype(np.float32)
+        if not cv2.isContourConvex(q):continue
+        try:q=PlateRectifier.android_order_quad_points(q).astype(float)
+        except ValueError:continue
+        if analyze_quad(q.tolist(),size).status!='VALID':continue
+        area=abs(float(cv2.contourArea(q.astype(np.float32))))
+        short=min(float(np.linalg.norm(q[(i+1)%4]-q[i])) for i in range(4))
+        edge_error=max(abs(cv2.pointPolygonTest(q.astype(np.float32),(float(x),float(y)),True)) for x,y in p)
+        candidates.append(dict(quad=q.tolist(),retained_vertices=list(ids),edge_deviation_px=float(edge_error),
+            edge_deviation_relative=float(edge_error/max(short,1e-12)),area_change=abs(area-original_area)/max(original_area,1e-12),
+            convexity=convexity,short_edge_px=short))
+    if not candidates:return result
+    candidates.sort(key=lambda c:(c['edge_deviation_px'],c['area_change'],c['retained_vertices']))
+    best=candidates[0];limit=max(1.,.005*best['short_edge_px'])
+    plausible=[c for c in candidates if c['edge_deviation_px']<=limit and c['area_change']<=.01]
+    unique=all(max(np.linalg.norm(np.asarray(c['quad'])-np.asarray(best['quad']),axis=1))<=limit for c in plausible)
+    safe=bool(plausible and convexity>=.995 and unique)
+    result.update(best,status='normalized_reference' if safe else 'proposal_requires_review',
+        quad=best['quad'] if safe else None,proposal=None if safe else best['quad'],edge_tolerance_px=limit,
+        area_tolerance=.01,unambiguous=unique and bool(plausible))
+    if not safe:result['quad']=None
+    return result
+
+
+def source_pairs(source_root, *, provider=None):
     root=Path(source_root).resolve();pairs=[]
-    uc=root/'UC3M-LP' if (root/'UC3M-LP').is_dir() else root
-    was=root/'Wasilewski/prawdziwe' if (root/'Wasilewski/prawdziwe').is_dir() else root/'prawdziwe' if (root/'prawdziwe').is_dir() else root
-    if (uc/'train.txt').is_file() and (uc/'test.txt').is_file():
+    uc=was=root
+    if provider is None:
+        if (root/'UC3M-LP').is_dir():uc=root/'UC3M-LP'
+        if (root/'Wasilewski/prawdziwe').is_dir():was=root/'Wasilewski/prawdziwe'
+        elif (root/'prawdziwe').is_dir():was=root/'prawdziwe'
+    if provider in (None,'uc3m') and (uc/'train.txt').is_file() and (uc/'test.txt').is_file():
         for split in ('train','test'):
             for stem in (uc/(split+'.txt')).read_text('utf-8-sig').splitlines():
                 stem=stem.strip()
                 if not stem or Path(stem).name!=stem or not re.fullmatch(r'[A-Za-z0-9_-]+',stem):
                     raise ReferenceError('UNSAFE_OFFICIAL_LIST_ENTRY',stem)
                 pairs.append(('uc3m',split,uc/split/(stem+'.jpg'),uc/split/(stem+'.json')))
-    if (was/'images').is_dir() and (was/'labels').is_dir():
+    if provider in (None,'wasilewski') and (was/'images').is_dir() and (was/'labels').is_dir():
         for image in sorted((was/'images').iterdir()):
             if image.is_file() and image.suffix.lower() in {'.jpg','.jpeg','.png','.bmp','.webp','.tif','.tiff'}:
                 pairs.append(('wasilewski','unassigned',image,was/'labels'/(image.stem+'.txt')))
@@ -176,7 +218,17 @@ def parse_uc3m(data, size, *, image_name):
         if not sep or len(prefix)!=2 or prefix[0] not in 'ABCDE' or prefix[1] not in 'DN':
             plate['mz_issues'].append('UNKNOWN_PLATE_TYPE_OR_LIGHT')
         quad=raw.get('poly_coord')
+        # A provider polygon is a reference even when it is not our Pose quad.
+        plate['raw_quad']=quad
+        points=np.asarray(quad,dtype=float)
+        if points.ndim==2 and points.shape[1]==2 and len(points)>=3 and np.isfinite(points).all():
+            plate['bbox']=[float(points[:,0].min()),float(points[:,1].min()),float(points[:,0].max()),float(points[:,1].max())]
         analysis=analyze_quad(quad,size)
+        if len(quad or []) in (5,6):
+            normalization=normalize_provider_polygon(quad,size)
+            plate['polygon_normalization']=normalization
+            if normalization['status']=='normalized_reference':
+                quad=normalization['quad'];analysis=analyze_quad(quad,size)
         if not analysis.is_geometrically_valid:
             plate['geometry_error']=analysis.to_dict();mt_issues.append(f'plate {index}: {analysis.status}')
             plate['mz_issues'].append('INVALID_SOURCE_QUAD')
@@ -185,7 +237,7 @@ def parse_uc3m(data, size, *, image_name):
             if analyze_quad(ordered.tolist(),size).status!='VALID':
                 plate['mz_issues'].append('AMBIGUOUS_CANONICAL_QUAD');mt_issues.append(f'plate {index}: AMBIGUOUS_CANONICAL_QUAD')
             else:
-                plate.update(quad=ordered.tolist(),raw_quad=quad,source_quad_status=analysis.status,
+                plate.update(quad=ordered.tolist(),source_quad_status=analysis.status,
                     corner_permutation=[int(np.argmin(np.sum((np.asarray(quad)-p)**2,axis=1))) for p in ordered],
                     bbox=[float(ordered[:,0].min()),float(ordered[:,1].min()),float(ordered[:,0].max()),float(ordered[:,1].max())])
         for char_index, raw_char in enumerate(raw.get('characters',[])):
@@ -226,6 +278,32 @@ def precise_detect_label(class_id, box, size):
 
 def prepare_mz(plate, size):
     """Return the native transform and boxes, without allocating an image."""
+    # Keep provider characters available in their original BBOX domain when a
+    # polygon cannot satisfy Pose or rectification would cut a character box.
+    geometry_only={'INVALID_SOURCE_QUAD','AMBIGUOUS_CANONICAL_QUAD'}
+    if plate.get('bbox') and set(plate['mz_issues'])<=geometry_only:
+        if plate['mz_issues']:
+            return _provider_bbox_mz(plate,size,'provider_polygon_requires_pose')
+        if plate.get('quad'):
+            try:return _prepare_mz(plate,size)
+            except ReferenceError as exc:
+                if exc.code!='CHARACTER_OUTSIDE_NATIVE_CROP':raise
+                return _provider_bbox_mz(plate,size,'rectified_character_envelope_outside_crop')
+    return _prepare_mz(plate,size)
+
+
+def _provider_bbox_mz(plate,size,reason):
+    import copy
+    source=copy.deepcopy(plate);boxes=[plate['bbox']]+[c['bbox'] for c in plate['characters']]
+    source['bbox']=[min(b[0] for b in boxes),min(b[1] for b in boxes),max(b[2] for b in boxes),max(b[3] for b in boxes)]
+    source['quad']=None;source['mz_issues']=[]
+    trace,characters=_prepare_mz(source,size)
+    trace.update(source_polygon=plate.get('raw_quad'),source_quad=plate.get('quad'),fallback_reason=reason,
+                 geometry_trace_state='provider_bbox_reference',pose_reference=False)
+    return trace,characters
+
+
+def _prepare_mz(plate,size):
     if plate['mz_issues']:raise ReferenceError('PLATE_REFERENCE_INCOMPLETE',';'.join(plate['mz_issues']))
     if plate.get('quad'):
         trace=PlateRectifier.mz_geometry(plate['quad'],size,layout_gt=plate.get('layout') or '')

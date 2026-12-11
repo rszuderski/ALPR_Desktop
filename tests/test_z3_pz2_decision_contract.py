@@ -144,4 +144,3 @@ def test_inline_hud_copy_distinguishes_z2_gt_from_operator_decision():
     assert "Brak GT z Z2 · O zapisze sprawdzony odczyt jako GT Z3" not in source
     assert "preview_inline_hud_action" not in source
     assert "Decyzja:" in source
-

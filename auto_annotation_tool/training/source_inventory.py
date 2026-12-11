@@ -56,6 +56,11 @@ def _resolve_scene(path, *, root, rows, role, visited=frozenset()):
     if path in visited:
         return ""
     candidates = rows.get(path, [])
+    from ..synthetic_plates.provenance import resolve_procedural
+    if resolve_procedural(path,root=root,rows=rows):
+        if any(_source_sha(row) for row in candidates):
+            raise ValueError("Korzeń proceduralny został błędnie oznaczony jako fotografia.")
+        return ""
     hashes = {_source_sha(row) for row in candidates} - {""}
     if hashes:
         return next(iter(hashes)) if len(hashes) == 1 else ""
@@ -119,6 +124,7 @@ def build_source_inventory(dataset_path, *, role, dataset_id=""):
             errors += 1
 
     scenes = {}
+    procedural = {}
     artifacts = []
     unresolved = samples = 0
     for split in SPLITS:
@@ -149,8 +155,16 @@ def build_source_inventory(dataset_path, *, role, dataset_id=""):
             except OSError:
                 artifact = ""
                 errors += 1
+            from ..synthetic_plates.provenance import resolve_procedural
+            procedural_root = resolve_procedural(path, root=root, rows=rows)
             source_hash = _resolve_scene(path, root=root, rows=rows, role=role)
-            if source_hash:
+            if procedural_root:
+                if split != "train":
+                    raise ValueError("Nowe tablice proceduralne i ich warianty należą wyłącznie do TRAIN.")
+                if source_hash:
+                    raise ValueError("Obraz ma jednocześnie korzeń proceduralny i fotograficzny.")
+                procedural[procedural_root["sha256"]] = dict(procedural_root, splits=["train"])
+            elif source_hash:
                 scenes.setdefault(source_hash, set()).add(split)
             else:
                 unresolved += 1
@@ -158,7 +172,8 @@ def build_source_inventory(dataset_path, *, role, dataset_id=""):
     result.update(source_scene_hashes=[{"sha256": sha, "splits": sorted(splits)} for sha, splits in sorted(scenes.items())],
                   artifact_hashes=[{"sha256": sha, "split": split, "kind": kind} for sha, split, kind in sorted(artifacts)],
                   unresolved_source_count=unresolved, enumeration_error_count=errors,
-                  status="complete" if samples and not unresolved and not errors else ("partial" if scenes else "unavailable"))
+                  procedural_root_hashes=list(procedural.values()),
+                  status="complete" if samples and not unresolved and not errors else ("partial" if scenes or procedural else "unavailable"))
     return result
 
 
@@ -251,7 +266,14 @@ def validate_inventory(payload, *, role):
     for row in payload["artifact_hashes"]:
         if not _sha(row.get("sha256")) or _sha(row.get("sha256")) != row.get("sha256") or row.get("split") not in SPLITS or row.get("kind") not in {"image", "crop"}:
             raise ValueError("Invalid artifact hash/split/kind")
-    if payload["status"] == "complete" and (not seen or payload["unresolved_source_count"] or payload["unresolved_dataset_count"] or payload.get("enumeration_error_count", 0)):
+    from ..synthetic_plates.provenance import validate_root
+    procedural_seen=set()
+    for row in payload.get("procedural_root_hashes", []):
+        validate_root(row)
+        if row.get("splits") != ["train"] or row["sha256"] in procedural_seen:
+            raise ValueError("Invalid procedural root split or duplicate")
+        procedural_seen.add(row["sha256"])
+    if payload["status"] == "complete" and (not (seen or procedural_seen) or payload["unresolved_source_count"] or payload["unresolved_dataset_count"] or payload.get("enumeration_error_count", 0)):
         raise ValueError("Incomplete inventory cannot claim complete status")
     from ..ranking.scene_classification import validate,fingerprint
     for identity,catalog in payload.get('scene_classifications',{}).items():

@@ -1,0 +1,2710 @@
+{
+  "version": "pl_geometries_p1_20261210",
+  "legal_profile": "pl_20261210",
+  "sources": [
+    "DU/2024/1709 sections 25--32 and annex 12 figures 1,7,8,10--20",
+    "DU/2025/939: moped prefix includes county, individual secondary province letters, WR/WW UB/VB NY/NX",
+    "DU/2026/891: CH/CE/CM TA/TR/TN OL/OZ/OP"
+  ],
+  "geometries": {
+    "car_single": {
+      "name": "Samochodowa 1 rząd · 520×114",
+      "short_name": "Samochodowa 1R",
+      "size_mm": [
+        520,
+        114
+      ],
+      "rows": 1,
+      "glyph_set": "car",
+      "allowed_categories": [
+        "ordinary",
+        "historic",
+        "individual"
+      ],
+      "corner_radius_mm": 10,
+      "border_inset_mm": 7,
+      "border_width_mm": 1,
+      "eu_field_mm": [
+        7,
+        7,
+        40,
+        100
+      ],
+      "eu_star_diameter_mm": 30,
+      "eu_star_center_mm": [
+        27,
+        35
+      ],
+      "pl_origin_mm": [
+        13.5,
+        70
+      ],
+      "source_figures": [
+        1,
+        7,
+        8
+      ],
+      "mz_preparation": "mz_rectified_v2"
+    },
+    "car_double": {
+      "name": "Samochodowa 2 rzędy · 305×214",
+      "short_name": "Samochodowa 2R",
+      "size_mm": [
+        305,
+        214
+      ],
+      "rows": 2,
+      "glyph_set": "car",
+      "allowed_categories": [
+        "ordinary",
+        "historic",
+        "individual"
+      ],
+      "corner_radius_mm": 10,
+      "border_inset_mm": 7,
+      "border_width_mm": 1,
+      "eu_field_mm": [
+        7,
+        7,
+        40,
+        100
+      ],
+      "eu_star_diameter_mm": 30,
+      "eu_star_center_mm": [
+        27,
+        35
+      ],
+      "pl_origin_mm": [
+        13.5,
+        70
+      ],
+      "source_figures": [
+        1,
+        7,
+        8
+      ],
+      "mz_preparation": "mz_rectified_v2"
+    },
+    "car_reduced": {
+      "name": "Zmniejszona · 305×114",
+      "short_name": "Zmniejszona",
+      "size_mm": [
+        305,
+        114
+      ],
+      "rows": 1,
+      "glyph_set": "car",
+      "allowed_categories": [
+        "ordinary",
+        "historic"
+      ],
+      "corner_radius_mm": 10,
+      "border_inset_mm": 7,
+      "border_width_mm": 1,
+      "eu_field_mm": [
+        7,
+        7,
+        40,
+        100
+      ],
+      "eu_star_diameter_mm": 30,
+      "eu_star_center_mm": [
+        27,
+        35
+      ],
+      "pl_origin_mm": [
+        13.5,
+        70
+      ],
+      "source_figures": [
+        1,
+        7,
+        8
+      ],
+      "mz_preparation": "mz_rectified_v2"
+    },
+    "motorcycle": {
+      "name": "Motocyklowa · 190×150",
+      "short_name": "Motocyklowa",
+      "size_mm": [
+        190,
+        150
+      ],
+      "rows": 2,
+      "glyph_set": "motorcycle",
+      "allowed_categories": [
+        "ordinary",
+        "historic",
+        "individual"
+      ],
+      "corner_radius_mm": 10,
+      "border_inset_mm": 7,
+      "border_width_mm": 1,
+      "eu_field_mm": [
+        7,
+        7,
+        35,
+        70
+      ],
+      "eu_star_diameter_mm": 26,
+      "eu_star_center_mm": [
+        24.5,
+        28
+      ],
+      "pl_origin_mm": [
+        11,
+        49
+      ],
+      "source_figures": [
+        1,
+        7,
+        8
+      ],
+      "mz_preparation": "mz_rectified_v2"
+    },
+    "moped": {
+      "name": "Motorowerowa · 140×114",
+      "short_name": "Motorowerowa",
+      "size_mm": [
+        140,
+        114
+      ],
+      "rows": 2,
+      "glyph_set": "moped",
+      "allowed_categories": [
+        "ordinary",
+        "historic"
+      ],
+      "corner_radius_mm": 10,
+      "border_inset_mm": 7,
+      "border_width_mm": 1,
+      "eu_field_mm": [
+        7,
+        7,
+        30,
+        55
+      ],
+      "eu_star_diameter_mm": 22.5,
+      "eu_star_center_mm": [
+        22,
+        22
+      ],
+      "pl_origin_mm": [
+        8.5,
+        37
+      ],
+      "source_figures": [
+        1,
+        7,
+        8
+      ],
+      "mz_preparation": "mz_rectified_v2"
+    }
+  },
+  "layouts": {
+    "car_reduced/ordinary": [
+      {
+        "id": "ordinary_p1_D3",
+        "prefix_length": 1,
+        "tokens": [
+          "D3"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10
+      },
+      {
+        "id": "ordinary_p1_D2L",
+        "prefix_length": 1,
+        "tokens": [
+          "D2",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10
+      },
+      {
+        "id": "ordinary_p1_D1LD1",
+        "prefix_length": 1,
+        "tokens": [
+          "D1",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10
+      },
+      {
+        "id": "ordinary_p1_LD2",
+        "prefix_length": 1,
+        "tokens": [
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10
+      },
+      {
+        "id": "ordinary_p1_D1LL",
+        "prefix_length": 1,
+        "tokens": [
+          "D1",
+          "L",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10
+      },
+      {
+        "id": "ordinary_p1_LLD1",
+        "prefix_length": 1,
+        "tokens": [
+          "L",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10
+      },
+      {
+        "id": "ordinary_p1_LD1L",
+        "prefix_length": 1,
+        "tokens": [
+          "L",
+          "D1",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10
+      }
+    ],
+    "car_reduced/historic": [
+      {
+        "id": "historic_p1_D3",
+        "prefix_length": 1,
+        "tokens": [
+          "D3"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            106,
+            81.68478260869566
+          ],
+          "size_mm": [
+            25,
+            13.315217391304348
+          ]
+        }
+      },
+      {
+        "id": "historic_p1_D2L",
+        "prefix_length": 1,
+        "tokens": [
+          "D2",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            106,
+            81.68478260869566
+          ],
+          "size_mm": [
+            25,
+            13.315217391304348
+          ]
+        }
+      },
+      {
+        "id": "historic_p1_D1LD1",
+        "prefix_length": 1,
+        "tokens": [
+          "D1",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            106,
+            81.68478260869566
+          ],
+          "size_mm": [
+            25,
+            13.315217391304348
+          ]
+        }
+      },
+      {
+        "id": "historic_p1_LD2",
+        "prefix_length": 1,
+        "tokens": [
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            106,
+            81.68478260869566
+          ],
+          "size_mm": [
+            25,
+            13.315217391304348
+          ]
+        }
+      },
+      {
+        "id": "historic_p1_D1LL",
+        "prefix_length": 1,
+        "tokens": [
+          "D1",
+          "L",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            106,
+            81.68478260869566
+          ],
+          "size_mm": [
+            25,
+            13.315217391304348
+          ]
+        }
+      },
+      {
+        "id": "historic_p1_LLD1",
+        "prefix_length": 1,
+        "tokens": [
+          "L",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            106,
+            81.68478260869566
+          ],
+          "size_mm": [
+            25,
+            13.315217391304348
+          ]
+        }
+      },
+      {
+        "id": "historic_p1_LD1L",
+        "prefix_length": 1,
+        "tokens": [
+          "L",
+          "D1",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 54,
+            "y": 17,
+            "gap": 0
+          },
+          {
+            "part": "suffix",
+            "x": 136,
+            "y": 17,
+            "gap": 7
+          }
+        ],
+        "source_figure": 10,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            106,
+            81.68478260869566
+          ],
+          "size_mm": [
+            25,
+            13.315217391304348
+          ]
+        }
+      }
+    ],
+    "car_double/ordinary": [
+      {
+        "id": "ordinary_p2_D5",
+        "prefix_length": 2,
+        "tokens": [
+          "D5"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 96,
+            "y": 17,
+            "gap": 20
+          },
+          {
+            "part": "suffix",
+            "x": 19,
+            "y": 117,
+            "gap": 13
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p2_D4L",
+        "prefix_length": 2,
+        "tokens": [
+          "D4",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 96,
+            "y": 17,
+            "gap": 20
+          },
+          {
+            "part": "suffix",
+            "x": 19,
+            "y": 117,
+            "gap": 12
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p2_D3LL",
+        "prefix_length": 2,
+        "tokens": [
+          "D3",
+          "L",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 96,
+            "y": 17,
+            "gap": 20
+          },
+          {
+            "part": "suffix",
+            "x": 19,
+            "y": 117,
+            "gap": 11
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p2_D1LD3",
+        "prefix_length": 2,
+        "tokens": [
+          "D1",
+          "L",
+          "D3"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 96,
+            "y": 17,
+            "gap": 20
+          },
+          {
+            "part": "suffix",
+            "x": 19,
+            "y": 117,
+            "gap": 12
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p2_D1LLD2",
+        "prefix_length": 2,
+        "tokens": [
+          "D1",
+          "L",
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 96,
+            "y": 17,
+            "gap": 20
+          },
+          {
+            "part": "suffix",
+            "x": 17,
+            "y": 117,
+            "gap": 12
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p3_LD3",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "D3"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 34,
+            "y": 117,
+            "gap": 20
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p3_D2LL",
+        "prefix_length": 3,
+        "tokens": [
+          "D2",
+          "L",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 117,
+            "gap": 20
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p3_D1LD2",
+        "prefix_length": 3,
+        "tokens": [
+          "D1",
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 34,
+            "y": 117,
+            "gap": 20
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p3_D2LD1",
+        "prefix_length": 3,
+        "tokens": [
+          "D2",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 34,
+            "y": 117,
+            "gap": 20
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p3_D1LLD1",
+        "prefix_length": 3,
+        "tokens": [
+          "D1",
+          "L",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 117,
+            "gap": 20
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p3_LLD2",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 117,
+            "gap": 20
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p3_D5",
+        "prefix_length": 3,
+        "tokens": [
+          "D5"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 19,
+            "y": 117,
+            "gap": 13
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p3_D4L",
+        "prefix_length": 3,
+        "tokens": [
+          "D4",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 19,
+            "y": 117,
+            "gap": 12
+          }
+        ],
+        "source_figure": 11
+      },
+      {
+        "id": "ordinary_p3_D3LL",
+        "prefix_length": 3,
+        "tokens": [
+          "D3",
+          "L",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 19,
+            "y": 117,
+            "gap": 11
+          }
+        ],
+        "source_figure": 11
+      }
+    ],
+    "car_double/individual": [
+      {
+        "id": "individual_III",
+        "pattern": "III",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 56,
+            "y": 117,
+            "gap": 26
+          }
+        ],
+        "source_figure": 13
+      },
+      {
+        "id": "individual_IID",
+        "pattern": "IID",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 58,
+            "y": 117,
+            "gap": 26
+          }
+        ],
+        "source_figure": 13
+      },
+      {
+        "id": "individual_IDI",
+        "pattern": "IDI",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 58,
+            "y": 117,
+            "gap": 26
+          }
+        ],
+        "source_figure": 13
+      },
+      {
+        "id": "individual_IDD",
+        "pattern": "IDD",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 56,
+            "y": 117,
+            "gap": 30
+          }
+        ],
+        "source_figure": 13
+      },
+      {
+        "id": "individual_IIII",
+        "pattern": "IIII",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 25,
+            "y": 117,
+            "gap": 22
+          }
+        ],
+        "source_figure": 13
+      },
+      {
+        "id": "individual_IIID",
+        "pattern": "IIID",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 27,
+            "y": 117,
+            "gap": 22
+          }
+        ],
+        "source_figure": 13
+      },
+      {
+        "id": "individual_IIDI",
+        "pattern": "IIDI",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 27,
+            "y": 117,
+            "gap": 22
+          }
+        ],
+        "source_figure": 13
+      },
+      {
+        "id": "individual_IIDD",
+        "pattern": "IIDD",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 28,
+            "y": 117,
+            "gap": 23
+          }
+        ],
+        "source_figure": 13
+      },
+      {
+        "id": "individual_IIIII",
+        "pattern": "IIIII",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 19,
+            "y": 117,
+            "gap": 8
+          }
+        ],
+        "source_figure": 13
+      },
+      {
+        "id": "individual_IIIID",
+        "pattern": "IIIID",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 20,
+            "y": 117,
+            "gap": 8
+          }
+        ],
+        "source_figure": 13
+      },
+      {
+        "id": "individual_IIIDI",
+        "pattern": "IIIDI",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 21,
+            "y": 117,
+            "gap": 8
+          }
+        ],
+        "source_figure": 13
+      },
+      {
+        "id": "individual_IIIDD",
+        "pattern": "IIIDD",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 98,
+            "y": 17,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 23,
+            "y": 117,
+            "gap": 8
+          }
+        ],
+        "source_figure": 13
+      }
+    ],
+    "motorcycle/individual": [
+      {
+        "id": "individual_III",
+        "pattern": "III",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 85,
+            "gap": 20
+          }
+        ],
+        "source_figure": 15
+      },
+      {
+        "id": "individual_IID",
+        "pattern": "IID",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 85,
+            "gap": 20
+          }
+        ],
+        "source_figure": 15
+      },
+      {
+        "id": "individual_IDI",
+        "pattern": "IDI",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 85,
+            "gap": 20
+          }
+        ],
+        "source_figure": 15
+      },
+      {
+        "id": "individual_IDD",
+        "pattern": "IDD",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 85,
+            "gap": 20
+          }
+        ],
+        "source_figure": 15
+      },
+      {
+        "id": "individual_IIII",
+        "pattern": "IIII",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 23,
+            "y": 85,
+            "gap": 10
+          }
+        ],
+        "source_figure": 15
+      },
+      {
+        "id": "individual_IIID",
+        "pattern": "IIID",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 23,
+            "y": 85,
+            "gap": 10
+          }
+        ],
+        "source_figure": 15
+      },
+      {
+        "id": "individual_IIDI",
+        "pattern": "IIDI",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 23,
+            "y": 85,
+            "gap": 10
+          }
+        ],
+        "source_figure": 15
+      },
+      {
+        "id": "individual_IIDD",
+        "pattern": "IIDD",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 23,
+            "y": 85,
+            "gap": 10
+          }
+        ],
+        "source_figure": 15
+      },
+      {
+        "id": "individual_IIIII",
+        "pattern": "IIIII",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 13,
+            "y": 85,
+            "gap": 6
+          }
+        ],
+        "source_figure": 15
+      },
+      {
+        "id": "individual_IIIID",
+        "pattern": "IIIID",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 13,
+            "y": 85,
+            "gap": 6
+          }
+        ],
+        "source_figure": 15
+      },
+      {
+        "id": "individual_IIIDI",
+        "pattern": "IIIDI",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 13,
+            "y": 85,
+            "gap": 6
+          }
+        ],
+        "source_figure": 15
+      },
+      {
+        "id": "individual_IIIDD",
+        "pattern": "IIIDD",
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 67,
+            "y": 20,
+            "gap": 18
+          },
+          {
+            "part": "suffix",
+            "x": 13,
+            "y": 85,
+            "gap": 6
+          }
+        ],
+        "source_figure": 15
+      }
+    ],
+    "motorcycle/ordinary": [
+      {
+        "id": "ordinary_p2_D4",
+        "prefix_length": 2,
+        "tokens": [
+          "D4"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 63,
+            "y": 20,
+            "gap": 14
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p2_D3L",
+        "prefix_length": 2,
+        "tokens": [
+          "D3",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 63,
+            "y": 20,
+            "gap": 14
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p2_D2LD1",
+        "prefix_length": 2,
+        "tokens": [
+          "D2",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 63,
+            "y": 20,
+            "gap": 14
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p2_D1LD2",
+        "prefix_length": 2,
+        "tokens": [
+          "D1",
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 63,
+            "y": 20,
+            "gap": 14
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p2_LD3",
+        "prefix_length": 2,
+        "tokens": [
+          "L",
+          "D3"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 63,
+            "y": 20,
+            "gap": 14
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p2_D2LL",
+        "prefix_length": 2,
+        "tokens": [
+          "D2",
+          "L",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 63,
+            "y": 20,
+            "gap": 14
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p2_D1LLD1",
+        "prefix_length": 2,
+        "tokens": [
+          "D1",
+          "L",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 63,
+            "y": 20,
+            "gap": 14
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p2_LLD2",
+        "prefix_length": 2,
+        "tokens": [
+          "L",
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 63,
+            "y": 20,
+            "gap": 14
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p3_LD3",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "D3"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 50,
+            "y": 20,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p3_D1LD2",
+        "prefix_length": 3,
+        "tokens": [
+          "D1",
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 50,
+            "y": 20,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p3_D2LD1",
+        "prefix_length": 3,
+        "tokens": [
+          "D2",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 50,
+            "y": 20,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p3_D2LL",
+        "prefix_length": 3,
+        "tokens": [
+          "D2",
+          "L",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 50,
+            "y": 20,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p3_D1LLD1",
+        "prefix_length": 3,
+        "tokens": [
+          "D1",
+          "L",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 50,
+            "y": 20,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p3_LLD2",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 50,
+            "y": 20,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p3_LD2L",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "D2",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 50,
+            "y": 20,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      },
+      {
+        "id": "ordinary_p3_LD1LL",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "D1",
+          "L",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 50,
+            "y": 20,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 18,
+            "y": 85,
+            "gap": 14
+          }
+        ],
+        "source_figure": 14
+      }
+    ],
+    "moped/ordinary": [
+      {
+        "id": "ordinary_p2_D4",
+        "prefix_length": 2,
+        "tokens": [
+          "D4"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 58,
+            "y": 17.5,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 40,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p2_D3L",
+        "prefix_length": 2,
+        "tokens": [
+          "D3",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 58,
+            "y": 17.5,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 36,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p2_D2LD1",
+        "prefix_length": 2,
+        "tokens": [
+          "D2",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 58,
+            "y": 17.5,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 36,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p2_D1LD2",
+        "prefix_length": 2,
+        "tokens": [
+          "D1",
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 58,
+            "y": 17.5,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 36,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p2_LD3",
+        "prefix_length": 2,
+        "tokens": [
+          "L",
+          "D3"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 58,
+            "y": 17.5,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 36,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p2_D2LL",
+        "prefix_length": 2,
+        "tokens": [
+          "D2",
+          "L",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 58,
+            "y": 17.5,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p2_D1LLD1",
+        "prefix_length": 2,
+        "tokens": [
+          "D1",
+          "L",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 58,
+            "y": 17.5,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p2_LLD2",
+        "prefix_length": 2,
+        "tokens": [
+          "L",
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 58,
+            "y": 17.5,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p3_LD3",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "D3"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 36,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p3_D1LD2",
+        "prefix_length": 3,
+        "tokens": [
+          "D1",
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 36,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p3_D2LD1",
+        "prefix_length": 3,
+        "tokens": [
+          "D2",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 36,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p3_D2LL",
+        "prefix_length": 3,
+        "tokens": [
+          "D2",
+          "L",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p3_D1LLD1",
+        "prefix_length": 3,
+        "tokens": [
+          "D1",
+          "L",
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p3_LLD2",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "L",
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p3_LD2L",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "D2",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 16
+      },
+      {
+        "id": "ordinary_p3_LD1LL",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "D1",
+          "L",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 32,
+            "y": 66.5,
+            "gap": 6
+          }
+        ],
+        "source_figure": 16
+      }
+    ],
+    "car_double/historic": [
+      {
+        "id": "historic_p2_D2L",
+        "prefix_length": 2,
+        "tokens": [
+          "D2",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 96,
+            "y": 17,
+            "gap": 20
+          },
+          {
+            "part": "suffix",
+            "x": 19,
+            "y": 117,
+            "gap": 12
+          }
+        ],
+        "source_figure": 18,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            193,
+            133
+          ],
+          "size_mm": [
+            92,
+            49
+          ]
+        }
+      },
+      {
+        "id": "historic_p2_D3",
+        "prefix_length": 2,
+        "tokens": [
+          "D3"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 96,
+            "y": 17,
+            "gap": 20
+          },
+          {
+            "part": "suffix",
+            "x": 19,
+            "y": 117,
+            "gap": 12
+          }
+        ],
+        "source_figure": 18,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            192,
+            133
+          ],
+          "size_mm": [
+            92,
+            49
+          ]
+        }
+      },
+      {
+        "id": "historic_p3_D1L",
+        "prefix_length": 3,
+        "tokens": [
+          "D1",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 38,
+            "y": 117,
+            "gap": 20
+          }
+        ],
+        "source_figure": 18,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            174,
+            133
+          ],
+          "size_mm": [
+            92,
+            49
+          ]
+        }
+      },
+      {
+        "id": "historic_p3_D2",
+        "prefix_length": 3,
+        "tokens": [
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 38,
+            "y": 117,
+            "gap": 20
+          }
+        ],
+        "source_figure": 18,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            174,
+            133
+          ],
+          "size_mm": [
+            92,
+            49
+          ]
+        }
+      },
+      {
+        "id": "historic_p3_LD1",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 70,
+            "y": 17,
+            "gap": 12
+          },
+          {
+            "part": "suffix",
+            "x": 38,
+            "y": 117,
+            "gap": 20
+          }
+        ],
+        "source_figure": 18,
+        "symbol": {
+          "kind": "car",
+          "position_mm": [
+            174,
+            133
+          ],
+          "size_mm": [
+            92,
+            49
+          ]
+        }
+      }
+    ],
+    "motorcycle/historic": [
+      {
+        "id": "historic_p2_D2L",
+        "prefix_length": 2,
+        "tokens": [
+          "D2",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 63,
+            "y": 20,
+            "gap": 14
+          },
+          {
+            "part": "suffix",
+            "x": 14,
+            "y": 85,
+            "gap": 6
+          }
+        ],
+        "source_figure": 19,
+        "symbol": {
+          "kind": "motorcycle",
+          "position_mm": [
+            117,
+            93
+          ],
+          "size_mm": [
+            60,
+            37
+          ]
+        }
+      },
+      {
+        "id": "historic_p2_D3",
+        "prefix_length": 2,
+        "tokens": [
+          "D3"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 63,
+            "y": 20,
+            "gap": 14
+          },
+          {
+            "part": "suffix",
+            "x": 14,
+            "y": 85,
+            "gap": 6
+          }
+        ],
+        "source_figure": 19,
+        "symbol": {
+          "kind": "motorcycle",
+          "position_mm": [
+            117,
+            93
+          ],
+          "size_mm": [
+            60,
+            37
+          ]
+        }
+      },
+      {
+        "id": "historic_p3_D1L",
+        "prefix_length": 3,
+        "tokens": [
+          "D1",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 50,
+            "y": 20,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 22,
+            "y": 85,
+            "gap": 15
+          }
+        ],
+        "source_figure": 19,
+        "symbol": {
+          "kind": "motorcycle",
+          "position_mm": [
+            108,
+            93
+          ],
+          "size_mm": [
+            60,
+            37
+          ]
+        }
+      },
+      {
+        "id": "historic_p3_D2",
+        "prefix_length": 3,
+        "tokens": [
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 50,
+            "y": 20,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 22,
+            "y": 85,
+            "gap": 15
+          }
+        ],
+        "source_figure": 19,
+        "symbol": {
+          "kind": "motorcycle",
+          "position_mm": [
+            108,
+            93
+          ],
+          "size_mm": [
+            60,
+            37
+          ]
+        }
+      },
+      {
+        "id": "historic_p3_LD1",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 50,
+            "y": 20,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 22,
+            "y": 85,
+            "gap": 15
+          }
+        ],
+        "source_figure": 19,
+        "symbol": {
+          "kind": "motorcycle",
+          "position_mm": [
+            108,
+            93
+          ],
+          "size_mm": [
+            60,
+            37
+          ]
+        }
+      }
+    ],
+    "moped/historic": [
+      {
+        "id": "historic_p2_D2L",
+        "prefix_length": 2,
+        "tokens": [
+          "D2",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 15,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 20,
+        "symbol": {
+          "kind": "motorcycle",
+          "position_mm": [
+            93,
+            78.0
+          ],
+          "size_mm": [
+            30,
+            18.5
+          ]
+        }
+      },
+      {
+        "id": "historic_p2_D3",
+        "prefix_length": 2,
+        "tokens": [
+          "D3"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 19,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 20,
+        "symbol": {
+          "kind": "motorcycle",
+          "position_mm": [
+            93,
+            78.0
+          ],
+          "size_mm": [
+            30,
+            18.5
+          ]
+        }
+      },
+      {
+        "id": "historic_p3_D1L",
+        "prefix_length": 3,
+        "tokens": [
+          "D1",
+          "L"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 40,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 20,
+        "symbol": {
+          "kind": "motorcycle",
+          "position_mm": [
+            93,
+            78.0
+          ],
+          "size_mm": [
+            30,
+            18.5
+          ]
+        }
+      },
+      {
+        "id": "historic_p3_D2",
+        "prefix_length": 3,
+        "tokens": [
+          "D2"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 44,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 20,
+        "symbol": {
+          "kind": "motorcycle",
+          "position_mm": [
+            93,
+            78.0
+          ],
+          "size_mm": [
+            30,
+            18.5
+          ]
+        }
+      },
+      {
+        "id": "historic_p3_LD1",
+        "prefix_length": 3,
+        "tokens": [
+          "L",
+          "D1"
+        ],
+        "rows": [
+          {
+            "part": "prefix",
+            "x": 47,
+            "y": 17.5,
+            "gap": 8
+          },
+          {
+            "part": "suffix",
+            "x": 40,
+            "y": 66.5,
+            "gap": 7
+          }
+        ],
+        "source_figure": 20,
+        "symbol": {
+          "kind": "motorcycle",
+          "position_mm": [
+            93,
+            78.0
+          ],
+          "size_mm": [
+            30,
+            18.5
+          ]
+        }
+      }
+    ]
+  },
+  "excluded_combinations": {
+    "car_reduced/individual": "Annex 12 fig.10 supplies only one province letter and three vehicle characters; no individual reduced template.",
+    "moped/individual": "Section 25(2): individual plates for motor vehicles, not mopeds; annex 12 has no individual moped template."
+  },
+  "palettes": {
+    "standard": {
+      "ordinary": [
+        240,
+        240,
+        235
+      ],
+      "individual": [
+        240,
+        240,
+        235
+      ],
+      "historic": [
+        247,
+        208,
+        27
+      ]
+    }
+  },
+  "unsupported_optional_palette": "green: not part of the accepted P0 palette; deferred"
+}

@@ -123,6 +123,75 @@ if PIL_AVAILABLE:
 YOLO = None
 
 
+def _build_history_tree(self, parent):
+    """The existing history list: checkbox selection and readable, scrollable columns."""
+    from . import z4_training_runtime as runtime
+    columns = ("Tor", "Model", "Dataset", "Run", "Start", "Status", "Epoki", "mAP50-95")
+    parent.columnconfigure(0, weight=1)
+    parent.rowconfigure(0, weight=1)
+    self.tree = ttk.Treeview(parent, columns=columns, show="tree headings", height=5,
+                             selectmode="extended", style="TrainingHistory.Treeview")
+    self._history_checkboxes_enabled = True
+    self.tree.heading("#0", text="Wybór", command=lambda: runtime._toggle_all_history_checks(self))
+    for column in columns:
+        self.tree.heading(column, text=column)
+        self.tree.column(column, anchor=tk.W if column in {"Model", "Dataset", "Run", "Status"} else tk.CENTER)
+    yscroll = WebSlimScrollbar(parent, orient=tk.VERTICAL, command=self.tree.yview)
+    self.history_xscroll = ttk.Scrollbar(parent, orient=tk.HORIZONTAL, command=self.tree.xview)
+    self.tree.configure(yscrollcommand=yscroll.set, xscrollcommand=self.history_xscroll.set)
+    self.tree.grid(row=0, column=0, sticky="nsew")
+    yscroll.grid(row=0, column=1, sticky="ns")
+    self.history_xscroll.grid(row=1, column=0, sticky="ew")
+
+    def selected(event):
+        runtime._sync_history_checks(self)
+        self._on_run_selected(event)
+
+    def double_click(event):
+        if self.tree.identify_column(event.x) == "#0":
+            return runtime._toggle_history_check(self, event)
+        return self._open_selected_run_details(event)
+
+    self.tree.bind("<<TreeviewSelect>>", selected)
+    self.tree.bind("<Button-1>", lambda event: runtime._toggle_history_check(self, event))
+    self.tree.bind("<Double-1>", double_click)
+    self.tree.bind("<space>", lambda event: runtime._toggle_history_check(self, event, keyboard=True))
+    self.tree.bind("<Button-3>", self._show_history_context_menu, add="+")
+    self.tree.bind("<<ThemeChanged>>", lambda _e: self.tree.after_idle(lambda: runtime._fit_history_columns(self)))
+    runtime._fit_history_columns(self)
+    return self.tree
+
+
+def _build_history_heading(self, parent):
+    from .z4_research_graph import open_research_graph
+    header=ttk.Frame(parent)
+    header.columnconfigure(0,weight=1)
+    ttk.Label(header,text="Wybierz trening z listy, aby zobaczyć konfigurację i metryki.",style="PanelMuted.TLabel",wraplength=640).grid(row=0,column=0,sticky="w")
+    def open_graph():
+        self._research_graph_window=open_research_graph(self.frame,on_run=self._open_run_details_modal)
+        return self._research_graph_window
+    self.research_graph_button=ttk.Button(header,text="Przebieg badań i dowody",command=open_graph)
+    self.research_graph_button.grid(row=0,column=1,sticky="e",padx=(8,0))
+    return header
+
+
+def _populate_training_model_menu(host, menu):
+    menu.delete(0, tk.END)
+    count = 0
+    for iid, ref in (getattr(host, '_history_row_refs', {}) or {}).items():
+        run = ref.get('run')
+        if run is None or not host._is_history_run_fine_tune_candidate(run):
+            continue
+        def choose(iid=iid):
+            host.tree.selection_set(iid)
+            host.tree.see(iid)
+            host._select_selected_run_as_fine_tune_base()
+        menu.add_command(label=host._format_training_model_run_label(run), command=choose)
+        count += 1
+    if not count:
+        menu.add_command(label='Brak ukończonego, zgodnego modelu z dostępnymi wagami.', state='disabled')
+
+
 def _build_train_tab(self):
     try:
         self._ensure_step4_training_state_vars()
@@ -167,7 +236,7 @@ def _build_train_tab(self):
 
     self._train_left_content_inset = 14
     self._train_left_hint_inset = 10
-    self._train_left_section_gap = 16
+    self._train_left_section_gap = 10
     self._train_left_content_max_width = 660
     self.train_left_content = ttk.Frame(self.train_left_canvas, style="Panel.TFrame")
     self.train_left_content.grid_columnconfigure(0, weight=1)
@@ -182,185 +251,20 @@ def _build_train_tab(self):
     self.train_left_settings_col = ttk.Frame(self.train_left_content, style="Panel.TFrame")
     settings_col = self.train_left_settings_col
     settings_col.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
+    from .compute_stations import build_selector
+    build_selector(self, settings_col)
 
-    self.free_training_route_host = SectionHeaderLabel(
-        settings_col,
-        self.app,
-        text="Przepływ PZ1 -> PZ2",
-        fade_ratio=0.74,
-    )
-    self.free_training_route_host.pack(anchor=tk.W, fill=tk.X, pady=(0, 8))
-    self.free_training_route_title_lbl = self.free_training_route_host
+    # One form; the former cockpit repeated the four sections below.
+    self.free_training_route_host = self.free_training_route_title_lbl = None
     self.free_training_route_intro_lbl = None
-    self.training_input_summary_frame = None
-    self.training_input_badge_lbl = None
-    self.training_input_route_lbl = None
-    self.training_input_dataset_lbl = None
-    self.training_input_source_lbl = None
-    self.training_input_change_btn = None
+    self.training_input_summary_frame = self.training_input_change_btn = None
+    self.training_input_badge_lbl = self.training_input_route_lbl = None
+    self.training_input_dataset_lbl = self.training_input_source_lbl = None
     self.free_training_route_cards_row = None
     self._free_training_route_cards = {}
-
-    self.name_var = getattr(self, "name_var", tk.StringVar())
-
-    cockpit_bg = blend_hex_colors(
-        palette.get("success", "#2ecc71"),
-        palette.get("panel", "#252526"),
-        0.88,
-    )
-    cockpit_border = blend_hex_colors(
-        palette.get("success", "#2ecc71"),
-        palette.get("panel_border", palette.get("border", "#3c3c3c")),
-        0.45,
-    )
-    cockpit_card_bg = palette.get("field", palette.get("panel_alt", "#2d2d30"))
-    cockpit_muted = palette.get("muted", "#c7c7c7")
-
-    self.train_cockpit_shell = tk.Frame(
-        settings_col,
-        bg=cockpit_bg,
-        highlightthickness=1,
-        highlightbackground=cockpit_border,
-        highlightcolor=cockpit_border,
-        bd=0,
-    )
-    self.train_cockpit_shell.pack(fill=tk.X, pady=(0, self._train_left_section_gap))
-
-    self.train_cockpit_header = tk.Frame(
-        self.train_cockpit_shell,
-        bg=cockpit_bg,
-        bd=0,
-        highlightthickness=0,
-    )
-    self.train_cockpit_header.pack(fill=tk.X, padx=10, pady=(8, 5))
-    self.train_cockpit_header.grid_columnconfigure(0, weight=1)
-
-    self.train_cockpit_title_lbl = tk.Label(
-        self.train_cockpit_header,
-        text="Kokpit treningu",
-        font=("Segoe UI", 12),
-        anchor=tk.W,
-        justify=tk.LEFT,
-        bd=0,
-        highlightthickness=0,
-        bg=cockpit_bg,
-        fg=palette.get("fg", "#f3f3f3"),
-    )
-    self.train_cockpit_title_lbl.grid(row=0, column=0, sticky="ew")
-
-    self.train_cockpit_status_lbl = tk.Label(
-        self.train_cockpit_header,
-        text="Czekam na wariant",
-        font=("Segoe UI Semibold", 8),
-        anchor=tk.CENTER,
-        justify=tk.CENTER,
-        bd=0,
-        highlightthickness=0,
-        padx=8,
-        pady=3,
-        bg=palette.get("surface_warning", "#3a3425"),
-        fg=palette.get("warning", "#f0b44c"),
-    )
-    self.train_cockpit_status_lbl.grid(row=0, column=1, sticky="e", padx=(8, 0))
-
-    self.train_cockpit_subtitle_lbl = tk.Label(
-        self.train_cockpit_shell,
-        text="Wybierz wariant splitu i model startowy treningu, aby rozpocząć nowy run.",
-        font=("Segoe UI", 9),
-        anchor=tk.W,
-        justify=tk.LEFT,
-        bd=0,
-        highlightthickness=0,
-        bg=cockpit_bg,
-        fg=cockpit_muted,
-        wraplength=380,
-    )
-    self.train_cockpit_subtitle_lbl.pack(anchor=tk.W, fill=tk.X, padx=10, pady=(0, 8))
-    self._register_train_left_wrap_target(self.train_cockpit_subtitle_lbl, padding=24, min_wrap=220)
-
-    self.train_cockpit_grid = tk.Frame(
-        self.train_cockpit_shell,
-        bg=cockpit_bg,
-        bd=0,
-        highlightthickness=0,
-    )
-    self.train_cockpit_grid.pack(fill=tk.X, padx=10, pady=(0, 10))
-    self.train_cockpit_grid.grid_columnconfigure(0, weight=1)
-    self.train_cockpit_grid.grid_columnconfigure(1, weight=1)
-
+    self.train_cockpit_shell = None
     self._train_cockpit_cards = []
-    for card_index, card_title in enumerate(("Dataset", "Próbka", "Model", "Sprzęt")):
-        card = tk.Frame(
-            self.train_cockpit_grid,
-            bg=cockpit_card_bg,
-            highlightthickness=1,
-            highlightbackground=palette.get("panel_border", palette.get("border", "#3c3c3c")),
-            highlightcolor=palette.get("panel_border", palette.get("border", "#3c3c3c")),
-            bd=0,
-        )
-        card.grid(
-            row=card_index // 2,
-            column=card_index % 2,
-            sticky="nsew",
-            padx=(0, 6) if card_index % 2 == 0 else (0, 0),
-            pady=(0, 6) if card_index < 2 else (0, 0),
-        )
-        title_lbl = tk.Label(
-            card,
-            text=card_title,
-            font=("Segoe UI Semibold", 8),
-            anchor=tk.W,
-            justify=tk.LEFT,
-            bd=0,
-            highlightthickness=0,
-            bg=cockpit_card_bg,
-            fg=cockpit_muted,
-            padx=8,
-            pady=4,
-        )
-        title_lbl.pack(anchor=tk.W, fill=tk.X)
-        value_lbl = tk.Label(
-            card,
-            text="-",
-            font=("Segoe UI Semibold", 10),
-            anchor=tk.W,
-            justify=tk.LEFT,
-            bd=0,
-            highlightthickness=0,
-            bg=cockpit_card_bg,
-            fg=palette.get("fg", "#f3f3f3"),
-            padx=8,
-            pady=1,
-            wraplength=210,
-        )
-        value_lbl.pack(anchor=tk.W, fill=tk.X)
-        hint_lbl = tk.Label(
-            card,
-            text="",
-            font=("Segoe UI", 8),
-            anchor=tk.W,
-            justify=tk.LEFT,
-            bd=0,
-            highlightthickness=0,
-            bg=cockpit_card_bg,
-            fg=cockpit_muted,
-            padx=8,
-            pady=4,
-            wraplength=210,
-        )
-        hint_lbl.pack(anchor=tk.W, fill=tk.X)
-        self._register_train_left_wrap_target(value_lbl, container=card, padding=18, min_wrap=140)
-        self._register_train_left_wrap_target(hint_lbl, container=card, padding=18, min_wrap=140)
-        self._train_cockpit_cards.append(
-            {
-                "frame": card,
-                "title": title_lbl,
-                "value": value_lbl,
-                "hint": hint_lbl,
-            }
-        )
-
-    z4_mz_experiment.build_section(self, settings_col)
+    self.name_var = getattr(self, "name_var", tk.StringVar())
 
     section_border = blend_hex_colors(
         palette.get("success", "#2ecc71"),
@@ -403,7 +307,7 @@ def _build_train_tab(self):
         bd=0,
         highlightthickness=0,
     )
-    self.train_dataset_title_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, 2))
+
     self.train_dataset_intro_lbl = ttk.Label(
         self.train_dataset_section_frame,
         text="Trening ruszy na wariancie datasetu przygotowanym w PZ1.",
@@ -412,7 +316,7 @@ def _build_train_tab(self):
         justify=tk.LEFT,
         wraplength=360,
     )
-    self.train_dataset_intro_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, 8))
+
     self._register_train_left_wrap_target(
         self.train_dataset_intro_lbl,
         padding=18,
@@ -445,7 +349,7 @@ def _build_train_tab(self):
         bg=variant_card_bg,
         fg=palette.get("muted", "#c7c7c7"),
     )
-    self.dataset_variant_title_lbl.pack(anchor=tk.W, fill=tk.X)
+
     self.dataset_variant_var = getattr(self, "dataset_variant_var", tk.StringVar())
     self.dataset_variant_combo = ttk.Combobox(
         self.dataset_variant_row,
@@ -524,7 +428,7 @@ def _build_train_tab(self):
         justify=tk.LEFT,
         wraplength=360
     )
-    self.train_scope_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, self._train_left_section_gap))
+
     self._register_train_left_wrap_target(self.train_scope_hint_lbl, padding=16, min_wrap=220)
 
     self.train_pose_warning_lbl = ttk.Label(
@@ -540,7 +444,7 @@ def _build_train_tab(self):
     self._update_training_dataset_hint()
     self._refresh_free_training_route_ui()
 
-    self._build_train_left_separator(settings_col, pady=(0, self._train_left_section_gap))
+
 
     self.base_model_var = getattr(self, "base_model_var", tk.StringVar())
 
@@ -577,7 +481,7 @@ def _build_train_tab(self):
         bd=0,
         highlightthickness=0,
     )
-    self.train_base_context_row.pack(anchor=tk.W, fill=tk.X, padx=10, pady=(0, 6))
+
     self.train_base_context_chips = {}
     chip_bg = blend_hex_colors(
         palette.get("accent", "#0e639c"),
@@ -622,7 +526,7 @@ def _build_train_tab(self):
         highlightbackground=section_border,
         highlightcolor=section_border,
     )
-    self.train_base_status_lbl.pack(anchor=tk.W, padx=10, pady=(0, 5))
+
     self.train_base_caption_lbl = ttk.Label(
         self.train_base_shell,
         text=(
@@ -634,7 +538,7 @@ def _build_train_tab(self):
         justify=tk.LEFT,
         wraplength=360
     )
-    self.train_base_caption_lbl.pack(anchor=tk.W, fill=tk.X, padx=10, pady=(0, 7))
+
     self._register_train_left_wrap_target(self.train_base_caption_lbl, container=self.train_base_shell, padding=24, min_wrap=220)
 
     self.train_base_combo_lbl = ttk.Label(
@@ -644,12 +548,20 @@ def _build_train_tab(self):
         anchor=tk.W,
         justify=tk.LEFT,
     )
-    self.train_base_combo_lbl.pack(anchor=tk.W, fill=tk.X, padx=10, pady=(0, 3))
-    self.base_combo = ttk.Combobox(self.train_base_shell, textvariable=self.base_model_var, values=base_values, state="readonly")
-    self.base_combo.pack(fill=tk.X, padx=10, pady=(0, 7))
+
+    self.training_model_choice_row = ttk.Frame(self.train_base_shell)
+    self.training_model_choice_row.pack(fill=tk.X, padx=10, pady=(0, 7))
+    self.base_combo = ttk.Combobox(self.training_model_choice_row, textvariable=self.base_model_var, values=base_values, state="readonly")
+    self.base_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
     if not str(self.base_model_var.get() or "").strip():
         self.base_model_var.set("yolo11n.pt")
     self.base_combo.bind("<<ComboboxSelected>>", lambda e: self._on_base_model_change())
+    self.training_history_model_button = ttk.Menubutton(self.training_model_choice_row, text="Z historii…")
+    model_menu = tk.Menu(self.training_history_model_button, tearoff=False)
+    model_menu.configure(postcommand=lambda: _populate_training_model_menu(self, model_menu))
+    self.training_history_model_button.configure(menu=model_menu)
+    self.training_history_model_button.pack(side=tk.RIGHT, padx=(6, 0))
+
 
     # Pozwól wskazać własne wagi startowe do fine-tuningu z katalogu modeli.
     self.base_custom_var = getattr(self, "base_custom_var", tk.StringVar())
@@ -689,9 +601,8 @@ def _build_train_tab(self):
     self.train_base_summary_values = {}
     self.train_base_summary_cells = []
     for row_index, (row_key, row_label) in enumerate((
-        ("selected", "Wybrano model"),
+        ("selected", "Wagi"),
         ("origin", "Pochodzenie"),
-        ("state", "Stan"),
     )):
         row_bg = (
             palette.get("panel", "#252526")
@@ -835,7 +746,7 @@ def _build_train_tab(self):
     except Exception:
         pass
 
-    self._build_train_left_separator(settings_col, pady=(self._train_left_section_gap, self._train_left_section_gap))
+
 
     self.train_params_caption_lbl = None
 
@@ -979,7 +890,7 @@ def _build_train_tab(self):
             bd=0,
             highlightthickness=0,
         )
-        editor_host.grid(row=1, column=0, sticky="ew", pady=(4, 3))
+        editor_host.grid(row=0, column=1, sticky="e", padx=(6, 0))
         editor_host.grid_columnconfigure(0, weight=1)
         editor_host.grid_columnconfigure(1, weight=0)
         editor_host.grid_columnconfigure(2, weight=1)
@@ -999,7 +910,7 @@ def _build_train_tab(self):
             justify=tk.LEFT,
             bd=0,
         )
-        recommended_label.grid(row=2, column=0, sticky="ew")
+        recommended_label.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
 
         self._train_recommendation_cells.append(
             {
@@ -1021,11 +932,11 @@ def _build_train_tab(self):
         justify=tk.LEFT,
         wraplength=360,
     )
-    self.train_recommendation_note_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 14))
+
     self._register_train_left_wrap_target(self.train_recommendation_note_lbl, padding=16, min_wrap=220)
 
-    # Z4FTGUI001: zaawansowane opcje są widoczne tylko przy fine-tuningu.
     z4_fine_tune_protocol.build_panel(self, settings_col)
+    z4_mz_experiment.build_section(self, settings_col)
     self.epochs_var.trace_add("write", lambda *args: self._refresh_training_recommendation_table())
     self.epochs_var.trace_add("write", lambda *args: self._refresh_training_execution_summary())
     self.batch_var.trace_add("write", lambda *args: self._refresh_training_recommendation_table())
@@ -1048,11 +959,11 @@ def _build_train_tab(self):
         justify=tk.LEFT,
         wraplength=360
     )
-    self.train_device_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, 14))
+
     self._register_train_left_wrap_target(self.train_device_hint_lbl, padding=16, min_wrap=220)
     self._refresh_training_device_hint()
 
-    self._build_train_left_separator(settings_col, pady=(4, self._train_left_section_gap))
+
 
     self.train_run_summary_shell = None
     self.train_run_summary_title_row = None
@@ -1064,21 +975,21 @@ def _build_train_tab(self):
     self._train_run_summary_row_widgets = []
 
     self.train_start_gate_shell = tk.Frame(
-        settings_col,
+        self.left,
         bd=0,
         highlightthickness=1,
         bg=palette.get("panel_alt", palette.get("panel", "#252526")),
         highlightbackground=section_border,
         highlightcolor=section_border,
     )
-    self.train_start_gate_shell.pack(fill=tk.X, pady=(14, 10))
+    self.train_start_gate_shell.grid(row=1, column=0, sticky="ew", pady=(8, 0))
     self.train_start_gate_header = tk.Frame(
         self.train_start_gate_shell,
         bd=0,
         highlightthickness=0,
         bg=palette.get("panel_alt", palette.get("panel", "#252526")),
     )
-    self.train_start_gate_header.pack(fill=tk.X, padx=12, pady=(10, 5))
+    self.train_start_gate_header.pack(fill=tk.X, padx=10, pady=(6, 3))
     self.train_start_gate_header.grid_columnconfigure(0, weight=1)
     self.train_start_gate_title_lbl = tk.Label(
         self.train_start_gate_header,
@@ -1127,7 +1038,7 @@ def _build_train_tab(self):
         highlightthickness=0,
         bg=palette.get("panel_alt", palette.get("panel", "#252526")),
     )
-    self.btn_step4_start_train_frame.pack(fill=tk.X, padx=12, pady=(0, 12))
+    self.btn_step4_start_train_frame.pack(fill=tk.X, padx=10, pady=(0, 8))
     self.btn_step4_start_train_frame.grid_columnconfigure(0, weight=1)
 
     self.btn_step4_start_train_pulse_frame = tk.Frame(
@@ -1163,10 +1074,14 @@ def _build_train_tab(self):
     )
     self.btn_stop_train.grid(row=0, column=2, sticky="e", padx=(8, 0))
 
+    self.training_monitor = z4_fine_tune_protocol.disclosure(self, settings_col, "Monitorowanie treningu")
+    monitor_body = self.training_monitor.body
+    self.training_effective_label = ttk.Label(monitor_body, text='', wraplength=480, justify=tk.LEFT, style='PanelMuted.TLabel')
+    self.training_effective_label.pack(fill=tk.X, pady=(0, 6))
     self.train_epoch_progress_var = tk.DoubleVar(value=0.0)
     self.train_progress_var = tk.DoubleVar(value=0.0)
     self.train_progress_shell = tk.Frame(
-        settings_col,
+        monitor_body,
         bd=0,
         highlightthickness=0,
         bg=palette.get("panel", palette.get("bg", "#1f1f1f")),
@@ -1261,11 +1176,11 @@ def _build_train_tab(self):
         fg=palette.get("muted_dim", palette.get("muted", "#9a9a9a")),
         padx=2,
     )
-    self.train_progress_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(1, 0))
+
     self._configure_train_progress_styles()
 
     self.train_progress_label = ttk.Label(
-        settings_col,
+        monitor_body,
         text="Czekam na start...",
         font=("Segoe UI", 9),
         style="Panel.TLabel",
@@ -1276,7 +1191,7 @@ def _build_train_tab(self):
     self.train_progress_label.pack(anchor=tk.W, fill=tk.X, pady=(8, 3))
     self._register_train_left_wrap_target(self.train_progress_label, padding=16, min_wrap=220)
     self.train_resource_label = ttk.Label(
-        settings_col,
+        monitor_body,
         text="Zasoby w czasie treningu",
         style="PanelMuted.TLabel",
         anchor=tk.W,
@@ -1287,7 +1202,7 @@ def _build_train_tab(self):
     self._register_train_left_wrap_target(self.train_resource_label, padding=16, min_wrap=220)
 
     try:
-        compact_table_style = ttk.Style(settings_col)
+        compact_table_style = ttk.Style(monitor_body)
         compact_table_style.configure(
             "TrainingCompact.Treeview",
             font=("Segoe UI", 8),
@@ -1301,7 +1216,7 @@ def _build_train_tab(self):
     except Exception:
         pass
 
-    self.train_resource_tree_host = ttk.Frame(settings_col, style="Panel.TFrame")
+    self.train_resource_tree_host = ttk.Frame(monitor_body, style="Panel.TFrame")
     self.train_resource_tree_host.pack(fill=tk.X, padx=(0, 4), pady=(0, 8))
     self.train_resource_tree = ttk.Treeview(
         self.train_resource_tree_host,
@@ -1330,7 +1245,7 @@ def _build_train_tab(self):
     except Exception:
         pass
     self.train_metric_hint_lbl = ttk.Label(
-        settings_col,
+        monitor_body,
         text="Najlepsza epoka tego runu pojawi się po pierwszej zakończonej epoce.",
         style="Panel.TLabel",
         anchor=tk.W,
@@ -1340,7 +1255,7 @@ def _build_train_tab(self):
     self.train_metric_hint_lbl.pack(anchor=tk.W, fill=tk.X, pady=(0, 3))
     self._register_train_left_wrap_target(self.train_metric_hint_lbl, padding=16, min_wrap=220)
 
-    self.train_live_metrics_tree_host = ttk.Frame(settings_col, style="Panel.TFrame")
+    self.train_live_metrics_tree_host = ttk.Frame(monitor_body, style="Panel.TFrame")
     self.train_live_metrics_tree_host.pack(fill=tk.X, padx=(0, 4), pady=(0, 8))
     self.train_live_metrics_tree = ttk.Treeview(
         self.train_live_metrics_tree_host,
@@ -1357,13 +1272,14 @@ def _build_train_tab(self):
     ):
         self.train_live_metrics_tree.heading(name, text=name)
         self.train_live_metrics_tree.column(name, width=width, minwidth=width, anchor=anchor, stretch=(name in {"Metryka", "Próg"}))
+    self.train_live_metrics_tree.configure(displaycolumns=("Metryka", "Wynik"))
     self.train_live_metrics_tree.pack(fill=tk.X, padx=(0, 2))
     try:
         self._configure_training_status_table_tags(self.train_live_metrics_tree)
     except Exception:
         pass
     self.train_metric_reference_lbl = ttk.Label(
-        settings_col,
+        monitor_body,
         text="",
         style="PanelMuted.TLabel",
         anchor=tk.W,
@@ -1450,7 +1366,7 @@ def _build_train_tab(self):
         padding=(8, 0, 6, 4),
         style="Panel.TFrame",
     )
-    self.campaign_training_result_host.pack(fill=tk.X)
+
 
     self.right_nb = ttk.Notebook(self.right)
     self.right_nb.pack(fill=tk.BOTH, expand=True)
@@ -1680,49 +1596,16 @@ def _build_train_tab(self):
     history_area.grid_columnconfigure(0, weight=1)
     history_area.grid_rowconfigure(1, weight=1)
 
-    ttk.Label(
-        history_area,
-        text=(
-            "Wybierz trening z listy, aby zobaczyć konfigurację i metryki."
-        ),
-        style="PanelMuted.TLabel",
-        anchor=tk.W,
-        justify=tk.LEFT,
-        wraplength=760,
-    ).grid(row=0, column=0, sticky="ew", pady=(0, 8))
+    _build_history_heading(self, history_area).grid(row=0, column=0, sticky="ew", pady=(0, 8))
 
     hist_tree_shell = ttk.LabelFrame(history_area, text=" Historia treningów ", padding=6)
     hist_tree_shell.grid(row=1, column=0, sticky="nsew")
-    columns = ("Tor", "Model", "Dataset", "Run", "Start", "Status", "Epoki", "mAP50-95")
-    self.tree = ttk.Treeview(hist_tree_shell, columns=columns, show="headings", height=5, selectmode="extended")
-    history_heading_labels = {
-        "Model": "Model <- Z4/PZ2",
-        "Dataset": "Dataset <- Z4/PZ1",
-        "Run": "Run <- Z4/PZ2",
-    }
-    for c in columns:
-        self.tree.heading(c, text=history_heading_labels.get(c, c))
-    self.tree.column("Tor", width=62, stretch=False, anchor=tk.CENTER)
-    self.tree.column("Model", width=136, minwidth=116, stretch=True, anchor=tk.W)
-    self.tree.column("Dataset", width=148, minwidth=126, stretch=True, anchor=tk.W)
-    self.tree.column("Run", width=132, minwidth=112, stretch=True, anchor=tk.W)
-    self.tree.column("Start", width=90, stretch=False, anchor=tk.CENTER)
-    self.tree.column("Status", width=104, stretch=False)
-    self.tree.column("Epoki", width=54, stretch=False, anchor=tk.CENTER)
-    self.tree.column("mAP50-95", width=76, stretch=False, anchor=tk.CENTER)
-
-    yscroll = WebSlimScrollbar(hist_tree_shell, orient=tk.VERTICAL, command=self.tree.yview)
-    self.tree.configure(yscrollcommand=yscroll.set)
-    self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-    yscroll.pack(side=tk.RIGHT, fill=tk.Y)
-    self.tree.bind("<<TreeviewSelect>>", self._on_run_selected)
-    self.tree.bind("<Double-1>", self._open_selected_run_details, add="+")
-    self.tree.bind("<Button-3>", self._show_history_context_menu, add="+")
+    _build_history_tree(self, hist_tree_shell)
     self.history_context_menu = tk.Menu(self.tree, tearoff=0)
     self.history_context_menu.add_command(label="Wznów trening", command=self._resume_selected_run)
     self.history_context_menu.add_command(label="Dotrenuj od best.pt", command=self._select_selected_run_as_fine_tune_base)
     self.history_context_menu.add_command(label="[ TEST ] Waliduj best.pt", command=self._open_selected_run_validation_modal)
-    self.history_context_menu.add_command(label="Szczegóły runu", command=self._open_selected_run_details)
+    self.history_context_menu.add_command(label="Szczegóły treningu", command=self._open_selected_run_details)
     self.history_context_menu.add_command(label="Porównaj zaznaczone runy", command=self._open_selected_runs_compare)
     self.history_context_menu.add_command(label="Otwórz folder", command=self._open_run_folder)
     self.history_context_menu.add_command(
@@ -1748,7 +1631,7 @@ def _build_train_tab(self):
     hist_actions.grid(row=2, column=0, sticky="ew", pady=(8, 0))
     tk.Label(
         hist_actions,
-        text="Zaznacz jeden run albo kilka runów z Ctrl/Shift, a potem wybierz akcję.",
+        text="Zaznacz treningi checkboxami lub Ctrl/Shift. Spacja zmienia wybór; dwuklik w wierszu otwiera szczegóły.",
         bg=palette.get("panel", "#252526"),
         fg=palette.get("muted", "#c7c7c7"),
         font=("Segoe UI", 8),
@@ -1766,8 +1649,8 @@ def _build_train_tab(self):
         highlightthickness=0,
     )
     hist_buttons_row.pack(fill=tk.X, padx=(2, 0))
-    hist_buttons_row.grid_columnconfigure(0, weight=1, uniform="history_actions")
-    hist_buttons_row.grid_columnconfigure(1, weight=1, uniform="history_actions")
+    hist_buttons_row.grid_columnconfigure(0, weight=0)
+    hist_buttons_row.grid_columnconfigure(1, weight=0)
 
     def _history_action_button(text: str, command):
         base_bg = palette.get("panel_alt", "#2d2d30")
@@ -1821,7 +1704,7 @@ def _build_train_tab(self):
         return wrapper
 
     _history_action_button(
-        "Szczegóły runu",
+        "Szczegóły treningu",
         self._open_selected_run_details,
     ).grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=(0, 2))
     _history_action_button(
@@ -1833,7 +1716,7 @@ def _build_train_tab(self):
         self._select_selected_run_as_fine_tune_base,
     ).grid(row=1, column=0, sticky="ew", padx=(0, 8), pady=(6, 0))
     _history_action_button(
-        "[ TEST ] Waliduj model",
+        "Ocena na zbiorze testowym",
         self._open_selected_run_validation_modal,
     ).grid(row=1, column=1, sticky="ew", pady=(6, 0))
 
@@ -1929,6 +1812,8 @@ def _build_train_tab(self):
     HELP.bind_help(self.btn_step4_finish, "tr_train_finish")
     HELP.bind_help(self.btn_step4_complete_project, "tr_train_finish")
 
+    z4_fine_tune_protocol.refresh_monitor(self)
+    self._refresh_training_start_state()
     self._bind_scroll_canvas_children(self.train_left_content, self.train_left_canvas)
     self.frame.after_idle(self._sync_train_left_scrollregion)
     self.frame.after_idle(self._update_training_dataset_hint_wraplength)

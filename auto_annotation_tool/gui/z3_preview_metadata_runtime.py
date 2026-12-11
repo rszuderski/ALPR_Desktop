@@ -11,7 +11,7 @@ from .z3_metadata_cache import mark_preview_metadata_changed, PreviewMetadataAut
 import tkinter as tk
 
 from ..config import logger
-from ..plate_ground_truth import normalize_plate_ground_truth_text
+from ..plate_ground_truth import normalize_plate_ground_truth_text,plate_text_reference,trusted_character_gt
 from .z3_gt_contract import (
     canonical_raw_detection_hash,
     revision_ids_from_data,
@@ -289,6 +289,7 @@ def _resolve_preview_expected_text_for_crop(self, data: dict | None = None, char
             or ""
         ).strip().lower()
         protected_z2_gt = bool(ground_truth_source == "manual_z2")
+        protected_z2_gt = protected_z2_gt or trusted_character_gt(source_data)
 
         matched_text = (
             ground_truth_text
@@ -296,7 +297,7 @@ def _resolve_preview_expected_text_for_crop(self, data: dict | None = None, char
             else ""
         )
 
-        # Only inherited Z2 GT may resolve/count the expected number of boxes.
+        # Native imported references count visible signs, including partial GT.
         # Local manual_z3 or legacy/fallback text may remain visible as the
         # saved number, but completeness of manual boxes is the operator's
         # decision and must never be rendered as N/M.
@@ -582,6 +583,8 @@ def _build_raw_detection_validation(
         if len(geometry_revision_ids) == 1
         else None
     )
+    text_completeness=plate_text_reference(dict(source_data.get('plate_attributes') or {},**source_data))[0]
+    full_ocr=text_completeness=='full'
 
     return {
         "schema": RAW_VALIDATION_SCHEMA,
@@ -604,17 +607,24 @@ def _build_raw_detection_validation(
         "exportable_char_count": int(exportable_count),
         "exact_text_match": bool(exact_text_match),
         "exact_count_match": bool(exact_count_match),
-        "exact_plate_match": bool(perfect),
+        "exact_plate_match": bool(perfect) if full_ocr else None,
+        "ocr_reference_complete": full_ocr,
+        "reference_scope": 'visible_characters' if text_completeness in ('partial','ambiguous') else 'full_plate',
         "box_count_error": box_count_error,
         "box_count_abs_error": box_count_abs_error,
         "geometry_ok": bool(geometry_ok),
         "layout_conflict": bool(layout_conflict),
-        "edit_distance": edit_distance,
-        "cer": round(float(cer), 8) if cer is not None else None,
+        "edit_distance": edit_distance if full_ocr else None,
+        "cer": round(float(cer), 8) if full_ocr and cer is not None else None,
+        "visible_character_edit_distance": edit_distance,
+        "visible_character_cer": round(float(cer),8) if cer is not None else None,
     }
 
 
 def _derive_preview_status_from_data(self, data: dict | None, chars) -> str:
+    from .z3_review_runtime import external_character_reference_is_current
+    if external_character_reference_is_current(dict(data, characters=chars) if isinstance(data, dict) else data):
+        return 'perfect'
     # REVIEW requires explicit human approval before GOLD/perfect.
     if isinstance(data, dict):
         review_state = data.get("review_state")
@@ -628,6 +638,9 @@ def _derive_preview_status_from_data(self, data: dict | None, chars) -> str:
                         return "needs_fix"
                 except Exception:
                     return "needs_fix"
+                from .z3_review_runtime import retained_character_approval_is_current
+                if retained_character_approval_is_current(data):
+                    return "perfect"
 
     base_status = self._derive_preview_status_from_characters(chars)
     if base_status != "perfect":

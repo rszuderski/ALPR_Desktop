@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import math
+import re
 from pathlib import Path
 import struct
 from types import SimpleNamespace
@@ -31,6 +32,9 @@ EXPORT_SCHEMA = 'alpr.desktop_tv_bbox_input_evidence.v1'
 STAMP = ('scene_generation', 'visual_epoch', 'camera_transform_generation',
          'source_sequence', 'source_timestamp_nanos', 'source_timestamp_domain')
 CAMERA_SPACE, LOCAL_SPACE = 'camera_full_bitmap_xy', 'tv_bbox_local_xy'
+
+IMAGE_PATH_NOTE = ('Obrazy z telefonu pokazują rzeczywiste wejście toru mobilnego; mogą mieć mniej szczegółów niż oryginalna fotografia. '
+                   'To podgląd zapisanej sesji, nie nowy pomiar. F5A, F6 i Desktop/EVAL396 pozostają odrębnymi badaniami.')
 
 
 def require(ok, reason):
@@ -177,9 +181,14 @@ def validate_descriptor(value):
     require(isinstance(setup, dict), 'Camera setup object')
     require(isinstance(c, dict) and digest(c) == c.get('digest_sha256') == value['calibration_digest_sha256'], 'Calibration digest')
     require(c.get('schema') == 'alpr.tv_setup_calibration.v1' and c.get('status') == 'READY'
-            and c.get('calibration_source') == 'operator_manual_tv_corners'
+            and c.get('calibration_source') in ('operator_manual_tv_corners','aruco_f3_automatic')
             and c.get('coordinate_space') == 'source_frame_normalized_v1'
             and c.get('corner_order') == 'TL_TR_BR_BL', 'Approved calibration required')
+    if c.get('calibration_source')=='aruco_f3_automatic':
+        proof=c.get('automatic_geometry') or {}
+        require(proof.get('schema')=='alpr.native_auto_geometry.v1' and proof.get('point_count')==16
+                and re.fullmatch('[a-f0-9]{64}',str(proof.get('measurement_sha256',''))) is not None
+                and bool(proof.get('source_frame_id')), 'Automatic calibration provenance required')
     utc(c['confirmed_at_utc'])
     utc(c['frozen_at_utc'])
     require(c.get('reason_codes') == [], 'READY calibration has invalidation reasons')
@@ -261,7 +270,7 @@ def absent():
     return dict(available=False, status='ABSENT', rows=[], dependencies={})
 
 
-def read_extension(archive, descriptor, session, manifest, report):
+def read_extension(archive, descriptor, session, manifest, report, *, f6=None):
     caps = descriptor.get('capabilities') or {}
     require(isinstance(caps, dict) and type(caps.get(CAPABILITY, False)) is bool, 'TV capability boolean')
     names = archive.namelist()
@@ -274,6 +283,7 @@ def read_extension(archive, descriptor, session, manifest, report):
         return absent()
     require(descriptor.get('tv_bbox_inputs_file') == INDEX, 'TV index path')
     deps = {}
+    active_f6=bool(f6 and f6.get('available'))
 
     def read(name, limit=32*1024*1024):
         safe_path(name)
@@ -289,6 +299,12 @@ def read_extension(archive, descriptor, session, manifest, report):
         return loads(read(name).decode('utf-8-sig'))
 
     def rows(name):
+        if active_f6:
+            from .mobile_f6_execution_evidence import checked_rows, loss_declared
+            values=list(checked_rows(archive,name,manifest,loader=loads,
+                allow_malformed=name=='samples/attempts.jsonl' and loss_declared(session)))
+            deps[name]=dict(sha256=manifest['entry_sha256'][name],bytes=archive.getinfo(name).file_size)
+            return values
         text = read(name).decode('utf-8')
         require(not text.startswith('\ufeff'), 'JSONL BOM')
         values = [loads(line) for line in text.splitlines() if line.strip()]
@@ -320,13 +336,19 @@ def read_extension(archive, descriptor, session, manifest, report):
             identity = row.get(key)
             require(isinstance(identity, str) and identity and identity not in dest and row.get('session_id') == s['session_id'], 'Source identity: ' + key)
             dest[identity] = row
-    csv_rows = list(csv.DictReader(io.StringIO(read('samples/attempts.csv').decode('utf-8-sig'))))
+    if active_f6:
+        from .mobile_f6_execution_evidence import checked_hash
+        deps['samples/attempts.csv']=checked_hash(archive,'samples/attempts.csv',manifest)
+        with archive.open('samples/attempts.csv') as stream:
+            csv_rows=list(csv.DictReader(io.TextIOWrapper(stream,encoding='utf-8-sig')))
+    else:
+        csv_rows = list(csv.DictReader(io.StringIO(read('samples/attempts.csv').decode('utf-8-sig'))))
     require(len(csv_rows) == len(attempts) and {a['attempt_id'] for a in csv_rows} == set(attempts), 'Attempt CSV identities')
     for row in csv_rows:
         for key in ('session_id', 'mt_invocation_id', *STAMP):
             require(row.get(key, '') == str(attempts[row['attempt_id']].get(key, '')), 'Attempt CSV identity: ' + key)
     records, keys, linked = rows(INDEX), set(), set()
-    require(len(records) <= 4096, 'TV frame limit')
+    require(active_f6 or len(records) <= 4096, 'TV frame limit')
     written = missing = 0
     for row in records:
         require(row['schema'] == ROW_SCHEMA and row['session_id'] == s['session_id'], 'TV frame schema/session')
@@ -428,7 +450,10 @@ def read_extension(archive, descriptor, session, manifest, report):
     require(not s['tv_bbox_inputs_pending'] or summary['pending_loss_unknown'], 'Pending loss omitted')
     require(not summary['complete'] or (records and missing == 0 and not summary['pending_loss_unknown']), 'False complete claim')
     if 'samples/tv_bbox_inputs_journal.jsonl' in names:
-        read('samples/tv_bbox_inputs_journal.jsonl')  # retained recovery log, never a substitute for final index
+        if active_f6:
+            from .mobile_f6_execution_evidence import checked_hash
+            deps['samples/tv_bbox_inputs_journal.jsonl']=checked_hash(archive,'samples/tv_bbox_inputs_journal.jsonl',manifest)
+        else:read('samples/tv_bbox_inputs_journal.jsonl')  # recovery log is never a substitute for final index
     return dict(available=True, status='VALID' if summary['complete'] else 'PARTIAL',
                 descriptor=plain(frozen), rows=plain(records), summary=plain(summary), dependencies=deps)
 
@@ -543,3 +568,481 @@ def load_export(directory, manifest, source_session):
     require(evidence['status'] == doc['status'] and evidence['available'], 'Export TV status conflict')
     require(set(payloads) == set(evidence['dependencies']) | {'manifest.json'}, 'Export TV dependency closure')
     return evidence
+
+
+def image_path_frames(session):
+    """Project already validated frame identities, including frames without MT."""
+    if session.tv_bbox_evidence.get('available'):
+        return session.tv_bbox_evidence['rows']
+    # A legacy full camera record does not establish a TV crop or an exposure.
+    return [dict(frame_key=key,source_stamp=row.get('source_stamp'),
+                 source_image=dict(status=row.get('write_status'),entry=row.get('source_frame_entry'),sha256=row.get('source_frame_sha256'),missing_reason=row.get('missing_reason')),
+                 crop_image=dict(status='MISSING',missing_reason='Nie zapisano obszaru TV.'),
+                 attempt_links=[dict(attempt_id=aid) for aid,a in session.attempts.items() if a.get('mt_invocation_id') in row.get('mt_invocation_ids',[])],
+                 captured_elapsed_nanos=row.get('capture_elapsed_nanos')) for key,row in session.scene_frames.items()]
+
+
+def recorded_originals(session, evaluation_path=None, expected_sha256=None):
+    """Reuse recorded F6 identity decisions. Never decode QR or match by OCR/order."""
+    if not evaluation_path:return {}
+    from ..training.run_evidence import file_sha
+    def read_bound(path,expected):
+        if not expected or file_sha(path)!=expected:raise ValueError('MOBILE_IMAGE_SOURCE_CHANGED: '+str(path))
+        return json.loads(Path(path).read_text(encoding='utf-8'))
+    path=Path(evaluation_path).resolve();report=read_bound(path,expected_sha256)
+    require(report.get('schema') in {'alpr.final.evaluation.v1','alpr.final.evaluation.v2'},'Saved evaluation schema')
+    require(session.f6_evidence.get('available') and report.get('source_archive_sha256')==session.bundle.source_archive_sha256
+            and report.get('session_id')==session.session_id,'Saved evaluation belongs to another session')
+    prepared=Path(report['prepared_path']).resolve();manifest_path=prepared/'manifest.json'
+    manifest=read_bound(manifest_path,report['manifest_sha256']);material_path=prepared/'material.json'
+    material=read_bound(material_path,manifest['material_sha256']);images=material['images']
+    if isinstance(images,list):images={r['image_id']:r for r in images}
+    exposures={r['exposure_id']:r for r in manifest['exposures']};frames={r['frame_key']:r for r in image_path_frames(session)};result={}
+    for r in report['frames']:
+        if r.get('identity_status')!='PASS' or not r.get('marker_decoding',{}).get('pair_verified'):continue
+        key=r['frame_key'];frame=frames.get(key)
+        require(frame is not None and r.get('source_archive_sha256')==session.bundle.source_archive_sha256
+                and r.get('source_stamp')==frame.get('source_stamp')
+                and r.get('source_image',{}).get('sha256')==frame.get('source_image',{}).get('sha256'),'Saved frame identity conflict')
+        e=exposures[r['exposure_id']];im=images[e['image_id']]
+        require(e['photo_sha256']==im['source_file_sha256'],'Original photo SHA conflict')
+        photo=(prepared/'images'/im['relative_path']).resolve()
+        require(photo.is_relative_to(prepared/'images'),'Original path outside frozen material')
+        value=dict(path=str(photo),sha256=e['photo_sha256'],exposure_id=e['exposure_id'],image_id=e['image_id'],
+                   evaluation_path=str(path),evaluation_sha256=expected_sha256,manifest_path=str(manifest_path),manifest_sha256=report['manifest_sha256'],
+                   material_path=str(material_path),material_sha256=manifest['material_sha256'],binding='SAVED_TWO_QR_IDENTITY_NOT_RECOMPUTED')
+        require(key not in result or result[key]==value,'Ambiguous original binding')
+        result[key]=value
+    return result
+
+
+def open_image_path_source(args):
+    """The ordinary importer remains the only archive/contract reader."""
+    from .mobile_human_review import MobileReviewSession
+    session=MobileReviewSession.open(Path(args['archive']))
+    require(session.bundle.source_archive_sha256==args['archive_sha256'],'Selected archive SHA mismatch')
+    return prepare_image_path_source(session,args)
+
+
+def prepare_image_path_source(session,args=None):
+    if args is None:
+        # The existing sealed result catalogue, matched by archive SHA only.
+        from ..training.research_graph_sources import saved_snapshot,bound_json
+        try:
+            graph=bound_json(saved_snapshot(Path(__file__).resolve().parents[2])['graph'])
+            matches=[n['details']['image_path_source'] for n in graph['nodes'].values()
+                     if n.get('details',{}).get('image_path_source',{}).get('archive_sha256')==session.bundle.source_archive_sha256]
+            unique={json.dumps(m,sort_keys=True):m for m in matches}
+            args=next(iter(unique.values())) if len(unique)==1 else {}
+        except (ValueError,OSError,KeyError):args={}
+    originals=recorded_originals(session,args.get('evaluation'),args.get('evaluation_sha256'))
+    source=dict(session=session,originals=originals,selection=args.get('selection') or {},descriptor=dict(args))
+    source['assessment']=build_image_path_assessment(source)
+    return source
+
+
+def image_path_case(session,frame_key,attempt_id=None,originals=None,*,select_default_attempt=True):
+    """A source-bound view of images and text; no scoring or reconstruction."""
+    frames=[r for r in image_path_frames(session) if r['frame_key']==frame_key]
+    require(len(frames)==1,'Unknown or duplicate image-path frame')
+    frame=frames[0];aids=[r['attempt_id'] for r in frame.get('attempt_links',[])]
+    if attempt_id is None and select_default_attempt:attempt_id=aids[0] if aids else None
+    require(attempt_id is None or attempt_id in aids,'Attempt from another source frame')
+    attempt=session.attempts.get(attempt_id,{})
+    samples=[session.samples[sid] for sid in session.sample_ids_by_attempt.get(attempt_id,[])]
+    entries=session.entry_names;hashes=session.bundle.manifest.get('entry_sha256',{})
+    def artifact(label,image):
+        entry=image.get('entry');present=image.get('status')=='WRITTEN' and entry in entries
+        return dict(label=label,status='AVAILABLE' if present else 'MISSING',entry=entry if present else None,
+                    sha256=image.get('sha256') or hashes.get(entry) if present else None,
+                    reason='' if present else image.get('missing_reason') or 'Brak zapisanego obrazu.',exact_model_input=image.get('exact_model_input'))
+    original=(originals or {}).get(frame_key)
+    steps={'original':dict(label='Oryginał',status='AVAILABLE' if original else 'MISSING',
+        reason='' if original else 'Brak potwierdzonego powiązania tej klatki z fotografią źródłową.',**(original or {})),
+        'camera':artifact('Kamera telefonu',frame.get('source_image') or {}),
+        'tv':artifact('Obszar TV',frame.get('crop_image') or {})}
+    crop=attempt.get('evidence_entry') if attempt.get('evidence_kind')=='plate_crop' else None
+    # An explicit crop must belong to this attempt. Multiple distinct alternatives stay N/A.
+    candidates={s.get('image_entry') for s in samples if s.get('image_entry')}
+    if not crop and len(candidates)==1:crop=next(iter(candidates))
+    if crop and candidates and crop not in candidates:raise ValueError('MOBILE_IMAGE_CROP_BINDING_CONFLICT')
+    steps['plate']=artifact('Tablica dla OCR',dict(entry=crop,sha256=hashes.get(crop),status='WRITTEN' if crop in entries else 'MISSING',missing_reason=attempt.get('missing_evidence_reason') or 'Brak zapisanego wycinka tej próby.'))
+    same=[s for s in samples if s.get('image_entry')==crop];sample=same[0] if len(same)==1 else {}
+    prediction=attempt.get('raw_prediction') if 'raw_prediction' in attempt else attempt.get('prediction')
+    displays=[]
+    for draw in session.f6_display_evidence.get('draws',[]):
+        if not draw.get('evaluable'):continue
+        for reading in draw.get('readings',[]):
+            if reading.get('binding_status')=='BOUND' and reading.get('attempt_id')==attempt_id and reading.get('source_frame_key')==frame_key:
+                displays.append(dict(draw_id=draw['draw_id'],text=reading['drawn_text'],reading_text=reading.get('reading_text'),kind=reading.get('reading_kind'),
+                    confirmed=reading.get('confirmed'),surface=reading.get('surface'),elapsed_nanos=draw['draw_started_elapsed_nanos'],
+                    pixels=artifact('Zapis ekranu',dict(draw.get('pixels') or {},status='WRITTEN'))))
+    lifecycle=[]
+    for stage,calls in [('MT',session.f6_evidence.get('mt_invocations',{})),('MZ',session.f6_evidence.get('mz_invocations',{}))]:
+        for cid,call in calls.items():
+            if call.get('frame_key')==frame_key and (stage=='MT' and cid==attempt.get('mt_invocation_id') or stage=='MZ' and call.get('attempt_id')==attempt_id):
+                lifecycle.append(dict(stage=stage,invocation_id=cid,status=call.get('status'),events=call.get('events',{})))
+    result=dict(prediction=prediction,mz_status=attempt.get('mz_status'),characters=sample.get('characters'),
+                recorded_consensus=attempt.get('consensus_prediction'),displayed=displays,
+                final_user_result=None,final_user_result_reason='Brak dowodu końcowego odczytu użytkownika; zapis próby ani pojedynczego narysowania go nie zastępuje.',
+                attempt_started_elapsed_nanos=attempt.get('attempt_started_elapsed_nanos'),lifecycle=lifecycle,
+                cancelled=(attempt['stale_or_cancelled'] in (True,'true') if 'stale_or_cancelled' in attempt else None),execution_error=attempt.get('execution_error') or None)
+    steps['result']=dict(label='Wynik tekstowy',status='AVAILABLE' if attempt else 'MISSING',reason='' if attempt else 'Brak powiązanej próby MT/MZ.')
+    return dict(schema='alpr.mobile.image_path.v1',session_id=session.session_id,archive=str(session.path),archive_sha256=session.bundle.source_archive_sha256,
+                experiment='F6' if session.f6_evidence.get('available') else 'F5A' if session.bundle.collection_session.get('experiment_type')=='roi_budget' and session.bundle.collection_session.get('f5a_evidence_extensions') else 'Zapis mobilny',
+                frame_key=frame_key,source_stamp=frame.get('source_stamp'),captured_elapsed_nanos=frame.get('captured_elapsed_nanos'),
+                attempt_id=attempt_id,attempt_ids=aids,mt_invocation_id=attempt.get('mt_invocation_id'),plate_track_id=attempt.get('plate_track_id'),
+                steps=steps,result=result,note=IMAGE_PATH_NOTE,inference_performed=False,physical_acceptance='NOT_VERIFIED')
+
+
+def image_path_text(case):
+    r=case['result'];pred=r['prediction'];consensus=r['recorded_consensus']
+    lines=[case['experiment']+' · zapisana sesja '+case['session_id'],
+           'OCR tej próby: '+('brak dowodu' if pred is None else pred or 'brak odczytu')+' · MZ: '+str(r['mz_status'] or 'N/A'),
+           'Znaki MZ: '+('brak dowodu' if r['characters'] is None else ', '.join(str(c.get('label',c.get('character','?'))) for c in r['characters']) or 'zapisano brak znaków'),
+           'Konsensus zapisany w próbie: '+('brak dowodu' if consensus is None else consensus or 'pusty')+' — nie potwierdza wyświetlenia.',
+           'Faktycznie narysowany tekst: '+('brak dowodu' if not r['displayed'] else '; '.join(d['text']+' ['+str(d['elapsed_nanos'])+' ns]' for d in r['displayed'])),
+           'Wynik końcowy użytkownika: N/A. '+r['final_user_result_reason'],
+           'Próba przerwana: '+('brak dowodu' if r['cancelled'] is None else 'tak' if r['cancelled'] else 'nie według zapisu'),
+           'Identyfikator próby: '+str(case['attempt_id'] or 'N/A'),
+           'MT: '+str(case['mt_invocation_id'] or 'N/A')+' · śledzona tablica: '+str(case['plate_track_id'] or 'N/A'),
+           'Początek próby (monotoniczny Android, ns): '+str(r['attempt_started_elapsed_nanos'] if r['attempt_started_elapsed_nanos'] is not None else 'N/A')]
+    for call in r['lifecycle']:
+        for name,event in call['events'].items():lines.append(call['stage']+' / '+name+': '+str(event.get('elapsed_nanos','N/A'))+' ns (Android)')
+    lines += ['Znacznik klatki pochodzi z osobnej domeny zegara: '+json.dumps(case['source_stamp'],ensure_ascii=False),
+              'Nie wyliczono czasu TV–telefon ani czasu końcowego odczytu z niezsynchronizowanych zegarów.',case['note']]
+    return '\n'.join(lines)
+
+
+def read_image_path_step(session,step):
+    """Decode saved bytes only, using existing bounded image readers."""
+    require(step['status']=='AVAILABLE','Image is not available')
+    from PIL import Image,ImageOps
+    from ..training.run_evidence import file_sha
+    session.verify_source()
+    if step.get('path'):
+        path=Path(step['path']);require(file_sha(path)==step['sha256'],'Original photo changed')
+        with Image.open(path) as im:
+            require(0<im.width*im.height<=40_000_000 and max(im.size)<=12000,'Original image dimensions')
+            result=ImageOps.exif_transpose(im).convert('RGB')
+    else:
+        from .mobile_source_frame_roi import read_mobile_source_frame
+        from .mobile_package_experiments import read_mobile_sample_image
+        reader=read_mobile_source_frame if step['entry'].startswith('samples/frames/') else read_mobile_sample_image
+        result=reader(session.bundle,step['entry'])
+    session.verify_source();return result
+
+
+def export_image_path_examples(source, selections, directory):
+    """Small evidence attachment; selected illustrations never become new measurements."""
+    directory=Path(directory);directory.mkdir(parents=True,exist_ok=False);session=source['session'];session.verify_source(force=True)
+    examples=[];lines=['# Zapisana ścieżka obrazu — tor mobilny','',IMAGE_PATH_NOTE,'']
+    for i,selection in enumerate(selections,1):
+        case=image_path_case(session,selection['frame_key'],selection.get('attempt_id'),source['originals']);pictures={}
+        lines += ['## Przykład '+str(i)+' — '+case['experiment'],'','```text',image_path_text(case),'```','']
+        for key,step in case['steps'].items():
+            if key=='result':continue
+            lines += ['### '+step['label'],'']
+            if step['status']=='AVAILABLE':
+                im=read_image_path_step(session,step);im.thumbnail((1400,1000));name=f'{i:02d}_{key}.png';im.save(directory/name);im.close()
+                pictures[key]=dict(file=name,sha256=hashlib.sha256((directory/name).read_bytes()).hexdigest())
+                lines += [f'![{step["label"]}]({name})','']
+            else:lines += ['Brak dowodu: '+step['reason'],'']
+        examples.append(dict(case=case,illustrations=pictures))
+    payload=dict(schema='alpr.mobile.image_paths_export.v1',archive_sha256=session.bundle.source_archive_sha256,examples=examples,
+                 note=IMAGE_PATH_NOTE,selection_scope='Selected saved examples; not a new experiment or frequency estimate')
+    (directory/'image_paths.json').write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding='utf-8')
+    (directory/'README.md').write_text('\n'.join(lines),encoding='utf-8');session.verify_source(force=True)
+    assessment=source.get('assessment') or build_image_path_assessment(source)
+    from ..training.evidence_audit import _write_csv
+    _write_csv(directory/'official_first.csv',assessment['official_rows'])
+    _write_csv(directory/'diagnostic_trials.csv',assessment['diagnostic_rows'])
+    (directory/'assessment.json').write_text(json.dumps(assessment,ensure_ascii=False,indent=2),encoding='utf-8')
+    with (directory/'README.md').open('a',encoding='utf-8') as f:
+        f.write('\n\n## Ocena i diagnostyka — rozłączne zakresy\n\n'
+                '[Oficjalne FIRST](official_first.csv) · [Diagnostyka wszystkich prób](diagnostic_trials.csv) · [Źródła, polityka i mianowniki](assessment.json).\n\n'
+                +assessment['diagnostic_note']+'\n')
+    return payload
+
+# Read-only classifications for the existing image-path view. Numeric quality
+# comes exclusively from native F6/F5A scorers; these functions project records.
+IMAGE_PATH_MT_FILTERS = ('Wszystkie','Trafne MT','Błędne MT','Brak MT','Nieocenialne')
+IMAGE_PATH_OCR_FILTERS = ('Wszystkie','Poprawny OCR','Błędny OCR','Brak znaków','Nie uruchomiono','Brak oceny')
+IMAGE_PATH_MODES = ('OCENA OFICJALNA — FIRST','DIAGNOSTYKA WSZYSTKICH POWIĄZANYCH PRÓB')
+IMAGE_PATH_REASONS = {
+    'SCENE_UNMAPPED':'Brak powiązanej referencji tej sceny',
+    'SOURCE_UNMAPPED':'Brak potwierdzonej ekspozycji',
+    'NO_SAVED_F6_EVALUATION':'Brak powiązanego zapisanego raportu F6',
+    'EARLIER_MT_INPUT_MAY_BE_UNLOCATED':'FIRST: wcześniejsze MT może być nieprzypisane',
+    'EXPOSURE_UNASSIGNED':'Brak przypisania ekspozycji',
+    'EXPOSURE_CODE_UNREADABLE':'Nie odczytano kodu ekspozycji',
+    'TECHNICAL_TRANSITION_FRAME':'Klatka techniczna / przejściowa',
+    'GT_TRANSFORM_UNPROVEN':'Brak potwierdzonego przeniesienia GT',
+    'PHOTOGRAPH_NOT_FULLY_COVERED_BY_MODEL_INPUT':'Fotografia poza pełnym wejściem MT',
+    'GT_OUTSIDE_OR_PARTIAL_MODEL_INPUT':'GT poza wejściem MT lub tylko częściowo w nim',
+    'FINAL_POPULATION_UNPROVEN':'Niepełny rejestr końcowych detekcji MT',
+    'ACTUAL_MT_INPUT_EVIDENCE_MISSING':'Brak dowodu rzeczywistego wejścia MT',
+    'RECORDED_CROP_IMAGE_MISSING':'Brak zapisanego obrazu wycinka TV',
+    'CONFIGURATION_MISMATCH':'Niezgodna konfiguracja wykonania',
+    'REFERENCE_GEOMETRY_UNRESOLVED':'Nieustalona geometria referencji',
+    'NOT_IN_FINAL_POPULATION':'Zapis poza końcową populacją MT',
+    'NO_ATTEMPT_RECORDED':'Brak zapisanej próby MT/MZ',
+    'MT_NO_DETECTION':'MT nie wykrył tablicy',
+    'GT_MISSED':'GT bez dopasowanej detekcji MT (FN)',
+    'MT_UNMATCHED_GT':'Detekcja MT bez przypisanego GT (FP)',
+    'MT_NOT_RUN':'MT nie uruchomiono',
+    'MT_QUAD_INVALID':'Brak lub nieprawidłowe narożniki MT',
+    'RECTIFICATION_FAILED':'Nie uzyskano poprawnego wycinka',
+    'MZ_NOT_RUN':'MZ nie uruchomiono',
+    'MZ_NO_CHARACTERS':'MZ nie zwrócił znaków',
+    'OCR_WRONG':'Odczyt różni się od pełnego GT',
+    'CANCELLED':'Próba anulowana',
+    'ERROR':'Błąd wykonania',
+    'EXECUTION_ERROR':'Zapisany błąd wykonania',
+    'N/A_MZ_EVIDENCE_MISSING':'Niepełne dowody odczytu MZ',
+    'UNREADABLE_GT':'Nieczytelny GT — ocena tekstu N/A',
+}
+
+
+def image_path_program_counts(session):
+    from collections import Counter
+    attempts=list(session.attempts.values());texts=[a.get('raw_prediction',a.get('prediction')) for a in attempts]
+    return dict(source_frames=len(image_path_frames(session)),attempts=len(attempts),
+        mt_calls=len({a['mt_invocation_id'] for a in attempts if a.get('mt_invocation_id') and str(a.get('mt_executed')).lower() in ('true','1')}),
+        mt_status=dict(Counter(str(a.get('mt_status') or 'N/A') for a in attempts)),
+        mz_status=dict(Counter(str(a.get('mz_status') or 'N/A') for a in attempts)),
+        short_1_2=sum(isinstance(t,str) and 1<=len(t)<=2 for t in texts),short_1_3=sum(isinstance(t,str) and 1<=len(t)<=3 for t in texts),
+        unit='Recorded attempt_id; status counts are not GT quality metrics')
+
+
+def _image_path_base_row(session,frame,aid,scope,eid=None):
+    a=session.attempts.get(aid,{})
+    field='raw_prediction' if 'raw_prediction' in a else 'prediction' if 'prediction' in a else None
+    text=a.get(field) if field else None
+    samples=[session.samples[k] for k in session.sample_ids_by_attempt.get(aid,())]
+    chars=samples[0].get('characters') if len(samples)==1 else None
+    camera=(frame or {}).get('source_image') or {};tv=(frame or {}).get('crop_image') or {}
+    crop=a.get('evidence_entry') if a.get('evidence_kind')=='plate_crop' else None
+    if not crop and len(samples)==1:crop=samples[0].get('image_entry')
+    return dict(scope=scope,unit='ATTEMPT' if aid else 'FRAME',frame_key=frame.get('frame_key') if frame else None,
+        source_sequence=(frame.get('source_stamp') or {}).get('source_sequence') if frame else None,exposure_id=eid,
+        attempt_id=aid,mt_invocation_id=a.get('mt_invocation_id'),plate_track_id=a.get('plate_track_id'),
+        mt_status=a.get('mt_status'),mt_pose_status=a.get('mt_pose_status'),rectification_status=a.get('rectification_status'),mz_status=a.get('mz_status'),
+        prediction=text,prediction_field=field,ocr_length=len(text) if isinstance(text,str) else None,
+        character_detections=len(chars) if isinstance(chars,list) else None,gt_id=None,gt_text=None,text_state=None,
+        detection='N/A',iou=None,max_iou=None,text_outcome='N/A',exact_match=None,cer=None,edit_distance=None,
+        correct_characters=None,gt_characters=None,alignment=None,verification='STATUS_ONLY',na_reason='SCENE_UNMAPPED',
+        cancel_reason=a.get('cancel_reason'),cancelled=a['stale_or_cancelled'] in (True,'true') if 'stale_or_cancelled' in a else None,
+        execution_error=a.get('execution_error') or a.get('processing_error') or a.get('mz_execution_error'),
+        source_archive=str(session.path),camera_entry=camera.get('entry'),camera_sha256=camera.get('sha256'),
+        tv_entry=tv.get('entry'),plate_entry=crop,plate_image_available=bool(crop and crop in session.entry_names),
+        image_evidence_reason='' if crop and crop in session.entry_names else a.get('missing_evidence_reason') or 'Brak zapisanego wycinka tej próby.',
+        source_record=dict(a),geometry=None,manual_outcome=None)
+
+
+def _image_path_failure(row):
+    """Observed stopping stage, not an inferred visual cause."""
+    if row['cancelled']:return 'CANCELLED'
+    if row['execution_error']:return 'EXECUTION_ERROR'
+    if row['mt_status']=='NOT_RUN':return 'MT_NOT_RUN'
+    if row['mt_status']=='NO_DETECTION':return 'MT_NO_DETECTION'
+    if row['detection']=='FN':return 'GT_MISSED'
+    if row['detection']=='FP':return 'MT_UNMATCHED_GT'
+    if row['mt_pose_status'] in ('INVALID_QUAD','QUAD_INVALID','MISSING_KEYPOINTS','BBOX_FALLBACK','DETECTION_INVALID_QUAD') or row['mt_status']=='DETECTION_INVALID_QUAD':return 'MT_QUAD_INVALID'
+    if row['rectification_status'] in ('FAILED','ERROR','INVALID_QUAD','QUAD_INVALID','RECTIFICATION_FAILED'):return 'RECTIFICATION_FAILED'
+    if row['mz_status']=='NOT_RUN':return 'MZ_NOT_RUN'
+    if row['mz_status']=='NO_CHARACTERS':return 'MZ_NO_CHARACTERS'
+    if row['text_outcome']=='WRONG':return 'OCR_WRONG'
+    return row['na_reason'] or ''
+
+
+def _image_path_finish_row(row):
+    row['first_failure']=_image_path_failure(row)
+    row['reason_label']=IMAGE_PATH_REASONS.get(row['first_failure'],row['first_failure']) or 'Bez potwierdzonego niepowodzenia'
+    row['na_label']=IMAGE_PATH_REASONS.get(row['na_reason'],row['na_reason']) if row['na_reason'] else ''
+    if row['detection']=='TP':row['mt_label']='Trafne (GT)'
+    elif row['detection']=='FP':row['mt_label']='Nietrafne (FP)'
+    elif row['detection']=='FN':row['mt_label']='Nie wykryto (FN)'
+    elif row['mt_status']=='NO_DETECTION':row['mt_label']='Nie wykryto'
+    elif row['mt_status']=='NOT_RUN':row['mt_label']='Nie uruchomiono'
+    else:row['mt_label']='Wykryto — niezweryfikowane' if row['mt_status'] in ('VALID_QUAD','DETECTION_INVALID_QUAD','BBOX_FALLBACK') else 'N/A'
+    row['ocr_class']='NOT_RUN' if row['mz_status']=='NOT_RUN' else 'NO_CHARACTERS' if row['mz_status']=='NO_CHARACTERS' else 'CORRECT' if row['exact_match'] is True else 'WRONG' if row['text_outcome']=='WRONG' else 'N/A'
+    row['visual_cause']='NOT_ASSESSED'
+    return row
+
+
+def _image_path_native_plate(row,plate):
+    from .mobile_human_review import align_plate_text
+    row.update(gt_id=plate.get('plate_id'),gt_text=plate.get('gt_text'),text_state=plate.get('text_state'),
+        detection=plate.get('detection','N/A'),text_outcome=plate.get('text_outcome','N/A'),exact_match=plate.get('exact_match'),geometry=plate.get('geometry'))
+    if row['detection'] in ('TP','FN'):
+        row.update(verification='NATIVE_GT',na_reason='')
+        if row['text_state']!='FULL_TEXT':row['na_reason']='UNREADABLE_GT'
+        elif row['detection']=='FN':row['na_reason']='GT_MISSED'
+        elif row['text_outcome'] in ('EXACT','WRONG','NO_READ','MZ_EXECUTION_ERROR'):
+            aligned=align_plate_text(row['gt_text'],plate.get('raw_prediction') or '')
+            row.update(cer=aligned.cer,edit_distance=aligned.edit_distance,correct_characters=aligned.correct_characters,
+                gt_characters=len(aligned.ground_truth),alignment=list(aligned.alignment),
+                alignment_method='Native align_plate_text: Levenshtein, max matches, diagonal/missing/extra tie-break',
+                alignment_prediction=aligned.prediction)
+        else:row['na_reason']=row['text_outcome']
+    return row
+
+
+def _image_path_apply_f6(row,score,aid):
+    row['exposure_id']=score['exposure_id'];row['assessment_status']=score['status']
+    if score['status']!='MEASURED':row['na_reason']=score['reason'] or 'GT_TRANSFORM_UNPROVEN';return row
+    order=score.get('final_order',[]);frame=score.get('evidence') or {}
+    if aid in order:
+        prediction=next(p for p in score['matching']['predictions'] if p['index']==order.index(aid))
+        row.update(detection=prediction['box_status'],iou=prediction.get('iou'),verification='NATIVE_GT',na_reason='')
+        plate=next((p for p in score['plates'] if p.get('attempt_id')==aid),None)
+        if plate:_image_path_native_plate(row,plate)
+        if row['detection']=='FP':
+            from .mt_eval_metrics import box_iou
+            gt=frame.get('projected_gt',[])
+            row['max_iou']=max((box_iou(prediction['bbox'],g['bbox']) for g in gt),default=None)
+            row['na_reason']='MT_UNMATCHED_GT'  # No text correspondence; never align to the nearest GT.
+    elif row['mt_status']=='NO_DETECTION':
+        row.update(detection='NO_DETECTION',verification='NATIVE_GT',na_reason='MT_NO_DETECTION')
+    else:row['na_reason']='NOT_IN_FINAL_POPULATION'
+    return row
+
+
+def _image_path_f5a_calls(session):
+    """Only the session's own existing A1/A2 + CameraX reference/decisions."""
+    from . import mobile_f5a_assisted as assisted
+    from . import mobile_f5a_scene_gt as scene_gt
+    provenance=getattr(getattr(session,'review',None),'provenance',{})
+    if assisted.KEY not in provenance or scene_gt.KEY not in provenance:return {},None
+    store=scene_gt.SceneReference(session,assisted.reference(session));native=scene_gt.analyze(store)
+    return {u['mt_invocation_id']:u for u in native['units']},native
+
+
+def build_image_path_assessment(source):
+    """Two disjoint presentation layers over native scorers and original records."""
+    from copy import deepcopy
+    from collections import Counter
+    session=source['session'];descriptor=source.get('descriptor') or {};frames=image_path_frames(session);by_key={f['frame_key']:f for f in frames}
+    context=None;f5_calls={};f5_native=None;context_error=''
+    if session.f6_evidence.get('available'):
+        if descriptor.get('evaluation'):
+            from .final180_mobile import saved_trial_views
+            context=saved_trial_views(session,descriptor['evaluation'],descriptor['evaluation_sha256'])
+        else:context_error='NO_SAVED_F6_EVALUATION'
+    else:
+        try:f5_calls,f5_native=_image_path_f5a_calls(session)
+        except (ValueError,OSError,KeyError) as exc:context_error='F5A_REFERENCE_UNVERIFIED: '+str(exc)
+    diagnostic=[];seen=set();diagnostic_scores=context['diagnostics'] if context else {}
+    def raw(frame,aid,eid=None):
+        row=_image_path_base_row(session,frame,aid,'DIAGNOSTIC',eid)
+        key=frame.get('frame_key') if frame else None;score=diagnostic_scores.get(key)
+        if score:_image_path_apply_f6(row,score,aid)
+        elif context:row['na_reason']=next((f.get('geometry_reason') or 'SOURCE_UNMAPPED' for f in context['official']['frames'] if f['frame_key']==key),'SOURCE_UNMAPPED')
+        elif context_error:row['na_reason']=context_error
+        if not context and f5_calls:
+            unit=f5_calls.get(row['mt_invocation_id']);entry=next((r for r in (unit or {}).get('rows',[]) if r['attempt_id']==aid),None)
+            if unit:row['exposure_id']=unit.get('exposure_id');row['na_reason']=unit.get('reason') or unit.get('geometry_reason') or 'SCENE_UNMAPPED'
+            if entry:
+                row['manual_outcome']=entry['operational_outcome'] if entry['origin']=='OPERATOR_EXCEPTION' else None
+                if entry.get('automatic_iou50_outcome') in ('TP','FP'):
+                    mz=entry['mz'];geometry=entry.get('geometry') or {}
+                    row.update(detection=entry['automatic_iou50_outcome'],gt_id=entry.get('gt_id'),gt_text=mz.get('gtz'),
+                        iou=geometry.get('bbox_iou'),verification='NATIVE_F5A_GT',na_reason='' if mz.get('canonical_ocr_eligible') else mz.get('quality_reason') or '',
+                        exact_match=mz.get('exact_match'),cer=mz.get('cer'),edit_distance=mz.get('edit_distance'),gt_characters=mz.get('gt_characters'),
+                        text_outcome='EXACT' if mz.get('exact_match') is True else 'WRONG' if mz.get('exact_match') is False else 'N/A')
+                    if mz.get('canonical_ocr_eligible'):
+                        from .mobile_human_review import align_plate_text
+                        aligned=align_plate_text(mz['gtz'],mz.get('raw_prediction') or '')
+                        row.update(correct_characters=aligned.correct_characters,alignment=list(aligned.alignment),text_state='FULL_TEXT',alignment_method='Native F5A align_plate_text: Levenshtein')
+        if aid is None:row['na_reason']=row['na_reason'] or 'NO_ATTEMPT_RECORDED'
+        return _image_path_finish_row(row)
+    for frame in frames:
+        aids=[a['attempt_id'] for a in frame.get('attempt_links',[])]
+        for aid in aids:
+            if aid in seen:raise ValueError('DUPLICATE_ATTEMPT_IMAGE_PATH_BINDING')
+            seen.add(aid);diagnostic.append(raw(frame,aid))
+        if not aids:diagnostic.append(raw(frame,None))
+        score=diagnostic_scores.get(frame['frame_key'])
+        if score and score['status']=='MEASURED':
+            for plate in score['plates']:
+                if plate['detection']=='FN':
+                    row=_image_path_base_row(session,frame,None,'DIAGNOSTIC',score['exposure_id']);row['unit']='GT'
+                    diagnostic.append(_image_path_finish_row(_image_path_native_plate(row,plate)))
+    for aid in session.attempts:
+        if aid not in seen:diagnostic.append(raw(None,aid))
+    official=[];report=context['official'] if context else None
+    if report:
+        for score in report['rows']:
+            frame=score.get('evidence');state=context['states'][score['exposure_id']];objects={o['object_id']:o for o in state['objects']}
+            for plate in score['plates']:
+                aid=plate.get('attempt_id');row=_image_path_base_row(session,frame,aid,'OFFICIAL',score['exposure_id']);row['unit']='GT'
+                _image_path_native_plate(row,plate)
+                if row['gt_text'] is None and plate.get('plate_id') in objects:
+                    from .photo_reference import text_kind
+                    obj=objects[plate['plate_id']]
+                    if text_kind(obj)=='FULL_TEXT':row['gt_text']=obj['gt_text']
+                if score['status']!='MEASURED':row.update(verification='N/A',na_reason=score['reason'] or 'GT_TRANSFORM_UNPROVEN')
+                elif aid:_image_path_apply_f6(row,score,aid)
+                official.append(_image_path_finish_row(row))
+            for index in (score.get('matching') or {}).get('unmatched_prediction_indices',[]):
+                aid=score['final_order'][index];row=_image_path_base_row(session,frame,aid,'OFFICIAL',score['exposure_id'])
+                official.append(_image_path_finish_row(_image_path_apply_f6(row,score,aid)))
+            if not score['plates'] and not (score.get('matching') or {}).get('unmatched_prediction_indices'):
+                row=_image_path_base_row(session,frame,None,'OFFICIAL',score['exposure_id']);row.update(unit='EXPOSURE',verification='NATIVE_GT' if score['status']=='MEASURED' else 'N/A',na_reason=score['reason'],detection='NO_PLATES' if score['status']=='MEASURED' else 'N/A')
+                official.append(_image_path_finish_row(row))
+    for scope,rows in [('OFFICIAL',official),('DIAGNOSTIC',diagnostic)]:
+        for i,row in enumerate(rows):row['row_id']=scope+':'+str(i)
+    counts=image_path_program_counts(session)
+    counts.update(mapped_exposures=len({r['exposure_id'] for r in diagnostic if r['exposure_id']}),
+        gt_verified_attempts=sum(r['attempt_id'] is not None and r['verification'] in ('NATIVE_GT','NATIVE_F5A_GT') for r in diagnostic),
+        unassessable_attempts=sum(r['attempt_id'] is not None and r['verification'] not in ('NATIVE_GT','NATIVE_F5A_GT') for r in diagnostic))
+    return dict(schema='alpr.mobile.image_path_assessment.v1',source_archive_sha256=session.bundle.source_archive_sha256,
+        session_id=session.session_id,program_counts=counts,official_rows=official,diagnostic_rows=diagnostic,
+        official_summary=deepcopy(report['summary']) if report else None,official_policy=deepcopy(report['policy']) if report else None,
+        official_available=report is not None,official_reason='' if report else context_error or 'F5A: brak podłączonego oficjalnego raportu; użyto wyłącznie jego własnej referencji, jeśli istnieje.',
+        reference_proof={k:context[k] for k in ('reference_path','reference_sha256','evaluation_path','evaluation_sha256')} if context else None,
+        f5a_reference_binding=deepcopy(f5_native['binding']) if f5_native else None,
+        diagnostic_counts=dict(rows=len(diagnostic),units=dict(Counter(r['unit'] for r in diagnostic)),native_scored_frames=len(diagnostic_scores),
+            native_measured_frames=sum(s['status']=='MEASURED' for s in diagnostic_scores.values())),
+        diagnostic_note='Wiele prób może dotyczyć tej samej ekspozycji. Diagnostyka nie zmienia FIRST ani oficjalnych mianowników.',
+        inference_performed=False,official_results_modified=False)
+
+
+def filter_image_path_rows(assessment,*,official=False,mt='Wszystkie',ocr='Wszystkie',short=False):
+    rows=assessment['official_rows'] if official else assessment['diagnostic_rows'];result=[]
+    for row in rows:
+        if mt=='Trafne MT' and row['detection']!='TP':continue
+        if mt=='Błędne MT' and row['detection']!='FP':continue
+        if mt=='Brak MT' and row['detection'] not in ('FN','NO_DETECTION') and row['mt_status']!='NO_DETECTION':continue
+        if mt=='Nieocenialne' and row['verification'] in ('NATIVE_GT','NATIVE_F5A_GT'):continue
+        wanted={'Poprawny OCR':'CORRECT','Błędny OCR':'WRONG','Brak znaków':'NO_CHARACTERS','Nie uruchomiono':'NOT_RUN','Brak oceny':'N/A'}.get(ocr)
+        if wanted and row['ocr_class']!=wanted:continue
+        if short and not (row['ocr_length'] is not None and 1<=row['ocr_length']<=3):continue
+        result.append(row)
+    return result
+
+
+def image_path_assessment_text(row):
+    shown=lambda v:'N/A' if v is None else str(v)
+    lines=[('OCENA OFICJALNA — zapisane FIRST' if row['scope']=='OFFICIAL' else 'DIAGNOSTYKA — poza oficjalnymi mianownikami'),
+        'Jednostka: '+row['unit']+' · ekspozycja: '+shown(row['exposure_id']),
+        'Weryfikacja: '+{'NATIVE_GT':'natywny scorer F6 / zamrożony GT','NATIVE_F5A_GT':'natywny scorer F5A / własna referencja','STATUS_ONLY':'tylko zapisane statusy programu','N/A':'brak kwalifikowanego dowodu'}.get(row['verification'],row['verification']),
+        'MT względem GT: '+row['mt_label']+' · IoU dopasowania: '+shown(row['iou']),
+        'Maksymalny IoU bez przypisania (diagnostycznie): '+shown(row['max_iou']),
+        'GT: '+shown(row['gt_text'])+' · kwalifikacja tekstu: '+shown(row['text_state']),
+        'OCR ['+shown(row['prediction_field'])+']: '+shown(row['prediction'])+' · '+shown(row['ocr_length'])+' znaków w zapisie',
+        'Detekcje pojedynczych znaków MZ: '+shown(row['character_detections']),
+        'MZ: '+shown(row['mz_status'])+' · wynik tekstowy: '+row['text_outcome'],
+        'Exact: '+shown(row['exact_match'])+' · CER: '+shown(row['cer'])+' · błędy: '+shown(row['edit_distance']),
+        'Zgodne znaki / pełny GT: '+shown(row['correct_characters'])+' / '+shown(row['gt_characters']),
+        'Metoda: '+row.get('alignment_method','brak kwalifikowanego porównania tekstu'),
+        'Pierwszy potwierdzony etap: '+row['reason_label'],
+        'Powód N/A: '+(row['na_label'] or 'nie dotyczy')+' ['+row['na_reason']+']',
+        'Zapisane anulowanie/błąd: '+shown(row['cancel_reason'])+' / '+shown(row['execution_error']),
+        'Wycinek tej próby: '+('zapisany' if row['plate_image_available'] else row['image_evidence_reason']),
+        'Ręczna ocena operacyjna (osobno): '+shown(row['manual_outcome']),
+        'Przyczyna wizualna: nie oceniono. Etap techniczny nie dowodzi rozmycia, refleksu ani innej przyczyny.',
+        'NOT_RUN oznacza nieuruchomiony MZ. Ewentualne CER dla braku odczytu pochodzi z natywnej polityki, nie z wymyślonych detekcji znaków.']
+    if row['alignment']:lines += ['Wyrównanie: '+json.dumps(row['alignment'],ensure_ascii=False)]
+    return '\n'.join(lines)

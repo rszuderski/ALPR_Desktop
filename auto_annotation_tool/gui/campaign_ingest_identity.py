@@ -14,6 +14,10 @@ def approve_ingest_async(host, **options):
     project = CAMPAIGN.get_active_project_name()
     iteration = CAMPAIGN.get_current_iteration_num()
     options = deepcopy(options)
+    from .input_collections_ui import prompt
+    collection=prompt(host.frame,options['source_dir'])
+    if collection is None:return None
+    collection.setdefault('role','photographs')
     messages = SimpleQueue()
     host._ingest_identity_running = True
     result = {"done": False, "after_id": None}
@@ -29,6 +33,7 @@ def approve_ingest_async(host, **options):
                 selected_source_metadata=options.get("selected_source_metadata"),
                 proposal_summary=options.get("proposal_summary"), project_name=project,
                 iteration_num=iteration, progress_callback=progress,
+                input_collection=collection,
             )
             if path is None:
                 raise ValueError("Nie udało się zapisać manifestu E1.")

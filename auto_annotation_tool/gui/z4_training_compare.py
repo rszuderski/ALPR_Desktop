@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import csv
 import datetime
 from pathlib import Path
@@ -728,12 +730,12 @@ def _open_training_compare_modal(self, runs: list):
         header = ttk.Frame(shell, style="Panel.TFrame")
         header.pack(fill=tk.X, pady=(0, 10))
         header.columnconfigure(0, weight=1)
-        ttk.Label(
-            header,
-            text="Porównanie treningów",
-            style="PanelTitle.TLabel",
-            anchor=tk.W,
-        ).grid(row=0, column=0, sticky="ew")
+        title_area = ttk.Frame(header, style="Panel.TFrame")
+        title_area.grid(row=0, column=0, sticky="ew")
+        ttk.Label(title_area, text="Porównanie treningów", style="PanelTitle.TLabel", anchor=tk.W).pack(side=tk.LEFT)
+        from .z4_research_graph import open_research_graph
+        ttk.Button(title_area, text="Przebieg badań i dowody — 12 pytań",
+                   command=lambda: open_research_graph(dialog, on_run=self._open_run_details_modal)).pack(side=tk.LEFT, padx=12)
         ttk.Label(
             header,
             text="Krzywe są nakładane na jedną oś. Wybierz metrykę, tryb osi X i ukrywaj modele w legendzie.",
@@ -883,11 +885,15 @@ def _open_training_compare_modal(self, runs: list):
             style="WorkflowCard.TButton",
         )
         self._training_compare_promote_btn.pack(side=tk.LEFT, padx=(0, 8))
+        from .z4_run_evidence import open_run_audit
+        ttk.Button(actions, text="Dowody trening\u00f3w",
+                   command=lambda: open_run_audit(dialog, [r["run"] for r in self._training_compare_runs_data], on_run=self._open_run_details_modal)).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(actions, text="Zamknij", command=self._close_training_compare_dialog).pack(side=tk.RIGHT)
+
 
     try:
         if getattr(self, "_training_compare_promote_btn", None) is not None:
-            state = tk.NORMAL if CAMPAIGN.get_active_project_name() else tk.DISABLED
+            state = tk.NORMAL if resolve_work_context(self).project else tk.DISABLED
             self._training_compare_promote_btn.configure(state=state)
     except Exception:
         pass

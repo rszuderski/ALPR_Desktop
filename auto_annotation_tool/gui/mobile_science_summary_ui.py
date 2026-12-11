@@ -104,7 +104,6 @@ class MobileScienceSummaryPanel:
         w = self._text(self.body, text, size=10, bold=True, padx=0)
         w.pack(fill="x", padx=18, pady=(13, 5))
         return w
-        return w
 
     def _card(self, host, card: dict, row: int, col: int):
         box = tk.Frame(host, bg=self.surface, highlightbackground=self.border,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+import json
 from ..pose_geometry import geometry_warning
 
 from ..campaign_manager import CAMPAIGN
@@ -18,6 +19,7 @@ from ..plate_ground_truth import (
     get_plate_ground_truth,
     normalize_plate_ground_truth_text,
     set_plate_ground_truth,
+    plate_text_reference,
 )
 from . import z2_gt_pack_runtime
 from .web_slim_scrollbar import blend_hex_colors
@@ -65,6 +67,15 @@ def uppercase_registration_input(value) -> str:
 
 
 def format_plate_info(host, det, ann) -> str:
+    attrs=getattr(det,'attributes',{}) or {}
+    state,text=plate_text_reference(attrs)
+    if state=='partial':return f'Częściowe GT: {text}'
+    if state=='ambiguous':return 'GT niejednoznaczne — sprawdź kolejność'
+    if state=='full' and attrs.get('ground_truth_source')=='external_reference':return 'Pełne GT · ref. zewnętrzna'
+    if state=='full' and not get_plate_ground_truth(attrs):return f'Pełne GT (ref.): {text}'
+    origin=str(attrs.get('annotation_origin') or getattr(det,'_cvat_source','')).lower()
+    if origin=='manual' or (attrs.get('manual_source') and not attrs.get('auto_source') and origin!='auto'):
+        return 'Ręczna anotacja · sprawdź geometrię' if geometry_warning(det) else 'Ręczna anotacja'
     try:
         confidence = float(getattr(det, "confidence", 0.0) or 0.0)
     except Exception:
@@ -638,6 +649,11 @@ def _apply_record_style(host, record: dict, *, editing: bool | None = None) -> N
         gt_fg = muted
         info_fg = muted
         border_width = 1
+    # Theme accents can be pale on the light cards. Text uses the foreground
+    # contract; border/background retain the semantic state color.
+    raw=str(panel_bg).lstrip('#')
+    if len(raw)==6 and sum(int(raw[i:i+2],16) for i in (0,2,4))>420:
+        gt_fg=palette.get('fg','#172033');info_fg=gt_fg
 
     try:
         record["shell"].configure(
@@ -709,6 +725,9 @@ def _commit_record(host, key, *, final: bool = False):
         return "break"
 
     previous = get_plate_ground_truth(det.attributes)
+    if any(c in str(var.get() or '') for c in '*?'):
+        host._update_preview_edit_status('Nie zapisano pełnego GT: numer zawiera nieznane znaki. Referencja częściowa pozostaje zachowana.')
+        return 'break'
     requested = normalize_plate_ground_truth_text(var.get() or "")
     if requested == previous:
         # Hiding/repositioning an unchanged card is not an edit. In superzoom
@@ -835,6 +854,9 @@ def _finish_with_enter(host, key):
 
     _cancel_pending_save(host, key)
     prepared = _force_uppercase(record)
+    if any(c in prepared for c in '*?'):
+        host._update_preview_edit_status('Pełne GT wymaga wszystkich znaków. Nie uzupełniaj zamaskowanych pozycji domysłem.')
+        return 'break'
 
     # Visual acknowledgement comes first. Persistence is intentionally moved
     # to the next Tk tick so Enter never waits for XML/GT Pack I/O before the
@@ -1019,7 +1041,7 @@ def _create_editor(host, canvas, key, ann, det, plate_idx):
 
     gt_label = tk.Label(
         gt_row,
-        text="GT",
+        text={'full':'GT pełne','partial':'GT rob.:','ambiguous':'GT ?','missing':'Brak GT'}[plate_text_reference(getattr(det,'attributes',None))[0]],
         bg=panel_bg,
         fg=muted,
         bd=0,
@@ -1213,7 +1235,7 @@ def _rects_intersect(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) -> bool:
     )
 
 
-def _card_overlaps_plate(card_x, card_y, plate_bbox, margin=5.0) -> bool:
+def _card_overlaps_plate(card_x, card_y, plate_bbox, margin=12.0) -> bool:
     px1, py1, px2, py2 = [float(v) for v in plate_bbox]
     return _rects_intersect(
         float(card_x),
@@ -1300,7 +1322,7 @@ def _resolve_non_overlapping_card_position(
         return requested_x, requested_y
 
     px1, py1, px2, py2 = [float(v) for v in plate_bbox]
-    margin = 7.0
+    margin = 14.0
 
     raw_candidates = (
         (
@@ -1615,6 +1637,7 @@ def render_inline_plate_gt_editors(
 
         try:
             record["info_var"].set(format_plate_info(host, det, ann))
+            record['gt_label'].configure(text={'full':'GT pełne','partial':'GT rob.:','ambiguous':'GT ?','missing':'Brak GT'}[plate_text_reference(getattr(det,'attributes',None))[0]])
         except Exception:
             pass
 
@@ -1641,6 +1664,13 @@ def render_inline_plate_gt_editors(
             canvas.image_to_canvas_coords(px, py)
             for px, py in polygon
         ]
+        # Reserve space for both source geometry and its pending proposal.
+        attrs=getattr(det,'attributes',{}) or {}
+        for field in ('source_pose_proposal','auto_pose_proposal'):
+            try:
+                proposal=json.loads(attrs.get(field,'null'))
+                if proposal:canvas_points.extend(canvas.image_to_canvas_coords(*p) for p in proposal)
+            except (TypeError,ValueError):pass
         canvas_xs = [float(p[0]) for p in canvas_points]
         canvas_ys = [float(p[1]) for p in canvas_points]
 

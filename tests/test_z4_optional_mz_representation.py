@@ -115,7 +115,18 @@ def test_split_workflow_checks_zero_synthetics_before_strict_representation_gate
     assert "representation_required=False" in split_segment
 
     optional_pos = split_segment.index("if not augmentation_requested:")
-    strict_pos = split_segment.index(
-        "if not exact_feasible and exact_planned_images <= 0:"
-    )
+    # Verify the actual condition, including the deliberate manual-count path,
+    # rather than requiring an obsolete spelling of the source string.
+    import ast
+    tree = ast.parse(split_segment)
+    guard = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
+                 and {'manual_augmentation_requested', 'exact_feasible', 'exact_planned_images'}
+                 <= {n.id for n in ast.walk(node.test) if isinstance(n, ast.Name)})
+    condition = compile(ast.Expression(guard.test), '<representation guard>', 'eval')
+    for manual in (False, True):
+        for feasible in (False, True):
+            for count in (0, 3):
+                assert eval(condition, {}, dict(manual_augmentation_requested=manual,
+                    exact_feasible=feasible, exact_planned_images=count)) == (not manual and not feasible and count <= 0)
+    strict_pos = sum(len(line) for line in split_segment.splitlines(keepends=True)[:guard.lineno-1])
     assert optional_pos < strict_pos

@@ -323,7 +323,7 @@ def set_project_start_plate_source(
     source_xml = str(source_xml_path or "").strip()
     source_input = str(source_input_path or "").strip()
     source_mode_value = str(source_mode or "").strip().lower()
-    if source_mode_value not in {"approved", "draft"}:
+    if source_mode_value not in {"approved", "draft", "project_resource_import"}:
         source_mode_value = ""
     has_source = bool(source_run or source_xml or source_input)
     try:

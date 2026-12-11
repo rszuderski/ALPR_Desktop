@@ -81,4 +81,3 @@ def test_campaign_pz2_return_label_names_the_immediate_t05_work_modal():
     assert expected in status_ui
     assert "Zapisz PZ2 i wróć do grafu" not in detection_ui
     assert "Następna akcja: „Zapisz PZ2 i wróć do grafu”." not in status_ui
-

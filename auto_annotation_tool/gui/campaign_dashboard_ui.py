@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Campaign dashboard UI helpers extracted from tab_campaign.py."""
+from ..workflow_context import resolve_work_context
 
 import json
 import os
@@ -195,7 +196,7 @@ def get_active_campaign_graph_gate_badge_label(self) -> str:
     """Return the currently selected graph gate for the main app badge."""
 
     try:
-        if not (CAMPAIGN.get_active_project_name() or "").strip():
+        if not (resolve_work_context(self).project or "").strip():
             return ""
     except Exception:
         return ""
@@ -517,7 +518,7 @@ def _refresh_wizard_empty_state(self, *, projects_available: bool):
 
 def _build_active_project_dashboard_state(self) -> dict:
     state_started = perf_counter()
-    active_proj = str(CAMPAIGN.get_active_project_name() or "").strip()
+    active_proj = str(resolve_work_context(self).project or "").strip()
     if not active_proj:
         return {}
 
@@ -1359,7 +1360,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
     except Exception:
         current_iteration = 1
     try:
-        active_project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project_name = str(resolve_work_context(self).project or "").strip()
     except Exception:
         active_project_name = ""
 
@@ -1766,7 +1767,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
     graph_wizard_stage_status_cache: dict[str, object] = {}
     def _graph_zoom() -> float:
         try:
-            return max(0.65, min(2.4, float(graph_view.get("zoom", 1.0) or 1.0)))
+            return max(0.25, min(2.4, float(graph_view.get("zoom", 1.0) or 1.0)))
         except Exception:
             return 1.0
 
@@ -1808,12 +1809,28 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
         return center_y + (float(screen_y) - pan_y - center_y) / max(0.001, zoom)
 
     def _apply_graph_view(width_value: float, height_value: float) -> None:
+        if graph_view.pop('fit_pending',False):
+            ids=[i for i in canvas.find_all() if 'graph_overlay_fixed' not in canvas.gettags(i) and 'graph_redraw_previous_frame' not in canvas.gettags(i)]
+            bounds=canvas.bbox(*ids) if ids else None
+            if bounds:
+                x0,y0,x1,y1=bounds
+                fit=max(.25,min(1.,(width_value-40)/max(1,x1-x0),(height_value-86)/max(1,y1-y0)))
+                graph_view.update(zoom=fit,pan_x=fit*(width_value/2-(x0+x1)/2),pan_y=fit*(height_value/2-(y0+y1)/2))
+                canvas.after_idle(lambda:(_draw(),_bind_gate_tags()))
         zoom = _graph_zoom()
         pan_x, pan_y = _graph_pan()
         if abs(zoom - 1.0) > 0.001:
             canvas.scale("!graph_overlay_fixed", width_value / 2, height_value / 2, zoom, zoom)
         if abs(pan_x) > 0.001 or abs(pan_y) > 0.001:
             canvas.move("!graph_overlay_fixed", pan_x, pan_y)
+        from .campaign_ui_helpers import fit_canvas_box_label
+        for key in gate_geometry:
+            tag='gate-title:'+key
+            rectangles=[i for i in canvas.find_withtag(tag) if canvas.type(i)=='rectangle' and 'graph_redraw_previous_frame' not in canvas.gettags(i)]
+            for item in canvas.find_withtag(tag):
+                if canvas.type(item)=='text' and rectangles and 'graph_redraw_previous_frame' not in canvas.gettags(item):
+                    fit_canvas_box_label(canvas,item,canvas.coords(rectangles[0]))
+
 
     def _rect_border_contact_from_external_point(
         rect_x0: float,
@@ -2853,6 +2870,14 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
         xml_path = str(source_info.get("xml_path") or "").strip()
         images_path = str(source_info.get("images_path") or "").strip()
         source_mode = str(source_info.get("source_mode") or "").strip().lower()
+        if source_mode == 'project_resource_import':
+            from ..project_resource_import import project_at_resource_counts,resource_summary
+            summary=project_at_resource_counts(CAMPAIGN) or resource_summary(CAMPAIGN)
+            minimum=int(min_plates or getattr(CONFIG,'CAMPAIGN_MIN_PLATE_ANNOTATIONS',10) or 10)
+            ready=summary['AT_ready_plates']>=minimum and not summary.get('import_in_progress') and Path(xml_path).is_file() and Path(images_path).is_dir()
+            validation=f"{summary['AT_ready_plates']} zaakceptowanych tablic · wymagane minimum {minimum}."
+            if summary.get('import_in_progress'):validation+=' Import w toku.'
+            return CampaignResourceSnapshot(key='plate_run',canonical_key='plate_run',code='AT',label=fallback_label or 'Anotacje tablic',source=xml_path or run_path,validation=validation,tone='success' if ready else 'warning',counter_text=str(summary['AT_ready_plates']),meta=build_resource_contract_meta('project_resource_import',contract_ready=ready,contract_enforced=True,requires_rematch=False,source_mode=source_mode,source_run_path=run_path,source_xml_path=xml_path,source_input_path=images_path,approved_overlap_images=summary['AT_ready_photographs'],approved_overlap_plates=summary['AT_ready_plates']))
         if not (run_path or xml_path):
             return None
 
@@ -3094,7 +3119,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
         except Exception:
             active_project_root = None
         try:
-            active_project_value = str(CAMPAIGN.get_active_project_name() or active_project_name or "").strip()
+            active_project_value = str(resolve_work_context(self).project or active_project_name or "").strip()
         except Exception:
             active_project_value = str(active_project_name or "").strip()
         t06_backfill_reasons = {
@@ -7624,7 +7649,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 promote(
                     Path(run_dir),
                     force_parse_xml=True,
-                    project_name=str(active_project_name or CAMPAIGN.get_active_project_name() or "").strip() or None,
+                    project_name=str(active_project_name or resolve_work_context(self).project or "").strip() or None,
                 )
                 or {}
             )
@@ -9353,7 +9378,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 return False
 
             try:
-                project_name_for_t06 = str(CAMPAIGN.get_active_project_name() or "").strip()
+                project_name_for_t06 = str(resolve_work_context(self).project or "").strip()
                 result = dict(
                     promote(
                         run_dir,
@@ -9678,7 +9703,9 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
         edge = CAMPAIGN_TRANSITION_GRAPH.get_edge(edge_key)
         if edge is None:
             return
+        from .project_resource_import_ui import install as install_resource_tools, project_count
         edge_specs = get_transition_specs_for_edge(edge_key)
+        project_name = CAMPAIGN.get_active_project_name() or ""
         # The graph badge is a window into one transition, so resources must be
         # scoped to the clicked edge instead of the whole E1 resource table.
         active_specs = edge_specs
@@ -10186,7 +10213,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         "pending_review_count": 0,
                     }
 
-                    active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+                    active_project = str(resolve_work_context(self).project or "").strip()
                     if not active_project:
                         return state
 
@@ -10285,7 +10312,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 dialog = tk.Toplevel(self.frame)
                 dialog._campaign_graph_dialog = True
                 try:
-                    self.app.style_dialog_window(dialog, title=f"Stan pracy {CHAR_WORK_GATE_DISPLAY_ID}", geometry="1080x350", parent=self.frame)
+                    self.app.style_dialog_window(dialog, title=f"Zasoby bramki {CHAR_WORK_GATE_DISPLAY_ID}", geometry="1060x670", parent=self.frame)
                 except Exception:
                     dialog.title(f"Stan pracy {CHAR_WORK_GATE_DISPLAY_ID}")
                 build_surface = getattr(self.app, "_build_themed_dialog_surface", None)
@@ -10311,7 +10338,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
 
                 tk.Label(
                     body,
-                    text=repair(f"Stan pracy {CHAR_WORK_GATE_DISPLAY_ID}"),
+                    text=repair(f"{project_name}  ·  Zasoby bramki {CHAR_WORK_GATE_DISPLAY_ID}"),
                     fg=fg,
                     bg=body_bg,
                     font=("Segoe UI", 12, "bold"),
@@ -10339,7 +10366,11 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 ).pack(fill=tk.X, padx=16, pady=(0, 10))
 
                 table = tk.Frame(body, bg=body_bg, bd=0, highlightthickness=1, highlightbackground=border, highlightcolor=border)
-                table.pack(fill=tk.X, padx=16, pady=(0, 12))
+                tools = install_resource_tools(self, body, dialog=dialog,
+                    on_changed=lambda: (dialog.destroy(), self.frame.after_idle(lambda: _open_resources(edge_key))))
+                dialog.resizable(True, True)
+                table.pack(fill=tk.X, padx=16, pady=(0, 6))
+                tools.add_summary()
                 for col, weight in enumerate((0, 0, 2, 4, 4)):
                     table.grid_columnconfigure(col, weight=weight)
                 header_bg = blend_hex_colors(field_bg, accent, 0.10)
@@ -10415,7 +10446,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         project_id_from_folder_name,
                     )
 
-                    active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+                    active_project = str(resolve_work_context(self).project or "").strip()
                     if not active_project:
                         self.app.themed_error(
                             "Import AZ",
@@ -10879,7 +10910,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         )
 
                 footer = tk.Frame(body, bg=body_bg, bd=0, highlightthickness=0)
-                footer.pack(fill=tk.X, padx=16, pady=(8, 10))
+                footer.pack(side=tk.BOTTOM,fill=tk.X,before=body.pack_slaves()[0],padx=16,pady=(2,6))
 
                 close_bg = blend_hex_colors(body_bg, accent, 0.06)
                 close_hover_bg = blend_hex_colors(body_bg, accent, 0.14)
@@ -10925,7 +10956,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 dialog = tk.Toplevel(self.frame)
                 dialog._campaign_graph_dialog = True
                 try:
-                    self.app.style_dialog_window(dialog, title="Zasoby bramki", geometry="760x380", parent=self.frame)
+                    self.app.style_dialog_window(dialog, title="Zasoby bramki", geometry="1020x565", parent=self.frame)
                 except Exception:
                     dialog.title("Zasoby bramki")
                 build_surface = getattr(self.app, "_build_themed_dialog_surface", None)
@@ -10939,7 +10970,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 status_text, status_color = _edge_status(edge)
                 tk.Label(
                     body,
-                    text="Zasoby bramki",
+                    text=f"{project_name}  ·  {_visible_badge_id(active_specs[0].badge_id) if active_specs else ''}  ·  {spec_title}",
                     fg=fg,
                     bg=body_bg,
                     font=("Segoe UI", 12, "bold"),
@@ -10962,58 +10993,25 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                     anchor="w",
                     wraplength=560,
                 ).pack(fill=tk.X, padx=14, pady=(0, 8))
-                table = tk.Frame(body, bg=body_bg, bd=0, highlightthickness=1, highlightbackground=border, highlightcolor=border)
-                table.pack(fill=tk.BOTH, expand=True, padx=14, pady=(0, 12))
-                for col, weight in enumerate((0, 1, 0, 3)):
-                    table.grid_columnconfigure(col, weight=weight)
-                header_bg = blend_hex_colors(field_bg, accent, 0.08)
-                for col, header in enumerate(("Stan", "Zasób", "Wymóg", "Aktualny stan")):
-                    tk.Label(
-                        table,
-                        text=header,
-                        fg=fg,
-                        bg=header_bg,
-                        anchor="w",
-                        font=("Segoe UI", 8),
-                        padx=8,
-                        pady=6,
-                    ).grid(row=0, column=col, sticky="nsew")
-                tone_colors = {
-                    "success": success,
-                    "warning": warning,
-                    "error": palette["danger"],
-                    "info": accent,
-                    "muted": muted,
-                }
-                for row_idx, (label, requirement, status_badge, status_tone, state_text, tone) in enumerate(resource_rows, start=1):
-                    row_bg = blend_hex_colors(field_bg, card_bg, 0.22) if row_idx % 2 else field_bg
-                    state_color = tone_colors.get(tone, muted)
-                    status_color = tone_colors.get(status_tone, muted)
-                    requirement_key = campaign_ui_helpers._repair_polish_text(str(requirement or "")).casefold()
-                    required_resource = "wymag" in requirement_key
-                    resource_label_color = fg
-                    if required_resource:
-                        resource_label_color = success if str(status_tone or "").strip().lower() == "success" else tone_colors["error"]
-                    for col, text, color, wrap in (
-                        (0, status_badge, status_color, 62),
-                        (1, label, resource_label_color, 140),
-                        (2, requirement, state_color, 95),
-                        (3, state_text, state_color, 260),
-                    ):
-                        cell = tk.Frame(table, bg=row_bg, bd=0, highlightthickness=1, highlightbackground=border, highlightcolor=border)
-                        cell.grid(row=row_idx, column=col, sticky="nsew")
-                        tk.Label(
-                            cell,
-                            text=text,
-                            fg=color,
-                            bg=row_bg,
-                            anchor=("center" if col == 0 else "w"),
-                            justify=(tk.CENTER if col == 0 else tk.LEFT),
-                            font=("Segoe UI", 8),
-                            padx=(4 if col == 0 else 8),
-                            pady=6,
-                            wraplength=wrap,
-                        ).pack(fill=tk.X)
+                tools = install_resource_tools(self, body, dialog=dialog,
+                    on_changed=lambda: (dialog.destroy(), self.frame.after_idle(lambda: _open_resources(edge_key))))
+                dialog.resizable(True, True)
+                tree = ttk.Treeview(body, columns=("resource","project","requirement","validation"), show="headings",height=4)
+                for key, name, width in (("resource","Zasób bramki",200),("project","W projekcie",190),
+                        ("requirement","Wymóg",120),("validation","Stan bramki",450)):
+                    tree.heading(key,text=name);tree.column(key,width=width,minwidth=60)
+                tree.pack(fill="both",expand=True,padx=14,pady=6)
+                def show_resources(summary):
+                    for row,report in zip(resource_rows,resource_report.rows):
+                        label,requirement,badge,_color,state,_tone=row
+                        key=report.key
+                        values=(label,project_count(key,summary),requirement,state)
+                        if tree.exists(key):tree.item(key,values=values)
+                        else:tree.insert("","end",iid=key,values=values)
+                tools.on_summary=show_resources;show_resources(None)
+                tree.bind("<Double-1>",lambda _: self.app.themed_info("Stan zasobu",
+                    str(tree.set(tree.focus(),"validation")),parent=dialog) if tree.focus() else None)
+                tools.add_summary()
                 footer = tk.Frame(body, bg=body_bg)
                 footer.pack(fill=tk.X, padx=14, pady=(0, 14))
                 tk.Button(
@@ -11062,13 +11060,13 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
 
         resource_gate_id = _resource_gate_display_id()
         resource_modal_title = f"Zasoby bramki {resource_gate_id}" if resource_gate_id else "Zasoby bramki"
-        resource_modal_width = 1320
-        resource_modal_height = 820 if show_t02_resource_map else 640
+        resource_modal_width = 1180
+        resource_modal_height = 690
         try:
             screen_w = int(self.frame.winfo_screenwidth() or resource_modal_width)
             screen_h = int(self.frame.winfo_screenheight() or resource_modal_height)
-            resource_modal_width = min(resource_modal_width, max(1060, screen_w - 80))
-            resource_modal_height = min(resource_modal_height, max(560, screen_h - 96))
+            resource_modal_width = min(resource_modal_width, max(640, min(screen_w, self.frame.winfo_toplevel().winfo_width()) - 48))
+            resource_modal_height = min(resource_modal_height, max(450, min(screen_h, self.frame.winfo_toplevel().winfo_height()) - 70))
         except Exception:
             pass
         resource_loader_width = 520
@@ -11280,9 +11278,8 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             pass
         try:
             dialog.resizable(True, True)
-            dialog.minsize(min(1060, resource_modal_width), min(620 if show_t02_resource_map else 500, resource_modal_height))
-            if str(dialog.tk.call("tk", "windowingsystem") or "") == "win32":
-                dialog.wm_transient("")
+            dialog.minsize(min(760, resource_modal_width), min(470, resource_modal_height))
+            dialog.transient(self.frame.winfo_toplevel())
         except Exception:
             pass
         if show_t02_resource_map:
@@ -11312,39 +11309,15 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
         spec_title = active_specs[0].title if len(active_specs) == 1 else "E1"
         title_lbl = tk.Label(
             body,
-            text=f"Zasoby bramki {resource_gate_id}: {spec_title}",
+            text=f"{project_name}  ·  {resource_gate_id}  ·  {spec_title}",
             fg=fg,
             bg=body_bg,
             font=("Segoe UI", 12, "bold"),
             anchor="w",
         )
-        title_lbl.pack(fill=tk.X, padx=14, pady=(14, 2))
-        tk.Label(
-            body,
-            text=campaign_ui_helpers._repair_polish_text(
-                "Sprawdź wejścia bramki. Brakujące zasoby wybierasz bezpośrednio w tabeli."
-            ),
-            fg=muted,
-            bg=body_bg,
-            justify=tk.LEFT,
-            anchor="w",
-            wraplength=1120,
-        ).pack(fill=tk.X, padx=14, pady=(0, 10))
-
-        if show_t02_resource_map:
-            tk.Label(
-                body,
-                text=campaign_ui_helpers._repair_polish_text(
-                    f"{resource_gate_id}: wymagane są AT pasujące do aktualnego zbioru obrazów O. "
-                    "To obrazy O są bazą dopasowania; AT bez odpowiadającego obrazu nie wchodzi do tego skrótu."
-                ),
-                fg=warning,
-                bg=body_bg,
-                justify=tk.LEFT,
-                anchor="w",
-                wraplength=1120,
-                font=("Segoe UI", 8),
-            ).pack(fill=tk.X, padx=14, pady=(0, 10))
+        title_lbl.pack(fill=tk.X, padx=14, pady=(10, 5))
+        tools = install_resource_tools(self, body, dialog=dialog,
+            on_changed=lambda: (_invalidate_graph_resource_snapshot(), _refresh_rows()))
 
         requirement_priority = {
             "required": 5,
@@ -11495,7 +11468,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                     pass
             if changed_keys:
                 try:
-                    project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+                    project_name = str(resolve_work_context(self).project or "").strip()
                     project_state = CAMPAIGN.state.get("projects", {}).get(project_name, {})
                     for row_key in changed_keys:
                         state_key = CAMPAIGN._project_start_asset_scope_state_key(row_key)
@@ -11564,9 +11537,16 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             pass
 
         dependency_map_state: dict[str, object] = {"canvas": None, "nodes": {}, "hover": "", "redraw_after_id": None}
+        table_parent = body
         if show_t02_resource_map:
+            pages = ttk.Notebook(body)
+            pages.pack(fill=tk.BOTH, expand=True, padx=14, pady=(0,5))
+            table_parent = ttk.Frame(pages)
+            map_page = ttk.Frame(pages)
+            pages.add(table_parent,text="Zasoby")
+            pages.add(map_page,text="Schemat O–AT")
             map_shell = tk.Frame(
-                body,
+                map_page,
                 bg=blend_hex_colors(body_bg, field_bg, 0.34),
                 bd=0,
                 highlightthickness=1,
@@ -11593,8 +11573,8 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             dependency_canvas.pack(fill=tk.X, expand=False, padx=8, pady=(2, 8))
             dependency_map_state["canvas"] = dependency_canvas
 
-        table = tk.Frame(body, bg=body_bg, bd=0, highlightthickness=1, highlightbackground=border, highlightcolor=border)
-        table.pack(fill=tk.X if show_t02_resource_map else tk.BOTH, expand=not show_t02_resource_map, padx=14, pady=(0, 10))
+        table = tk.Frame(table_parent, bg=body_bg, bd=0, highlightthickness=1, highlightbackground=border, highlightcolor=border)
+        table.pack(fill=tk.BOTH, expand=True, padx=14, pady=(0, 5))
         table.grid_rowconfigure(0, weight=1)
         table.grid_columnconfigure(0, weight=1, minsize=0)
         table.grid_columnconfigure(1, weight=0, minsize=0)
@@ -11622,17 +11602,8 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             )
             for row_key in resource_order
         )
-        header_labels = ("Stan", "Zasób", "Wymóg", "Źródło", "Walidacja", "Akcja", "Więcej", "Wyczyść")
-        resource_tree_columns = (
-            "status",
-            "resource",
-            "requirement",
-            "source",
-            "validation",
-            "primary",
-            "more",
-            "clear",
-        )
+        header_labels = ("Zasób", "W całym projekcie", "Wymóg bramki", "Wskazanie dla bramki", "Walidacja bramki")
+        resource_tree_columns = ("resource","project","requirement","source","validation")
         resource_tree_state: dict[str, object] = {
             "tree": None,
             "items": {},
@@ -11646,14 +11617,13 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             selectmode="browse",
             height=5 if show_t02_resource_map else max(5, min(8, len(row_specs) + 1)),
         )
-        resource_scroll = None
-        if show_t02_resource_map:
-            resource_tree.grid(row=0, column=0, columnspan=2, sticky="nsew", padx=8, pady=8)
-        else:
-            resource_scroll = ttk.Scrollbar(table, orient=tk.VERTICAL, command=resource_tree.yview)
-            resource_tree.configure(yscrollcommand=resource_scroll.set)
-            resource_tree.grid(row=0, column=0, sticky="nsew", padx=(8, 0), pady=8)
-            resource_scroll.grid(row=0, column=1, sticky="ns", padx=(0, 8), pady=8)
+        resource_scroll = ttk.Scrollbar(table, orient=tk.VERTICAL, command=resource_tree.yview)
+        resource_tree.configure(yscrollcommand=resource_scroll.set)
+        resource_tree.grid(row=0, column=0, sticky="nsew", padx=(3,0), pady=2)
+        resource_scroll.grid(row=0,column=1,sticky="ns")
+        scroller=ttk.Scrollbar(table,orient="horizontal",command=resource_tree.xview)
+        resource_tree.configure(xscrollcommand=scroller.set)
+        scroller.grid(row=1,column=0,sticky="ew")
         resource_tree_state["tree"] = resource_tree
         try:
             style = ttk.Style(resource_tree)
@@ -11673,7 +11643,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             resource_tree.configure(style="CampaignResourceAssets.Treeview")
         except Exception:
             pass
-        resource_widths = (54, 190, 116, 220, 360, 74, 76, 86)
+        resource_widths = (180, 155, 140, 180, 350)
         for col_id, label, width in zip(resource_tree_columns, header_labels, resource_widths):
             resource_tree.heading(col_id, text=label)
             resource_tree.column(
@@ -11681,7 +11651,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 width=width,
                 minwidth=48,
                 anchor=("center" if col_id in {"status", "primary", "more", "clear"} else "w"),
-                stretch=(col_id in {"resource", "source", "validation"}),
+                stretch=True,
             )
         try:
             resource_tree.tag_configure("disabled", foreground=muted_dim)
@@ -11693,25 +11663,6 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             resource_tree.tag_configure("active_resource", background=blend_hex_colors(field_bg, success, 0.12))
         except Exception:
             pass
-        resource_hover_state: dict[str, object] = {
-            "row_id": "",
-            "row_key": "",
-            "column_id": "",
-            "column_idx": -1,
-            "field_key": "",
-            "action_kind": "",
-        }
-        resource_hover_label = tk.Label(
-            resource_tree,
-            text="",
-            fg=fg,
-            bg=blend_hex_colors(field_bg, success, 0.18),
-            bd=0,
-            highlightthickness=0,
-            font=("Segoe UI", 8),
-            cursor="hand2",
-        )
-        resource_hover_state["label"] = resource_hover_label
         widgets: dict[str, dict[str, object]] = {}
         resource_cell_detail_overrides: dict[tuple[str, str], str] = {}
 
@@ -11816,6 +11767,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 return True
 
         def _invalidate_graph_resource_snapshot() -> None:
+            nonlocal transition_eval_ctx
             graph_wizard_stage_status_cache.clear()
             try:
                 self._campaign_graph_stage_statuses_snapshot = None
@@ -11833,6 +11785,11 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         cache_obj.clear()
                 except Exception:
                     pass
+            from dataclasses import replace
+            snapshots=_build_transition_resource_snapshots()
+            transition_eval_ctx=replace(transition_eval_ctx,resource_snapshots=snapshots,
+                image_count=max(transition_eval_ctx.image_count,CAMPAIGN.get_iteration_image_count()),
+                plate_material_count=int(CAMPAIGN.get_plate_approved_set_stats().get('plates',0)))
 
         def _load_fresh_latest_ingest_summary() -> dict:
             try:
@@ -11921,7 +11878,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 try:
                     summary_matches = (
                         int(fresh_summary.get("iteration", 0) or 0) == int(current_iteration)
-                        and str(fresh_summary.get("project", "") or "").strip() == str(CAMPAIGN.get_active_project_name() or "").strip()
+                        and str(fresh_summary.get("project", "") or "").strip() == str(resolve_work_context(self).project or "").strip()
                     )
                 except Exception:
                     summary_matches = False
@@ -11932,7 +11889,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             try:
                 plan_matches = (
                     int(plan.get("iteration", 0) or 0) == int(current_iteration)
-                    and str(plan.get("project", "") or "").strip() == str(CAMPAIGN.get_active_project_name() or "").strip()
+                    and str(plan.get("project", "") or "").strip() == str(resolve_work_context(self).project or "").strip()
                 )
             except Exception:
                 plan_matches = False
@@ -12014,6 +11971,8 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 min_images_value = int(getattr(self, "STEP1_CHAR_MIN_IMAGES", 10) or 10)
             except Exception:
                 min_images_value = 10
+            if (CAMPAIGN.get_project_start_plate_source() or {}).get('source_mode') == 'project_resource_import':
+                effective_count=CAMPAIGN.get_iteration_image_count()
             source_text = "Nie wskazano"
             if effective_dir is not None:
                 try:
@@ -14472,7 +14431,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             return True
 
         def _active_az_registry_context():
-            active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+            active_project = str(resolve_work_context(self).project or "").strip()
             if not active_project:
                 raise RuntimeError("Brak aktywnego projektu kampanii.")
             project_data = dict(
@@ -15010,17 +14969,14 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
 
         def _resource_source_table_text(row_key: str, source_text: str) -> str:
             raw = str(source_text or "").strip()
-            if str(row_key or "").strip() != "plate_run" or not raw:
-                return raw
-            raw_lower = raw.lower()
-            looks_like_run = any(
-                token in raw_lower
-                for token in ("run_", "annotations.xml", "auto_annotation", "auto_annotations", "\\", "/")
-            )
-            if not looks_like_run:
-                return raw
-            display_id = _campaign_run_display_id({"run_dir": raw, "path": raw}, kind_hint="annotation")
-            return display_id or raw
+            if not raw:return "Nie wskazano"
+            if raw in ("Nie wskazano","Brak","—","-"):return raw
+            if "/" not in raw and "\\" not in raw:return raw
+            path = Path(raw)
+            if row_key == "images":return f"Fotografie iteracji {CAMPAIGN.get_current_iteration_num()}"
+            if "project_resources" in path.parts:return "Zasoby projektu"
+            if row_key != "plate_run":return path.name or raw
+            return _campaign_run_display_id({"run_dir":raw,"path":raw},kind_hint="annotation") or Path(raw).name
 
         def _run_selected_resource_action(action_kind: str) -> None:
             row_key = _selected_resource_key()
@@ -15039,78 +14995,23 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 except Exception:
                     pass
 
-        resource_action_var = tk.StringVar(value="Zaznacz zasób w tabeli, a tutaj dostaniesz jawne przyciski pracy.")
-        resource_action_bar = tk.Frame(
-            body,
-            bg=blend_hex_colors(body_bg, field_bg, 0.35),
-            bd=0,
-            highlightthickness=1,
-            highlightbackground=border,
-            highlightcolor=border,
-        )
-        resource_action_bar.pack(fill=tk.X, padx=14, pady=(0, 8))
-        tk.Label(
-            resource_action_bar,
-            textvariable=resource_action_var,
-            fg=muted,
-            bg=str(resource_action_bar.cget("bg") or body_bg),
-            anchor="w",
-            font=("Segoe UI", 8),
-        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10, pady=7)
-        resource_action_buttons: dict[str, tk.Button] = {}
-        for action_kind, label in (("primary", "Akcja"), ("more", "Więcej"), ("clear", "Wyczyść")):
-            button = _make_btn(
-                resource_action_bar,
-                label,
-                lambda kind=action_kind: _run_selected_resource_action(kind),
-            )
-            button.pack(side=tk.LEFT, padx=(0, 6), pady=5)
-            resource_action_buttons[action_kind] = button
-
-        def _refresh_resource_action_bar() -> None:
-            row_key = _selected_resource_key()
-            actions = resource_tree_state.get("actions", {})
-            if not isinstance(actions, dict):
-                actions = {}
-            row_widgets = widgets.get(row_key, {}) if row_key else {}
-            row_label = str(row_widgets.get("row_label") or row_key or "").strip()
-            if row_label:
-                clear_enabled = bool(row_key and actions.get((row_key, "clear"), False))
-                if row_key and not clear_enabled:
-                    resource_action_var.set(
-                        f"Wybrany zasób: {row_label}. {_resource_clear_unavailable_message(row_key)}"
-                    )
-                else:
-                    resource_action_var.set(f"Wybrany zasób: {row_label}")
-            else:
-                resource_action_var.set("Zaznacz zasób w tabeli, a tutaj dostaniesz jawne przyciski pracy.")
-            primary_label = str(row_widgets.get("primary_label") or "Akcja")
-            labels = {
-                "primary": primary_label,
-                "more": "Więcej",
-                "clear": "Wyczyść",
-            }
-            for action_kind, button in resource_action_buttons.items():
-                enabled = bool(row_key and actions.get((row_key, action_kind), False))
-                label_text = labels.get(action_kind, action_kind)
-                if action_kind == "clear" and row_key and not enabled:
-                    clear_label = _resource_clear_cell_text(row_key, enabled=False, spec_enabled=True)
-                    if clear_label not in {"", "-"}:
-                        label_text = clear_label
-                try:
-                    button.config(
-                        text=label_text,
-                        bg=(
-                            blend_hex_colors(field_bg, success, 0.16)
-                            if enabled
-                            else blend_hex_colors(field_bg, body_bg, 0.42)
-                        ),
-                        fg=(fg if enabled else muted_dim),
-                        cursor=("hand2" if enabled else ""),
-                    )
-                except Exception:
-                    pass
-                _set_btn(button, enabled)
+        row_button=tools.control(tools.bar,"Zasób","ellipsis",menu=True,tip="Operacje na zaznaczonym zasobie")
+        row_menu=tk.Menu(row_button,tearoff=False)
+        row_button.configure(menu=row_menu)
+        def _refresh_resource_action_bar():
+            row_key=_selected_resource_key()
+            actions=resource_tree_state.get("actions",{})
+            row_menu.delete(0,"end")
+            for label,field in (("Szczegóły wskazania","source"),("Szczegóły walidacji","validation")):
+                row_menu.add_command(label=label,command=lambda f=field:_open_resource_cell_details(row_key,f))
+            row_menu.add_separator()
+            for kind,label in (("primary",widgets.get(row_key,{}).get("primary_label") or "Wybierz"),
+                               ("more","Dodatkowe operacje…"),("clear","Odłącz od bramki…")):
+                def perform(k=kind):
+                    if k=="clear" and not messagebox.askokcancel("Odłącz zasób",
+                            f"Usunąć wskazanie zasobu {widgets[row_key]['row_label']} z bieżącej bramki?",parent=dialog):return
+                    _run_selected_resource_action(k)
+                row_menu.add_command(label=label,command=perform,state="normal" if actions.get((row_key,kind)) else "disabled")
 
         def _row_key_from_resource_iid(iid: str) -> str:
             prefix = "resource:"
@@ -15271,7 +15172,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 line_color = blend_hex_colors(accent, muted, 0.32)
                 disabled_line = blend_hex_colors(muted, bg, 0.55)
                 node_h = max(60, min(68, int(height * 0.25)))
-                node_w = node_h + 8
+                node_w = max(96, node_h + 8)
                 bundle_h = node_h + 44
                 y_main = max(16, min(34, int(height * 0.08)))
                 bundle_w = max(276, min(368, int(width * 0.32)))
@@ -15367,14 +15268,11 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         width=3 if is_selected else 1,
                         tags=("t02_resource_map", tag),
                     )
-                    canvas.create_text(
-                        x + current_w / 2,
-                        y + node_h / 2 - 9,
+                    campaign_ui_helpers.canvas_box_text(
+                        canvas, (x, y + 3, x + current_w, y + 25),
                         text=campaign_ui_helpers._repair_polish_text(title),
                         fill=label_color,
                         font=("Segoe UI", 8, "bold"),
-                        anchor=tk.CENTER,
-                        width=current_w - 8,
                         tags=("t02_resource_map", tag),
                     )
                     detail = subtitle
@@ -15382,14 +15280,11 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         detail = f"{status_label}{(' | ' + counter) if counter else ''}"
                     if key == "plate_run":
                         detail = _t02_plate_run_map_detail(counter)
-                    canvas.create_text(
-                        x + current_w / 2,
-                        y + node_h / 2 + 12,
+                    campaign_ui_helpers.canvas_box_text(
+                        canvas, (x, y + 26, x + current_w, y + node_h - 2),
                         text=campaign_ui_helpers._repair_polish_text(detail),
                         fill=fg if tone_name == "success" else muted,
                         font=("Segoe UI", 7),
-                        anchor=tk.CENTER,
-                        width=current_w - 8,
                         tags=("t02_resource_map", tag),
                     )
                     tooltip = _t02_resource_map_text(key)
@@ -15481,14 +15376,11 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         width=1,
                         tags=("t02_resource_map",),
                     )
-                    canvas.create_text(
-                        mid_x,
-                        y,
+                    campaign_ui_helpers.canvas_box_text(
+                        canvas, (mid_x - badge_w / 2, y - badge_h / 2, mid_x + badge_w / 2, y + badge_h / 2),
                         text=campaign_ui_helpers._repair_polish_text(text),
                         fill=base,
                         font=("Segoe UI", 7, "bold"),
-                        anchor=tk.CENTER,
-                        width=badge_w - 8,
                         tags=("t02_resource_map",),
                     )
 
@@ -15508,20 +15400,17 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         width=1,
                         tags=("t02_resource_map",),
                     )
-                    canvas.create_text(
-                        x,
-                        y,
+                    campaign_ui_helpers.canvas_box_text(
+                        canvas, (x - badge_w / 2, y - badge_h / 2, x + badge_w / 2, y + badge_h / 2),
                         text=campaign_ui_helpers._repair_polish_text(text),
                         fill=base,
                         font=("Segoe UI", 7, "bold"),
-                        anchor=tk.CENTER,
-                        width=badge_w - 8,
                         tags=("t02_resource_map",),
                     )
 
                 def _draw_abbrev_legend() -> None:
                     legend_w = 272
-                    legend_h = 112
+                    legend_h = 158
                     legend_x1 = width - 14
                     legend_y1 = height - 12
                     legend_x0 = max(12, legend_x1 - legend_w)
@@ -15555,7 +15444,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         ("MT", "model tablic; w T02 nie jest wymagany"),
                     )
                     for idx, (code, description) in enumerate(rows):
-                        row_y = legend_y0 + 32 + idx * 15
+                        row_y = legend_y0 + 30 + idx * 24
                         canvas.create_text(
                             legend_x0 + 12,
                             row_y,
@@ -15565,14 +15454,11 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                             anchor=tk.W,
                             tags=("t02_resource_map",),
                         )
-                        canvas.create_text(
-                            legend_x0 + 48,
-                            row_y,
+                        campaign_ui_helpers.canvas_box_text(
+                            canvas, (legend_x0 + 44, row_y - 9, legend_x1 - 4, row_y + 15),
                             text=campaign_ui_helpers._repair_polish_text(description),
                             fill=muted,
                             font=("Segoe UI", 7),
-                            anchor=tk.W,
-                            width=legend_w - 60,
                             tags=("t02_resource_map",),
                         )
 
@@ -15675,217 +15561,24 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
         except Exception:
             pass
 
-        def _hide_resource_hover_cell() -> None:
-            label = resource_hover_state.get("label")
-            try:
-                if label is not None:
-                    label.place_forget()
-            except Exception:
-                pass
-            resource_hover_state.update(
-                {
-                    "row_id": "",
-                    "row_key": "",
-                    "column_id": "",
-                    "column_idx": -1,
-                    "field_key": "",
-                    "action_kind": "",
-                }
-            )
-
-        def _resource_hover_target(event=None) -> dict[str, object] | None:
-            tree = resource_tree_state.get("tree")
-            if tree is None or event is None:
-                return None
-            try:
-                row_id = str(tree.identify_row(event.y) or "")
-                column_id = str(tree.identify_column(event.x) or "")
-                if not row_id or not column_id.startswith("#"):
-                    return None
-                column_idx = int(column_id[1:]) - 1
-                row_key = _row_key_from_resource_iid(row_id)
-                if column_idx == 3:
-                    return {
-                        "row_id": row_id,
-                        "row_key": row_key,
-                        "column_id": column_id,
-                        "column_idx": column_idx,
-                        "field_key": "source",
-                        "action_kind": "",
-                    }
-                if column_idx == 4:
-                    return {
-                        "row_id": row_id,
-                        "row_key": row_key,
-                        "column_id": column_id,
-                        "column_idx": column_idx,
-                        "field_key": "validation",
-                        "action_kind": "",
-                    }
-                action_kind = {5: "primary", 6: "more", 7: "clear"}.get(column_idx)
-                actions = resource_tree_state.get("actions", {})
-                if action_kind and isinstance(actions, dict) and bool(actions.get((row_key, action_kind), False)):
-                    return {
-                        "row_id": row_id,
-                        "row_key": row_key,
-                        "column_id": column_id,
-                        "column_idx": column_idx,
-                        "field_key": "",
-                        "action_kind": action_kind,
-                    }
-            except Exception:
-                return None
-            return None
-
-        def _show_resource_hover_cell(target: dict[str, object]) -> None:
-            tree = resource_tree_state.get("tree")
-            label = resource_hover_state.get("label")
-            if tree is None or label is None:
-                return
-            try:
-                row_id = str(target.get("row_id") or "")
-                column_id = str(target.get("column_id") or "")
-                column_idx = int(target.get("column_idx", -1) or -1)
-                if (
-                    row_id == str(resource_hover_state.get("row_id") or "")
-                    and column_id == str(resource_hover_state.get("column_id") or "")
-                ):
-                    return
-                bbox = tree.bbox(row_id, column_id)
-                if not bbox or column_idx < 0 or column_idx >= len(resource_tree_columns):
-                    _hide_resource_hover_cell()
-                    return
-                x, y, width, height = bbox
-                text = str(tree.set(row_id, resource_tree_columns[column_idx]) or "")
-                if not text:
-                    _hide_resource_hover_cell()
-                    return
-                x_i = int(x) + 1
-                y_i = int(y) + 1
-                w_i = max(1, int(width) - 2)
-                h_i = max(1, int(height) - 2)
-                action_cell = bool(target.get("action_kind"))
-                label.config(
-                    text=text,
-                    anchor=("center" if action_cell else "w"),
-                    padx=(0 if action_cell else 4),
-                    bg=blend_hex_colors(field_bg, success, 0.20 if action_cell else 0.14),
-                    fg=fg,
-                )
-                label.place(x=x_i, y=y_i, width=w_i, height=h_i)
-                resource_hover_state.update(target)
-            except Exception:
-                _hide_resource_hover_cell()
-
-        def _activate_resource_hover_cell(_event=None) -> str:
-            row_key = str(resource_hover_state.get("row_key") or "")
-            field_key = str(resource_hover_state.get("field_key") or "")
-            action_kind = str(resource_hover_state.get("action_kind") or "")
-            row_id = str(resource_hover_state.get("row_id") or "")
-            try:
-                if row_id:
-                    row_key = _set_active_resource_row(row_id) or row_key
-                    _refresh_resource_action_bar()
-            except Exception:
-                pass
-            if field_key:
-                _open_resource_cell_details(row_key, field_key)
-                return "break"
-            if action_kind:
-                actions = resource_tree_state.get("actions", {})
-                enabled = bool(actions.get((row_key, action_kind), False)) if isinstance(actions, dict) else False
-                if enabled:
-                    _run_action(row_key, action_kind)
-                return "break"
-            return "break"
-
-        def _update_resource_tree_cursor(event=None) -> None:
-            tree = resource_tree_state.get("tree")
-            if tree is None:
-                return
-            target = _resource_hover_target(event)
-            cursor = "hand2" if target else ""
-            try:
-                if target:
-                    _show_resource_hover_cell(target)
-                else:
-                    _hide_resource_hover_cell()
-            except Exception:
-                cursor = ""
-                _hide_resource_hover_cell()
-            try:
-                tree.configure(cursor=cursor)
-            except Exception:
-                pass
-
-        def _handle_resource_tree_click(event=None) -> None:
-            tree = resource_tree_state.get("tree")
-            if tree is None:
-                return
-            try:
-                row_id = str(tree.identify_row(event.y) or "")
-                if not row_id:
-                    return
-                row_key = _set_active_resource_row(row_id)
+        def _select_row(event=None):
+            iid=resource_tree.identify_row(event.y) if event and hasattr(event,"y") else resource_tree.focus()
+            if iid:
+                _set_active_resource_row(iid)
                 _refresh_resource_action_bar()
-                column_id = str(tree.identify_column(event.x) or "")
-                if not column_id.startswith("#"):
-                    return
-                column_idx = int(column_id[1:]) - 1
-                if column_idx == 3:
-                    _open_resource_cell_details(row_key, "source")
-                    return
-                if column_idx == 4:
-                    _open_resource_cell_details(row_key, "validation")
-                    return
-                action_kind = {5: "primary", 6: "more", 7: "clear"}.get(column_idx)
-                if not action_kind:
-                    return
-                actions = resource_tree_state.get("actions", {})
-                enabled = bool(actions.get((row_key, action_kind), False)) if isinstance(actions, dict) else False
-                if enabled:
-                    _run_action(row_key, action_kind)
-                else:
-                    try:
-                        message = (
-                            _resource_clear_unavailable_message(row_key)
-                            if action_kind == "clear"
-                            else "Ta akcja nie jest teraz dostępna dla wybranego zasobu."
-                        )
-                        self.app.update_status(message, "warning")
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-
-        def _sync_resource_tree_selection(_event=None) -> None:
-            tree = resource_tree_state.get("tree")
-            if tree is None:
-                return
-            try:
-                selected = tree.selection()
-                if selected:
-                    _set_active_resource_row(str(selected[0]))
-                    _refresh_resource_action_bar()
-                else:
-                    _clear_resource_tree_selection()
-            except Exception:
-                pass
-
-        try:
-            resource_tree.bind("<ButtonRelease-1>", _handle_resource_tree_click, add="+")
-            resource_tree.bind("<<TreeviewSelect>>", _sync_resource_tree_selection, add="+")
-            resource_tree.bind("<Motion>", _update_resource_tree_cursor, add="+")
-            resource_tree.bind(
-                "<Leave>",
-                lambda _event: (_hide_resource_hover_cell(), resource_tree.configure(cursor="")),
-                add="+",
-            )
-            resource_hover_label.bind("<ButtonRelease-1>", _activate_resource_hover_cell, add="+")
-            resource_hover_label.bind("<Leave>", lambda _event: _hide_resource_hover_cell(), add="+")
-        except Exception:
-            pass
-
+        def _context_menu(event):
+            _select_row(event)
+            try:row_menu.tk_popup(event.x_root,event.y_root)
+            finally:row_menu.grab_release()
+            return "break"
+        resource_tree.bind("<ButtonRelease-1>",_select_row)
+        resource_tree.bind("<KeyRelease-Up>",lambda _: _select_row())
+        resource_tree.bind("<KeyRelease-Down>",lambda _: _select_row())
+        resource_tree.bind("<Button-3>",_context_menu)
+        resource_tree.bind("<Return>",lambda _: row_menu.tk_popup(row_button.winfo_rootx(),row_button.winfo_rooty()+row_button.winfo_height()))
+        resource_tree.bind("<Double-1>",lambda e: (_select_row(e),_open_resource_cell_details(_selected_resource_key(),"validation")))
+        tools.on_summary=lambda overview: [resource_tree.set(iid,"project",project_count(_row_key_from_resource_iid(iid),overview)) for iid in resource_tree.get_children()]
+        tools.add_summary()
         gate_status_var = tk.StringVar(value="")
         gate_status_lbl = tk.Label(
             body,
@@ -15896,7 +15589,8 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             justify=tk.LEFT,
             font=("Segoe UI", 8),
         )
-        gate_status_lbl.pack(fill=tk.X, padx=14, pady=(0, 8))
+        gate_status_lbl.pack(fill=tk.X, padx=14, pady=(0, 5))
+        gate_status_lbl.bind("<Configure>",lambda e:gate_status_lbl.configure(wraplength=max(200,e.width-6)))
         for row_idx, (row_key, label, primary_label) in enumerate(row_specs, start=1):
             widgets[row_key] = {"row_label": label, "primary_label": primary_label}
         try:
@@ -15912,7 +15606,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                     "",
                     "end",
                     iid=iid,
-                    values=("-", label, "-", "Ładuję...", "Liczenie zasobów...", "-", "-", "-"),
+                    values=(label, "…", "…", "…", "Odczyt kontraktu…"),
                     tags=("loading",),
                 )
                 tree_items[iid] = row_key
@@ -16114,20 +15808,14 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         _set_btn(row_widgets["clear"], clear_enabled)
                     if tree is not None:
                         iid = f"resource:{row_key}"
-                        values = (
-                            status_badge,
-                            display_label,
-                            _requirement_label(display_requirement),
-                            shorten(source_text, width=42, placeholder="..."),
-                            shorten(validation_text, width=64, placeholder="..."),
-                            f"[{primary_label}]" if primary_enabled else "-",
-                            "[Więcej]" if more_enabled else "-",
-                            _resource_clear_cell_text(
-                                row_key,
-                                enabled=bool(clear_enabled),
-                                spec_enabled=bool(spec_enabled),
-                            ),
-                        )
+                        gate_check=("Poza wymaganiami" if not spec_enabled else
+                                    "Wymaga bazy wycinków" if annotation_dependency_blocked and row_key=="char_run" else
+                                    "Wymaga zbioru fotografii" if annotation_dependency_blocked else
+                                    "Do kontroli" if pending_contract_review else
+                                    "Zgodne" if present else "Brak wskazania" if not getattr(snap_obj,"has_source",False) else "Do sprawdzenia")
+                        values = (label, project_count(row_key,tools.summary), _requirement_label(display_requirement),
+                                  _resource_source_table_text(row_key,source_full_text) if spec_enabled else "Nie dotyczy",
+                                  gate_check)
                         if iid not in tree_items:
                             tree.insert("", "end", iid=iid, values=values)
                             tree_items[iid] = row_key
@@ -16247,6 +15935,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 pass
             finally:
                 _hide_resource_opening_loader()
+                _request_graph_redraw(delay_ms=1,restart=True)
 
         try:
             dialog.protocol("WM_DELETE_WINDOW", _close_resource_dialog)
@@ -16255,17 +15944,6 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
 
         footer = tk.Frame(body, bg=body_bg)
         footer.pack(side=tk.BOTTOM, fill=tk.X, padx=14, pady=(0, 14))
-        tk.Button(
-            footer,
-            text="Odśwież",
-            command=_refresh_rows,
-            cursor="hand2",
-            bg=field_bg,
-            fg=fg,
-            relief=tk.FLAT,
-            padx=10,
-            pady=6,
-        ).pack(side=tk.LEFT)
         tk.Button(
             footer,
             text="Zamknij",
@@ -16290,10 +15968,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         width=resource_modal_width,
                         height=resource_modal_height,
                     )
-                if str(dialog.tk.call("tk", "windowingsystem") or "") != "win32":
-                    dialog.transient(self.frame)
-                else:
-                    dialog.wm_transient("")
+                dialog.transient(self.frame.winfo_toplevel())
                 if show_t02_resource_map:
                     try:
                         _set_resource_opening_progress(82.0, "Rysuję schemat zależności O-AT i tabelę zasobów.")
@@ -16380,10 +16055,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                         width=resource_modal_width,
                         height=resource_modal_height,
                     )
-                if str(dialog.tk.call("tk", "windowingsystem") or "") != "win32":
-                    dialog.transient(self.frame)
-                else:
-                    dialog.wm_transient("")
+                dialog.transient(self.frame.winfo_toplevel())
             except Exception:
                 pass
 
@@ -17761,6 +17433,9 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 dy = max(available_top - top, min(available_bottom - bottom, dy))
             else:
                 dy = available_top - top
+            for geom in gate_geometry.values():
+                if geom.get('expanded'):
+                    dy=max(44-geom['y'],min(height_value-24-geom['y']-geom['gate_h'],dy))
             if abs(dy) < 0.5:
                 return
             try:
@@ -20251,13 +19926,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             except Exception:
                 mini_text_px = max((len(part.strip()) * 5.0 for part in str(mini_text or "").splitlines()), default=0)
             mini_w = max(96, min(260, int(round(mini_text_px + 24))))
-            mini_avg_char_px = max(4.0, mini_text_px / max(1, len(mini_text or "")))
-            mini_chars_per_line = max(10, int((mini_w - 18) / mini_avg_char_px))
-            mini_lines = 0
-            for part in str(mini_text or "").splitlines() or [""]:
-                line_len = len(part.strip())
-                mini_lines += max(1, int((line_len + mini_chars_per_line - 1) / mini_chars_per_line))
-            mini_h = max(38, min(92, 18 + mini_lines * 15))
+            mini_h = max(38, text_height(canvas, mini_text, mini_font, (mini_w-20)*graph_zoom_scale)/graph_zoom_scale+18)
             mini_text_width = max(64, (mini_w - 20) * graph_zoom_scale)
             post_clear_x_shift = 0.0
             forced_y_after_clear: float | None = None
@@ -20468,34 +20137,48 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 ("ZATWIERDŹ", "", f"gate:{edge.key}:approve", _edge_approve_enabled(edge)),
             )
 
-            title_font = _gate_font(10, local_zoom, "bold")
-            row_label_font = _gate_font(8, local_zoom)
-            row_value_font = _gate_font(10, local_zoom, "bold")
-            detail_label_font = _gate_font(8, local_zoom)
-            title_layout_font = _gate_layout_font(10, local_zoom, "bold")
-            row_label_layout_font = _gate_layout_font(8, local_zoom)
-            row_value_layout_font = _gate_layout_font(10, local_zoom, "bold")
-            detail_label_layout_font = _gate_layout_font(8, local_zoom)
-            field_copies = {label: gate_field_copy(label, value, enabled=enabled,
-                approve_label=approve_display_label) for label, value, _tag, enabled in rows}
-            title_measure = tkfont.Font(root=canvas, font=title_layout_font)
-            primary_measure = tkfont.Font(root=canvas, font=row_value_layout_font)
-            content_widths = [title_measure.measure(gate_title_text) + 32 * local_zoom]
-            content_widths.extend(primary_measure.measure(copy.primary) + 36 * local_zoom
-                                  for copy in field_copies.values())
-            # World geometry stays independent of sidebar and viewport resizing.
-            min_gate_w = 216 * local_zoom
-            max_gate_w = 280 * local_zoom
-            gate_w = max(min_gate_w, min(max_gate_w, max(content_widths)))
-            title_text_width = max(1, (gate_w - 32 * local_zoom) * graph_zoom_scale)
-            title_h = text_height(canvas, gate_title_text, title_layout_font,
-                                  gate_w - 32 * local_zoom) + 18 * local_zoom
-            field_layouts = {label: field_layout(canvas, copy, width=gate_w, scale=local_zoom,
-                caption_font=row_label_layout_font, primary_font=row_value_layout_font,
-                detail_font=detail_label_layout_font) for label, copy in field_copies.items()}
-            row_heights = {label: item["height"] for label, item in field_layouts.items()}
-            row_h = row_heights["BRAMKA"]
-            gate_h = title_h + sum(row_heights[label] for label, _value, _tag, _enabled in rows)
+            def measured_gate(local_zoom):
+                title_font = _gate_font(10, local_zoom, "bold")
+                row_label_font = _gate_font(8, local_zoom)
+                row_value_font = _gate_font(10, local_zoom, "bold")
+                detail_label_font = _gate_font(8, local_zoom)
+                title_layout_font = _gate_layout_font(10, local_zoom, "bold")
+                row_label_layout_font = _gate_layout_font(8, local_zoom)
+                row_value_layout_font = _gate_layout_font(10, local_zoom, "bold")
+                detail_label_layout_font = _gate_layout_font(8, local_zoom)
+                field_copies = {label: gate_field_copy(label, value, enabled=enabled,
+                    approve_label=approve_display_label) for label, value, _tag, enabled in rows}
+                title_measure = tkfont.Font(root=canvas, font=title_layout_font)
+                primary_measure = tkfont.Font(root=canvas, font=row_value_layout_font)
+                content_widths = [title_measure.measure(gate_title_text) + 32 * local_zoom]
+                content_widths.extend(primary_measure.measure(copy.primary) + 36 * local_zoom
+                                      for copy in field_copies.values())
+                # World geometry stays independent of sidebar and viewport resizing.
+                min_gate_w = 216 * local_zoom
+                max_gate_w = 280 * local_zoom
+                gate_w = max(min_gate_w, min(max_gate_w, max(content_widths)))
+                title_text_width = max(1, (gate_w - 32 * local_zoom) * graph_zoom_scale)
+                title_h = text_height(canvas, gate_title_text, title_font,
+                                      (gate_w - 32 * local_zoom)*graph_zoom_scale)/graph_zoom_scale + 18 * local_zoom
+                field_layouts = {label: field_layout(canvas, copy, width=gate_w*graph_zoom_scale, scale=local_zoom*graph_zoom_scale,
+                    caption_font=row_label_font, primary_font=row_value_font,
+                    detail_font=detail_label_font) for label, copy in field_copies.items()}
+                for layout in field_layouts.values():
+                    layout['height']/=graph_zoom_scale
+                    layout['text_width']/=graph_zoom_scale
+                    layout['parts']=[(role,text,offset/graph_zoom_scale) for role,text,offset in layout['parts']]
+                row_heights = {label: item["height"] for label, item in field_layouts.items()}
+                row_h = row_heights["BRAMKA"]
+                gate_h = title_h + sum(row_heights[label] for label, _value, _tag, _enabled in rows)
+                return title_font,row_label_font,row_value_font,detail_label_font,title_text_width,title_h,field_layouts,row_heights,row_h,gate_h,gate_w,field_copies
+            title_font,row_label_font,row_value_font,detail_label_font,title_text_width,title_h,field_layouts,row_heights,row_h,gate_h,gate_w,field_copies = measured_gate(local_zoom)
+            available_w=(width-70)/graph_zoom_scale
+            available_h=(height-76)/graph_zoom_scale
+            for _ in range(3):
+                fit=min(1.,available_w/gate_w,available_h/gate_h)
+                if fit>=.995:break
+                local_zoom*=fit*.97
+                title_font,row_label_font,row_value_font,detail_label_font,title_text_width,title_h,field_layouts,row_heights,row_h,gate_h,gate_w,field_copies = measured_gate(local_zoom)
             default_x_shift = 0
             post_clear_x_shift = 0.0
             forced_y_after_clear: float | None = None
@@ -20568,6 +20251,11 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 default_y = float(forced_y_after_clear)
                 y = default_y + float(offset_y or 0.0)
 
+            # Clamp in world coordinates derived from the actual viewport;
+            # manual offsets and zoom never hide a gate's action rows.
+            x=max(_world_x(46,width),min(x,_world_x(width-24,width)-gate_w))
+            y=max(_world_y(44,height),min(y,_world_y(height-24,height)-gate_h))
+
             group_tag = f"gate-group:{edge.key}"
             title_tag = f"gate-title:{edge.key}"
             drag_tag = f"gate-drag:{edge.key}"
@@ -20597,6 +20285,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                 "y_max": float(y_max),
                 "gate_w": float(gate_w),
                 "gate_h": float(gate_h),
+                "expanded": True,
             }
             connector_anchor_x, connector_anchor_y = _connector_anchor_point_for_edge(
                 edge,
@@ -21568,6 +21257,9 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
         elif field_key == "approve" and _edge_approve_enabled(edge):
             _approve(edge_key)
 
+    self._open_campaign_gate_resources = _open_resources
+    self._open_campaign_gate_work = _open_actions
+
     def _clear_gate_field_hover(_event=None) -> None:
         try:
             canvas.delete("gate_field_hover")
@@ -22368,6 +22060,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
                     gate_zoom_anim_state["after_id"] = None
             except Exception:
                 pass
+            graph_view["fit_pending"] = True
             graph_view["zoom"] = 1.0
             graph_view["pan_x"] = 0.0
             graph_view["pan_y"] = 0.0
@@ -22818,7 +22511,7 @@ def _render_step1_route_actions(self, frame, *, allow_pending_actions: bool = Tr
             wheel_units = max(-4.0, min(4.0, float(delta) / 120.0))
             step_base = 1.035
             step = step_base ** wheel_units
-            new_zoom = max(0.65, min(2.4, old_zoom * step))
+            new_zoom = max(0.25, min(2.4, old_zoom * step))
             factor = new_zoom / old_zoom
             if abs(factor - 1.0) < 0.001:
                 return "break"
@@ -22951,7 +22644,7 @@ def _refresh_dashboard(self):
     surface_warning = palette["surface_warning"]
     header_bg = palette["panel"]
 
-    active_proj = CAMPAIGN.get_active_project_name()
+    active_proj = resolve_work_context(self).project
     has_project = bool(active_proj)
     projects_available = bool(CAMPAIGN.get_all_projects())
 

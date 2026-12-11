@@ -77,7 +77,8 @@ def _read_json(path: Path, default=None):
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    # Keep temporary names short enough for native Windows project paths.
+    temp_path = path.with_name(f".gt-{uuid.uuid4().hex}.tmp")
     try:
         with temp_path.open("w", encoding="utf-8", newline="\n") as handle:
             json.dump(
@@ -349,6 +350,7 @@ def _revision_core(
     text: str | None,
     parents: Iterable[str],
     source: str,
+    reference_metadata: dict | None = None,
 ) -> dict:
     operation_key = str(operation or "").strip().lower()
     if operation_key not in {"set", "clear"}:
@@ -366,7 +368,7 @@ def _revision_core(
             "Operacja SET wymaga niepustego GT."
         )
 
-    return {
+    result = {
         "plate_id": str(plate_id),
         "operation": operation_key,
         "value": normalized_value,
@@ -374,6 +376,9 @@ def _revision_core(
         "parents": _unique_sorted(parents),
         "source": str(source or "manual").strip() or "manual",
     }
+    if reference_metadata:
+        result['reference_metadata']=dict(reference_metadata)
+    return result
 
 
 def make_revision_record(
@@ -384,6 +389,7 @@ def make_revision_record(
     parents: Iterable[str] = (),
     source: str = "manual",
     producer: str = DEFAULT_PRODUCER,
+    reference_metadata: dict | None = None,
 ) -> dict:
     core = _revision_core(
         plate_id=plate_id,
@@ -391,6 +397,7 @@ def make_revision_record(
         text=text,
         parents=parents,
         source=source,
+        reference_metadata=reference_metadata,
     )
     revision_id = f"{REVISION_ID_PREFIX}{_content_sha256(core)}"
     return {
@@ -489,6 +496,7 @@ def _revision_id_from_record(record: dict) -> str:
         text=record.get("value"),
         parents=list(record.get("parents") or []),
         source=str(record.get("source") or "manual"),
+        reference_metadata=record.get('reference_metadata'),
     )
     return f"{REVISION_ID_PREFIX}{_content_sha256(core)}"
 
@@ -967,9 +975,15 @@ class ALPRGTPack:
         alias: str | None = None,
         copy_blob: bool = False,
         producer: str = DEFAULT_PRODUCER,
+        indexed_identity: dict | None = None,
     ) -> dict:
         image_path = Path(image_path)
-        fingerprint = fingerprint_image(image_path)
+        fingerprint = dict(indexed_identity) if indexed_identity else fingerprint_image(image_path)
+        if indexed_identity:
+            sha=str(fingerprint.get('source_file_sha256') or '')
+            if len(sha)!=64 or any(c not in '0123456789abcdef' for c in sha) or min(int(fingerprint.get('width',0)),int(fingerprint.get('height',0)))<=0 or copy_blob:
+                raise GTPackFormatError('Niepoprawna indeksowana tożsamość fotografii')
+            fingerprint['image_id']=IMAGE_ID_PREFIX+sha
         image_id = fingerprint["image_id"]
 
         with self.write_lock():
@@ -1022,7 +1036,7 @@ class ALPRGTPack:
                 ],
                 "pixel_sha256s": _unique_sorted(
                     list(existing.get("pixel_sha256s", []) or [])
-                    + [fingerprint["pixel_sha256"]]
+                    + ([fingerprint['pixel_sha256']] if fingerprint.get('pixel_sha256') else [])
                 ),
                 "perceptual_dhash64s": _unique_sorted(
                     list(
@@ -1032,7 +1046,7 @@ class ALPRGTPack:
                         )
                         or []
                     )
-                    + [fingerprint["perceptual_dhash64"]]
+                    + ([fingerprint['perceptual_dhash64']] if fingerprint.get('perceptual_dhash64') else [])
                 ),
                 "width": fingerprint["width"],
                 "height": fingerprint["height"],
@@ -1183,6 +1197,7 @@ class ALPRGTPack:
         text: str | None,
         source: str,
         producer: str,
+        reference_metadata: dict | None = None,
     ) -> dict:
         plate = self.get_plate(plate_id)
         if not plate:
@@ -1206,7 +1221,8 @@ class ALPRGTPack:
             existing_revision = self.get_revision(
                 current["revision_ids"][0]
             )
-            if existing_revision:
+            promoted_to_manual=source in {'manual','manual_z2','manual_z3','operator'} and (existing_revision or {}).get('source') not in {'manual','manual_z2','manual_z3','operator'}
+            if existing_revision and not promoted_to_manual and (existing_revision.get('reference_metadata') or {}) == (reference_metadata or {}):
                 return existing_revision
 
         revision = make_revision_record(
@@ -1216,6 +1232,7 @@ class ALPRGTPack:
             parents=plate.get("revision_heads", []),
             source=source,
             producer=producer,
+            reference_metadata=reference_metadata,
         )
         revision_id = revision["revision_id"]
 
@@ -1258,6 +1275,7 @@ class ALPRGTPack:
         *,
         source: str = "manual_z2",
         producer: str = DEFAULT_PRODUCER,
+        reference_metadata: dict | None = None,
     ) -> dict:
         normalized = normalize_registration(text)
         if not normalized:
@@ -1272,6 +1290,7 @@ class ALPRGTPack:
                 text=normalized,
                 source=source,
                 producer=producer,
+                reference_metadata=reference_metadata,
             )
 
     def clear_ground_truth(
@@ -1332,6 +1351,9 @@ class ALPRGTPack:
             _semantic_revision_state(revision)
             for revision in revisions
         }
+        reference_states={json.dumps(r.get('reference_metadata') or {},sort_keys=True) for r in revisions}
+        if len(reference_states)>1 and any((r.get('reference_metadata') or {}).get('ground_truth_completeness') in ('partial','ambiguous') for r in revisions):
+            return dict(resolved=False,conflict=True,has_ground_truth=False,text='',revision_ids=head_ids,reason='concurrent_reference_metadata')
 
         if len(states) == 1:
             operation, value = next(iter(states))
@@ -1343,6 +1365,7 @@ class ALPRGTPack:
                 "operation": operation,
                 "text": str(value or "") if is_set else "",
                 "revision_ids": head_ids,
+                "reference_metadata": dict(revisions[0].get('reference_metadata') or {}) if len(revisions)==1 else {},
                 "reason": (
                     "resolved"
                     if is_set
@@ -2009,7 +2032,18 @@ class ALPRGTPack:
             self.refresh_manifest()
             return self.summary()
 
+    @contextmanager
+    def batch_updates(self):
+        """Keep immutable records durable; scan manifest totals once per batch."""
+        with self.write_lock():
+            self._batch_depth=getattr(self,'_batch_depth',0)+1
+            try:yield self
+            finally:
+                self._batch_depth-=1
+                if not self._batch_depth:self.refresh_manifest()
+
     def refresh_manifest(self) -> dict:
+        if getattr(self,'_batch_depth',0):return self.manifest
         counts = {
             "images": len(
                 list(self.images_dir.glob("*.json"))

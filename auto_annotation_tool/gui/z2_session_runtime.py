@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Z2 session, snapshot and campaign source helpers extracted from tab_annotation.py."""
+from ..workflow_context import in_campaign_context, resolve_work_context
 
 import copy
 import csv
@@ -134,7 +135,7 @@ NAV_BUTTON_WIDTH = 18
 
 def _annotation_session_defaults(self) -> dict:
     return {
-        "input_dir": str(Path(CONFIG.DIR_1_RAW).absolute()),
+        "input_dir": "",
         "output_dir": str(Path(CONFIG.get_auto_annotations_dir("plate")).absolute()),
         "mode": "C: Pojazdy + tablice",
         "vehicle_model": "",
@@ -322,29 +323,8 @@ def _normalize_free_mode_screen_value(screen: str | None = None) -> str:
 
 
 def _is_free_mode_session_context(self) -> bool:
-    try:
-        from ..campaign_manager import CAMPAIGN
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
-    except Exception:
-        active_project = ""
-
-    # Aktywny projekt ma pierwszeństwo przed flagą trybu swobodnego.
-    # W przeciwnym razie stary stan app.campaign_free_mode potrafi wpuścić
-    # buildery (F) do ekranów kampanii (C).
-    campaign_context_project = str(getattr(self, "_campaign_context_project_name", "") or "").strip()
-    try:
-        app_free_mode = bool(getattr(self.app, "campaign_free_mode", False))
-    except Exception:
-        app_free_mode = False
-    if active_project or (campaign_context_project and not app_free_mode):
-        try:
-            if bool(getattr(self.app, "campaign_free_mode", False)):
-                self.app.campaign_free_mode = False
-        except Exception:
-            pass
-        return False
-
-    return True
+    from ..workflow_context import in_campaign_context
+    return not in_campaign_context(self)
 
 
 def _is_campaign_step2_context(self) -> bool:
@@ -422,17 +402,21 @@ def reset_preview_selection_to_first_visible_on_tab_entry(
             try:
                 if self._should_use_async_preview_list_population(len(annotations)):
                     self._populate_preview_list_async(
-                        preserve_selection=False,
+                        preserve_selection=True,
                         render_current=True,
                         batch_size=500,
                     )
                 else:
                     self._refresh_preview_list(
-                        preserve_selection=False,
+                        preserve_selection=True,
                         render_current=True,
                     )
             except Exception as e:
                 logger.debug(f"Nie udało się ustawić pierwszej pozycji Z2 po wejściu ({reason}): {e}")
+            return
+
+        # A tab switch is not a new operation. Keep the current photograph/zoom.
+        if getattr(self, "current_preview_index", None) in display_indices:
             return
 
         try:
@@ -609,7 +593,7 @@ def _get_annotation_output_base_dir(self) -> Path:
         try:
             from ..campaign_manager import CAMPAIGN
 
-            if CAMPAIGN.get_active_project_name():
+            if resolve_work_context(self).project:
                 stage_dir = CAMPAIGN.get_staging_dir("auto_ann")
                 if stage_dir is not None:
                     return Path(stage_dir)
@@ -627,7 +611,7 @@ def _get_annotation_run_roots(self) -> list[Path]:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(self).project:
             roots.extend([
                 CAMPAIGN.get_staging_dir("auto_ann"),
                 CAMPAIGN.get_dir("auto_ann"),
@@ -796,44 +780,16 @@ def _get_annotation_session_list(self, key: str, default: list | None = None) ->
 
 
 def _load_free_mode_session_snapshot(self) -> dict:
-    defaults = self._annotation_session_defaults()
-    snapshot = {
-        "input_dir": self._get_annotation_session_text("input_dir", defaults["input_dir"], legacy_key="images_dir"),
-        "output_dir": self._get_annotation_session_text("output_dir", defaults["output_dir"]),
-        "mode": self._normalize_mode_value(self._get_annotation_session_text("mode", defaults["mode"])),
-        "vehicle_model": self._get_annotation_session_text("vehicle_model", defaults["vehicle_model"], allow_empty=True),
-        "vehicle_custom": self._get_annotation_session_text("vehicle_custom", defaults["vehicle_custom"], allow_empty=True),
-        "plate_custom": self._get_annotation_session_text("plate_custom", defaults["plate_custom"], allow_empty=True),
-        "character_model": self._get_annotation_session_text("character_model", defaults["character_model"]),
-        "character_custom": self._get_annotation_session_text("character_custom", defaults["character_custom"], allow_empty=True),
-        "device": self._get_annotation_session_text("device", defaults["device"]),
-        "conf": self._get_annotation_session_float("conf", defaults["conf"]),
-        "plate_dataset_run": self._get_annotation_session_text("plate_dataset_run", defaults["plate_dataset_run"], allow_empty=True),
-        "plate_dataset_images": self._get_annotation_session_text("plate_dataset_images", defaults["plate_dataset_images"], allow_empty=True),
-        "plate_train_pct": self._get_annotation_session_float("plate_train_pct", defaults["plate_train_pct"]),
-        "plate_val_pct": self._get_annotation_session_float("plate_val_pct", defaults["plate_val_pct"]),
-        "manual_xml_template": self._get_annotation_session_bool("manual_xml_template", defaults["manual_xml_template"]),
-        "manual_vehicle_assist": self._get_annotation_session_bool("manual_vehicle_assist", defaults["manual_vehicle_assist"]),
-        "workflow_route": self._get_annotation_session_text("workflow_route", defaults["workflow_route"], allow_empty=True),
-        "manual_entry_mode": self._get_annotation_session_text("manual_entry_mode", defaults["manual_entry_mode"]),
-        "auto_vehicle_choice": self._get_annotation_session_text("auto_vehicle_choice", defaults["auto_vehicle_choice"]),
-        "workflow_step": self._get_annotation_session_text("workflow_step", defaults["workflow_step"], allow_empty=True),
-        "free_mode_screen": self._get_annotation_session_text("free_mode_screen", defaults["free_mode_screen"]),
-        "manual_review_active": self._get_annotation_session_bool("manual_review_active", defaults["manual_review_active"]),
-        "manual_review_from_auto": self._get_annotation_session_bool("manual_review_from_auto", defaults["manual_review_from_auto"]),
-        "manual_review_origin_route": self._get_annotation_session_text("manual_review_origin_route", defaults["manual_review_origin_route"], allow_empty=True),
-        "last_completed_workflow_route": self._get_annotation_session_text("last_completed_workflow_route", defaults["last_completed_workflow_route"], allow_empty=True),
-        "manual_review_export_ready": self._get_annotation_session_bool("manual_review_export_ready", defaults["manual_review_export_ready"]),
-        "manual_review_history": self._get_annotation_session_list("manual_review_history", defaults["manual_review_history"]),
-        "last_preview_run_dir": self._get_annotation_session_text("last_preview_run_dir", defaults["last_preview_run_dir"], allow_empty=True),
-        "last_preview_index": self._get_annotation_session_int("last_preview_index", defaults["last_preview_index"]),
-        "last_preview_filename": self._get_annotation_session_text("last_preview_filename", defaults["last_preview_filename"], allow_empty=True),
-        "plate_model_identity": self._get_annotation_session_text("plate_model_identity", defaults["plate_model_identity"], allow_empty=True),
-        "plate_model_source": self._get_annotation_session_text("plate_model_source", defaults["plate_model_source"], allow_empty=True),
-        "plate_model_scope": self._get_annotation_session_text("plate_model_scope", defaults["plate_model_scope"], allow_empty=True),
-    }
-    snapshot = self._apply_annotation_auto_modal_defaults_to_snapshot(snapshot)
-    return self._strip_persisted_annotation_miniflow_snapshot(snapshot)
+    # Free work belongs to this process. Saved annotations/history are explicit
+    # resources; their presence must not select a source, model or form on startup.
+    runtime = getattr(self, "_free_mode_runtime_snapshot", None)
+    if runtime is not None:
+        return dict(runtime)
+    snapshot = self._annotation_session_defaults()
+    snapshot["input_dir"] = ""
+    snapshot["device"] = self._get_annotation_session_text("device", snapshot["device"])
+    snapshot["manual_review_history"] = self._get_annotation_session_list("manual_review_history", [])
+    return snapshot
 
 
 def _collect_free_mode_session_snapshot(self) -> dict:
@@ -915,7 +871,7 @@ def _collect_campaign_project_snapshot(self, *, include_preview_approved: bool =
 
     try:
         from ..campaign_manager import CAMPAIGN
-        active_project = CAMPAIGN.get_active_project_name()
+        active_project = resolve_work_context(self).project
         iteration_num = int(CAMPAIGN.get_current_iteration_num() or 1)
         if not run_dir_value:
             fallback_run_dir = self._resolve_safe_annotation_run_dir(
@@ -1250,7 +1206,7 @@ def prepare_campaign_iteration_transition(self, *, input_dir: Path | None = None
     try:
         from ..campaign_manager import CAMPAIGN
 
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
     except Exception:
         active_project = ""
 
@@ -1300,7 +1256,7 @@ def _get_campaign_iteration_artifact_bundle(
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return {}
         iter_value = int(iteration_num or CAMPAIGN.get_current_iteration_num() or 1)
         preferred_images_dir = (
@@ -1371,7 +1327,7 @@ def _is_campaign_char_repair_return_mode(self) -> bool:
         from ..campaign_manager import CAMPAIGN
 
         return bool(
-            CAMPAIGN.get_active_project_name()
+            resolve_work_context(self).project
             and int(CAMPAIGN.get_current_step() or 0) == 3
             and str(CAMPAIGN.get_iteration_target() or "").strip().lower() == "char"
         )
@@ -1385,7 +1341,7 @@ def _is_campaign_plate_step4_repair_return_mode(self) -> bool:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return False
         if int(CAMPAIGN.get_current_step() or 0) != 4:
             return False
@@ -1405,12 +1361,12 @@ def _is_campaign_plate_step4_repair_return_mode(self) -> bool:
             graph_context.get("repair_origin_gate_id")
             or graph_context.get("source_graph_gate_id"),
         )
-        if graph_gate_id == "T04" and repair_origin_gate_id == "T06":
+        if graph_gate_id in {"T04", "T06"} and repair_origin_gate_id == "T06":
             return True
 
         approved_stats = dict(CAMPAIGN.get_plate_approved_set_stats() or {})
         approved_plates = int(approved_stats.get("plates", 0) or 0)
-        min_plate_approval_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
+        min_plate_approval_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
         return approved_plates < min_plate_approval_plates
     except Exception:
         return False
@@ -1450,7 +1406,7 @@ def _get_campaign_latest_approved_plate_run_state(self, *, input_dir: Path | Non
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return result
 
         auto_dir = CAMPAIGN.get_dir("auto_ann")
@@ -1534,7 +1490,7 @@ def _get_campaign_previous_manual_source_bundle(self) -> dict:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return {"input_dir": None, "run_dir": None, "xml_path": None, "image_dirs": [], "source_label": "wcześniejszej iteracji"}
 
         stored_manual_source = CAMPAIGN.get_last_plate_manual_source()
@@ -1709,7 +1665,7 @@ def _ensure_campaign_preview_edit_run(self) -> bool:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return False
         current_step = int(CAMPAIGN.get_current_step() or 0)
         iteration_target = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
@@ -1829,16 +1785,8 @@ def _get_campaign_plate_approved_filenames(self) -> set[str]:
 
 
 def _build_campaign_source_image_key(image_path) -> str:
-    try:
-        # This key is used for same-file matching across project manifests.
-        # `Path.resolve()` is needlessly expensive on large Windows folders,
-        # because it touches the filesystem for every image during Z2 restore.
-        return os.path.normcase(os.path.abspath(os.fsdecode(os.fspath(image_path)))).strip().lower()
-    except Exception:
-        try:
-            return os.path.normcase(os.path.abspath(str(Path(image_path)))).strip().lower()
-        except Exception:
-            return str(image_path or "").strip().lower()
+    from ..campaign_manager import CAMPAIGN
+    return CAMPAIGN.photograph_identity_key(source_image_path=image_path)
 
 
 def _resolve_campaign_context_project_name(self, *path_candidates) -> str:
@@ -1848,7 +1796,7 @@ def _resolve_campaign_context_project_name(self, *path_candidates) -> str:
         return ""
 
     try:
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
     except Exception:
         active_project = ""
     if active_project:
@@ -1940,10 +1888,7 @@ def _get_campaign_plate_approved_source_keys(self) -> set[str]:
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        source_image_path = str(entry.get("source_image_path", "") or "").strip()
-        if not source_image_path:
-            continue
-        source_key = self._build_campaign_source_image_key(source_image_path)
+        source_key = CAMPAIGN.photograph_identity_key(entry,project_name=project_name)
         if source_key:
             approved_source_keys.add(source_key)
     return approved_source_keys
@@ -1960,12 +1905,17 @@ def _get_campaign_char_effective_source_hidden_filenames(self) -> set[str]:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+        project_name = str(resolve_work_context(self).project or "").strip()
         if not project_name:
             return set()
         iteration_target = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
         if iteration_target != "char":
             return set()
+        if (CAMPAIGN.get_project_start_plate_source() or {}).get("source_mode") == "project_resource_import":
+            # A transported BBOX/AZ does not approve the photograph's Pose AT.
+            # Hide only the native approved entries, including explicit negatives.
+            return {str(entry.get("image_name") or "").strip().lower() for entry in CAMPAIGN.list_plate_approved_entries()
+                    if CAMPAIGN.photograph_identity_key(entry)==CAMPAIGN.photograph_identity_key(source_image_path=entry.get('source_image_path'))}
         try:
             iteration_num = int(CAMPAIGN.get_current_iteration_num() or 0)
         except Exception:
@@ -2311,7 +2261,7 @@ def _queue_free_mode_session_save(self, *, include_preview_approved: bool = True
     else:
         try:
             from ..campaign_manager import CAMPAIGN
-            if not CAMPAIGN.get_active_project_name():
+            if not resolve_work_context(self).project:
                 return
         except Exception:
             return
@@ -2399,7 +2349,7 @@ def _campaign_char_effective_source_refresh_needed(self) -> bool:
         )
         if graph_gate_id == "T03" or graph_edge_key == "e2_to_e3":
             return False
-        if graph_gate_id == "T04" and repair_origin_gate_id == "T06":
+        if graph_gate_id in {"T04", "T06"} and repair_origin_gate_id == "T06":
             return False
     except Exception:
         pass
@@ -2660,18 +2610,19 @@ def flush_free_mode_session_state(self):
 
         try:
             snapshot = self._collect_free_mode_session_snapshot()
-            snapshot = self._apply_annotation_auto_modal_defaults_to_snapshot(snapshot)
-            snapshot = self._strip_persisted_annotation_miniflow_snapshot(snapshot)
+            self._free_mode_runtime_snapshot = snapshot
             try:
                 signature = json.dumps(snapshot, sort_keys=True, ensure_ascii=False, default=str)
             except Exception:
                 signature = ""
             if signature and signature == str(getattr(self, "_last_free_mode_session_snapshot_signature", "") or ""):
                 return
-            SESSION.set("annotation", "images_dir", snapshot["input_dir"])
-            for key, value in snapshot.items():
-                SESSION.set("annotation", key, value)
-            SESSION.save_session()
+            # Keep durable history/catalog and hardware preference, not the last
+            # operation. Leave historical session fields and GT bindings intact.
+            for key in ("manual_review_history", "device"):
+                if SESSION.get("annotation", key) != snapshot[key]:
+                    SESSION.set("annotation", key, snapshot[key])
+                    SESSION.save_session()
             self._last_free_mode_session_snapshot_signature = signature
         except Exception as e:
             logger.debug(f"Nie udalo sie zapisac stanu Z2: {e}")

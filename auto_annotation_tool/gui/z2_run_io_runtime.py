@@ -117,6 +117,7 @@ from .z2_shared_ui import (
 )
 from .z2_view_models import Step2CtaViewModel, Step2ViewModel
 
+from ..workflow_context import resolve_work_context
 from ..config import CONFIG, logger, YOLO_AVAILABLE, AVAILABLE_DETECT_MODELS, SESSION
 from ..annotators.runtime_factory import validate_pt_model_path_for_runtime
 from ..icons import IconManager
@@ -406,7 +407,7 @@ def _repair_campaign_step2_generated_state_for_input(self, expected_input_dir) -
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return False
         if str(CAMPAIGN.get_iteration_target() or "").strip().lower() != "plate":
             return False
@@ -751,7 +752,7 @@ def _get_plate_annotation_exports_base_dir(self) -> Path:
     return Path(CONFIG.DIR_2_AUTO_ANN) / "plate_annotation_exports"
 
 
-def _get_plate_annotation_export_annotations(self, run_dir: Path) -> list[ImageAnnotation]:
+def _get_plate_annotation_export_annotations(self, run_dir: Path, *, include_empty: bool = False) -> list[ImageAnnotation]:
     current_run_dir = getattr(self, "current_annotation_run_dir", None)
     if (
         current_run_dir is not None
@@ -761,6 +762,11 @@ def _get_plate_annotation_export_annotations(self, run_dir: Path) -> list[ImageA
         source_annotations = list(self.current_annotations or [])
     else:
         source_annotations = self._parse_cvat_preview_annotations(run_dir / "annotations.xml")
+
+    if include_empty:
+        # A saved image with no polygon is still part of the XML inventory.
+        # Its presence here does not assert a reviewed NO_PLATES decision.
+        return list(source_annotations)
 
     export_annotations = []
     for ann in list(source_annotations or []):
@@ -838,7 +844,7 @@ def _get_plate_annotation_package_export_state(self, run_dir: Path | None = None
 
     result["run_dir"] = run_dir
     try:
-        annotations = self._get_plate_annotation_export_annotations(run_dir)
+        annotations = self._get_plate_annotation_export_annotations(run_dir, include_empty=True)
     except Exception as e:
         result["message"] = f"Nie można odczytać annotations.xml: {e}"
         return result
@@ -847,6 +853,7 @@ def _get_plate_annotation_package_export_state(self, run_dir: Path | None = None
     result.update(
         images_with_plates=int(images_with_plates),
         total_plates=int(total_plates),
+        xml_image_records=len(annotations),
     )
     if total_plates <= 0:
         result["message"] = "Eksport anotacji jest dostępny po zapisaniu co najmniej jednej tablicy w annotations.xml."
@@ -854,7 +861,7 @@ def _get_plate_annotation_package_export_state(self, run_dir: Path | None = None
 
     result["ok"] = True
     result["message"] = (
-        f"Gotowe do eksportu anotacji XML: {images_with_plates} obrazów / {total_plates} tablic."
+        f"Gotowe do eksportu XML: {len(annotations)} rekordów image; {images_with_plates} obrazów z ramkami / {total_plates} tablic."
     )
     return result
 
@@ -878,32 +885,7 @@ def _prompt_z2_export_choice(self, *args, **kwargs):
 
 
 def _start_z2_export_choice_flow(self):
-    if not self._is_free_mode_session_context():
-        self._start_plate_dataset_export()
-        return
-    state = self._build_z2_free_export_status_state()
-    if bool(state.get("dataset_ready") or state.get("annotation_ready")):
-        try:
-            self._manual_review_export_ready = True
-            self._dataset_export_completed = False
-            self.free_mode_screen_var.set("export")
-            self._refresh_plate_dataset_export_sources()
-            self._refresh_left_panel_route_copy()
-            self._refresh_detection_configuration_ui()
-            self._refresh_step2_action_states()
-            self._refresh_free_mode_workflow_ui()
-            self._scroll_left_panel_to_widget(getattr(self, "export_section", None))
-            try:
-                self.frame.update_idletasks()
-            except Exception:
-                pass
-        except Exception:
-            pass
-    choice = self._prompt_z2_export_choice(state)
-    if choice == "dataset":
-        self._start_plate_dataset_export()
-    elif choice == "annotations":
-        self._start_plate_annotation_package_export()
+    return self._start_plate_dataset_export()
 
 
 def _prompt_plate_annotation_package_export_options(self, *args, **kwargs):
@@ -933,7 +915,7 @@ def _get_current_preview_plate_count_state(self) -> dict:
         isinstance(cache, dict)
         and int(cache.get("annotations_id", -1) or -1) == int(id(getattr(self, "current_annotations", None)))
         and int(cache.get("total_images", -1) or -1) == int(len(annotations))
-        and int(cache.get("counter_version", -1) or -1) == int(counter_version)
+        and int(cache.get("counter_version", -1)) == int(counter_version)
         and tuple(cache.get("approval_cache_token", ())) == approval_cache_token
     ):
         return cache
@@ -1302,7 +1284,7 @@ def _get_plate_dataset_export_approval_state(self, run_dir: Path | None = None) 
 def _is_plate_dataset_export_allowed_for_current_selection(self) -> bool:
     state = dict(self._get_plate_dataset_export_approval_state() or {})
     if self._is_free_mode_session_context():
-        min_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
+        min_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
         return bool(int(state.get("approved_plates", 0) or 0) >= int(min_plates))
     return bool(state.get("ok"))
 
@@ -1313,7 +1295,7 @@ def _warn_plate_dataset_export_requires_ok(self, approval_state: dict | None = N
     approved_plates = int(state.get("approved_plates", 0) or 0)
     total_images = int(state.get("total_images", 0) or 0)
     total_plates = int(state.get("total_plates", 0) or 0)
-    min_dataset_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
+    min_dataset_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
     missing_dataset_plates = max(0, int(min_dataset_plates) - int(approved_plates or 0))
     message = (
         "Eksport datasetu YOLO Pose jest zablokowany, bo bramka datasetu nie jest spełniona.\n\n"
@@ -1386,7 +1368,9 @@ def _get_campaign_step2_approval_context(self) -> dict:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        context["project_active"] = bool(CAMPAIGN.get_active_project_name())
+        context["project_active"] = bool(resolve_work_context(self).project)
+        if not context["project_active"]:
+            return context
         context["current_step"] = int(CAMPAIGN.get_current_step() or 0)
         context["iteration_target"] = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
         context["repair_mode"] = bool(
@@ -1588,7 +1572,7 @@ def _select_plate_dataset_run_dir(self):
         try:
             from ..campaign_manager import CAMPAIGN
 
-            if CAMPAIGN.get_active_project_name() and not self._is_free_mode_session_context():
+            if resolve_work_context(self).project and not self._is_free_mode_session_context():
                 auto_dir = CAMPAIGN.get_dir("auto_ann")
                 staging_dir = CAMPAIGN.get_staging_dir("auto_ann")
                 initialdir = str(auto_dir or staging_dir or "")

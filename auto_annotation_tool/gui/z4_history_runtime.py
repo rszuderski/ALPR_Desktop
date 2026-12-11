@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 import os
 import queue
@@ -133,7 +135,7 @@ def _is_history_run_resumable(run) -> bool:
         return False
 
 def _get_latest_campaign_resumable_run_id(self) -> str:
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return ""
 
     try:
@@ -156,7 +158,7 @@ def _is_history_run_resume_allowed(self, run) -> bool:
         return False
     if not self._does_history_run_match_active_campaign_target(run):
         return False
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return True
     return bool(str(getattr(run, "id", "") or "").strip() == self._get_latest_campaign_resumable_run_id())
 
@@ -189,7 +191,7 @@ def _format_history_run_status_label(self, run) -> str:
 def _does_history_run_match_active_campaign_target(self, run) -> bool:
     if run is None:
         return False
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return True
 
     active_target = str(CAMPAIGN.get_iteration_target() or self.get_campaign_training_target() or "").strip().lower()
@@ -233,7 +235,7 @@ def _open_path(self, path: Path):
 def _get_visible_training_history_sources(self):
     """UI catalog = global histories + archived/project histories."""
     active = self.history
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         return [(self.get_campaign_training_target(), active)]
 
     sources = []
@@ -307,7 +309,7 @@ def _history_row_id_for_run(self, run, *, history=None):
 
 
 def _history_run_matches_active_storage(self, run):
-    if CAMPAIGN.get_active_project_name():
+    if resolve_work_context(self).project:
         return True
     if run is None:
         return False

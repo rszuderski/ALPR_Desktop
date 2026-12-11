@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 import os
 import queue
@@ -127,7 +129,7 @@ def _reset_step4_transient_ui(
         self._step4_dataset_mode = target
 
     if require_route_selection is None:
-        require_route_selection = bool(CAMPAIGN.get_active_project_name())
+        require_route_selection = bool(resolve_work_context(self).project)
 
     self._step4_route_selected = not bool(require_route_selection)
     self._step4_train_unlocked = False
@@ -323,7 +325,7 @@ def _reset_step4_transient_ui(
         pass
 
     try:
-        target_tab = self.tab_dataset if CAMPAIGN.get_active_project_name() else self.tab_train
+        target_tab = self.tab_dataset if resolve_work_context(self).project else self.tab_train
         self.main_nb.select(target_tab)
     except Exception:
         pass

@@ -4,6 +4,7 @@
 
 import json
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import ttk, filedialog
 
@@ -12,6 +13,7 @@ from .help_manager import HELP
 from .section_header_label import SectionHeaderLabel
 from .web_slim_scrollbar import WebSlimScrollbar, blend_hex_colors
 from .z3_free_mode_flow import set_pz3_dataset_source_mode, set_pz3_selected_path
+from .z3_paths import _in_campaign_step3_context
 from .z3_shared_ui import (
     refresh_pz3_cards_ui,
     refresh_pz3_cvat_card,
@@ -19,6 +21,246 @@ from .z3_shared_ui import (
     refresh_pz3_dataset_mode_ui,
     refresh_pz3_dataset_source_card,
 )
+
+
+def _show_packed(widget, visible, **options):
+    if visible:
+        widget.pack(**options)
+    else:
+        widget.pack_forget()
+
+
+def _free_export_state(host, readiness, context):
+    summary = host._read_step3_export_summary() if context.get("ready") else {}
+    raw = str(summary.get("gold_dataset_path") or "")
+    path = Path(raw) if raw else None
+    saved = bool(summary.get("gold_dataset_created") and path is not None and path.is_dir())
+    fingerprint = str(summary.get("gold_source_contract_sha256") or "")
+    scope_matches = all(
+        key not in summary or set(summary[key] or []) == set(getter())
+        for key, getter in (
+            ("selected_gold_export_strategies", host._get_selected_gold_export_strategy_buckets),
+            ("selected_gold_export_sources", host._get_selected_gold_export_source_buckets),
+        )
+    )
+    current = bool(
+        saved and summary.get("gold_dataset_valid") is True and readiness.get("ok")
+        and fingerprint and fingerprint == readiness.get("gold_source_contract_sha256")
+        and scope_matches
+        and ("total_count" not in summary or summary["total_count"] == context.get("plate_count"))
+        and (path / "data.yaml").is_file() and (path / "metadata_manifest.json").is_file()
+    )
+    return dict(summary=summary, path=path, saved=saved, current=current)
+
+
+def open_current_export_in_z4(host) -> bool:
+    """Pass the source dataset to the existing Z4/PZ1 importer, without creating a split."""
+    context = host._get_active_preview_context()
+    readiness = host._get_step3_yolo_export_readiness_snapshot()
+    export = _free_export_state(host, readiness, context)
+    if not export["current"]:
+        refresh_free_pz3_view(host)
+        host.pz3_export_result.configure(text="Materiał lub zapisany zbiór zmienił się. Utwórz zbiór ponownie przed przejściem do Z4.")
+        return False
+    try:
+        from .z3_goldpack_ui import validate_gold_export_artifact_contract
+        check = validate_gold_export_artifact_contract(export["path"], readiness)
+        if not check.get("ok"):
+            raise ValueError(check.get("message") or "Zapisany zbiór nie przeszedł kontroli. Utwórz go ponownie.")
+        loader = getattr(host.app, "_ensure_tab_loaded", None)
+        training = loader("training", select=False) if callable(loader) else host.app.tabs.get("training")
+        if training is None:
+            raise ValueError("Nie udało się otworzyć Z4. Otwórz zakładkę Z4 i ponów przejście.")
+        active = training._get_active_step4_operation_label()
+        if active:
+            raise ValueError(f"W Z4 trwa {active}. Poczekaj na zakończenie i ponów przejście.")
+        validation = training._validate_char_yolo_split_source(source_raw=export["path"])
+        if not validation.get("ok"):
+            raise ValueError(validation.get("message") or "Z4 nie potwierdził poprawności źródłowego zbioru.")
+        training._set_step4_dataset_mode("char", show_locked_message=False)
+        if training._get_selected_training_target() != "char":
+            raise ValueError("Z4 pozostaje w innym torze projektu. Wybierz tor znaków przed przekazaniem zbioru.")
+        training.split_src_var.set(str(export["path"]))
+        training._refresh_dataset_split_cta_state()
+        training.main_nb.select(training.tab_dataset)
+        host.app.select_tab("training")
+        return True
+    except Exception as exc:
+        logger.warning("Nie przekazano zbioru PZ3 do Z4: %s", exc)
+        host.pz3_export_result.configure(text=f"Nie przekazano zbioru do Z4. {exc}")
+        return False
+
+
+def refresh_free_pz3_view(host):
+    """Present the existing export contract without changing eligibility or export actions."""
+    if not hasattr(host, "pz3_scope_toggle"):
+        if hasattr(host, "btn_finish_step3") and not _in_campaign_step3_context(host):
+            _install_free_pz3_view(host)
+        return
+    campaign = _in_campaign_step3_context(host)
+    if campaign == bool(getattr(host, "_free_pz3_active", False)):
+        from .z3_shared_ui import restore_z3_presentation
+        host._free_pz3_active = not campaign
+        restore_z3_presentation(host._project_pz3_presentation if campaign else host._free_pz3_presentation)
+        if campaign:
+            host.main_nb.tab(host.tab_dataset, text="[PZ3] Tworzenie zbioru znaków")
+            for widget in (host.pz3_scope_toggle, host.pz3_cvat_toggle, host.pz3_compact_summary,
+                           host.pz3_export_result, host.pz3_more_exports):
+                widget.pack_forget() if widget.winfo_manager() == 'pack' else widget.grid_remove()
+            host.pz3_status_shell.master.grid_columnconfigure(1, minsize=330, weight=0)
+            host._refresh_pz3_dataset_mode_ui()
+            host._refresh_pz3_cards_ui()
+    if campaign:
+        return
+    host.main_nb.tab(host.tab_dataset, text="[PZ3] Tworzenie zbioru znaków")
+    context = host._get_active_preview_context()
+    available = bool(context.get("ready"))
+    readiness = host._get_step3_yolo_export_readiness_snapshot() if available else {}
+    total = int(context.get("plate_count", 0) or 0)
+    selected = int(readiness.get("selected_plate_count", 0) or 0)
+    omitted = str(total - selected) if selected <= total else "brak danych do ustalenia"
+    valid = bool(readiness.get("ok"))
+    export = _free_export_state(host, readiness, context)
+    cvat_open = available and bool(getattr(host, "_free_pz3_cvat_open", False))
+    for name in ("pz3_flow_lbl", "cvat_option2_title_lbl",
+                 "cvat_option2_desc_lbl", "_pz3_dataset_source_lf", "pz3_goldpack_step_title_lbl",
+                 "pz3_goldpack_step_desc_lbl",
+                 "pz3_dataset_action_hint_lbl", "pz3_optional_cvat_intro_lbl", "review_intro_lbl",
+                 "cvat_import_desc_lbl", "cvat_import_title_lbl"):
+        widget = getattr(host, name, None)
+        if widget is not None:
+            widget.pack_forget()
+    host.pz3_status_shell.grid()
+    host.pz3_status_shell.master.grid_columnconfigure(1, minsize=330, weight=0)
+    host.dataset_intro_lbl.configure(text="Sprawdź przygotowany materiał i utwórz zbiór znaków. Podział danych oraz trening przygotujesz w Z4.")
+    host.dataset_intro_lbl.pack(fill=tk.X, pady=(6, 12))
+    host.dataset_export_title_lbl.configure(text="Przygotowany materiał")
+    host.dataset_export_title_lbl.pack(fill=tk.X, before=host.pz3_compact_summary)
+    host.pz3_nav_actions_frame.pack_forget()
+    host.btn_char_classifier_export.grid_remove()
+    host.btn_yolo_gold_export.configure(
+        text="Przejdź do Z4" if export["current"] else "Utwórz zbiór znaków",
+        command=(lambda: open_current_export_in_z4(host)) if export["current"] else host._run_yolo_gold_export,
+        state="normal" if valid else "disabled")
+    host.btn_yolo_gold_export.grid_configure(columnspan=1, sticky="w", padx=(0, 12))
+    host.pz3_more_exports_menu.entryconfigure(0, state=str(host.btn_char_classifier_export.cget("state")))
+    host.pz3_more_exports_menu.entryconfigure(1, state="normal" if export["current"] else "disabled")
+    host.pz3_export_actions.columnconfigure(0, weight=0)
+    host.pz3_export_actions.columnconfigure(1, weight=1)
+    host.pz3_more_exports.grid(row=0, column=1, sticky="w")
+    if available:
+        message = f"Tablice: {total}  ·  gotowe do eksportu: {selected}  ·  pominięte: {omitted}."
+        if not valid:
+            message += "\n" + str(readiness.get("message") or "Sprawdź i zatwierdź tablice w PZ2.")
+        host.btn_back_to_detect.configure(text="Sprawdź tablice w PZ2", command=host.back_to_substep_2)
+    else:
+        message = str(context.get("message") or "Brak tablic. Przygotuj materiał w PZ1.")
+        host.btn_back_to_detect.configure(text="Przygotuj tablice w PZ1", command=lambda: host._select_subtab(host.tab_extract))
+    host.pz3_compact_summary.configure(text=message)
+    _show_packed(host.pz3_primary_dataset_action_shell, available, fill=tk.X, pady=(14, 14), after=host.pz3_compact_summary)
+    host.pz3_export_step_title_lbl.configure(text="Zbiór przygotowany" if export["current"] else "Utwórz zbiór znaków")
+    host.pz3_export_step_title_lbl.pack(fill=tk.X, before=host.pz3_export_actions)
+    host.pz3_export_step_desc_lbl.configure(text="Przekaż utworzony zbiór do przygotowania treningu w Z4." if export["current"] else "Do zbioru trafią zatwierdzone tablice z poprawnymi anotacjami znaków.")
+    host.pz3_export_step_desc_lbl.pack(fill=tk.X, pady=(4, 0), before=host.pz3_export_actions)
+    _show_packed(host.pz3_scope_toggle, available, fill=tk.X, pady=(2, 8), before=host.pz3_export_result)
+    _show_packed(host.pz3_dataset_grid, available, fill=tk.X, pady=(0, 8), after=host.pz3_scope_toggle)
+    if available:
+        host._refresh_gold_export_filter_labels()
+        host._refresh_gold_export_source_labels()
+        host._refresh_gold_export_scope_label()
+        strategy_labels = {
+            "ocr_exact": "OCR — pełna zgodność tekstu",
+            "yolo_exact": "YOLO — pełna zgodność tekstu",
+            "ocr_yolo_rescue": "OCR uzupełniony przez YOLO",
+            "yolo_box_ocr": "Ramki YOLO, znaki OCR",
+            "other_perfect": "Ręczne / pozostałe zatwierdzone",
+        }
+        for row in host.gold_export_filter_rows:
+            row["label"].configure(text=strategy_labels.get(row["bucket_key"], row["base_label"]))
+        host.gold_export_sources_title_lbl.configure(text="Pochodzenie anotacji")
+    _show_packed(host.pz3_optional_cvat_lf, available, fill=tk.X, pady=(8, 12), before=host.pz3_export_result)
+    host.pz3_cvat_toggle.configure(text="Ukryj eksport i import" if cvat_open else "Pokaż eksport i import")
+    host.pz3_cvat_toggle.pack(in_=host.pz3_optional_cvat_lf, anchor=tk.W, fill=tk.NONE, expand=False,
+                            pady=(0, 8), before=host.gold_export_sources_import_host)
+    for card in (host._pz3_review_card, host._pz3_cvat_import_card):
+        card["frame"].pack_forget()
+    _show_packed(host.pz3_cvat_section, cvat_open, fill=tk.X, after=host.pz3_cvat_toggle)
+    _show_packed(host.pz3_cvat_import_section, cvat_open, fill=tk.X)
+    host.cvat_option1_title_lbl.pack_forget()
+    host.cvat_option1_desc_lbl.configure(text="Wyślij tablice do CVAT, popraw ramki znaków, a następnie wczytaj poprawiony XML poniżej.")
+    host.cvat_import_target_hint_lbl.configure(text="Wczytaj poprawki znaków dla tych samych tablic. XML anotacji całych fotografii nie jest zgodny z tym importem.")
+    host.btn_cvat_export.configure(text="Eksportuj tablice do CVAT")
+    host.btn_cvat_import.configure(text="Wczytaj poprawki z CVAT")
+    host.cvat_export_state_lbl.pack_forget()
+    # Native status details retain technical diagnostics; the operator sees errors immediately.
+    status = host._get_step3_pz3_status_panel_view_model()
+    problems = [r.text for r in (status.export_row, status.import_row) if r.tone == "error"]
+    summary, path, saved = export["summary"], str(export["path"] or ""), export["saved"]
+    result = ""
+    if saved:
+        current = export["current"]
+        checked = summary.get("gold_dataset_valid") is True
+        result = ("Utworzony zbiór" if checked and current else "Zapisany wcześniej zbiór")
+        result += f": {summary.get('exportable_plate_count', 'brak danych')} tablic, {summary.get('exportable_char_count', 'brak danych')} znaków.\n{path}"
+        if not current:
+            result += "\nMateriał lub zakres eksportu zmienił się od tego zapisu. Utwórz zbiór ponownie, aby uwzględnić zmiany."
+        if not checked:
+            result += "\n" + str(summary.get("gold_dataset_validation_message") or "Brak potwierdzenia poprawności zapisanego zbioru.")
+    if problems:
+        result += ("\n" if result else "") + "\n".join(problems)
+    host.pz3_export_result.configure(text=result)
+    # The sidebar reports this material and this export, never a campaign checkpoint.
+    if saved and not problems:
+        host._set_inline_status_label_state(host.dataset_console,
+            text=("Utworzony zbiór: " if export["current"] else "Poprzedni zbiór: ") + Path(path).name,
+            tone="success" if export["current"] else "muted", emphasis=False)
+        host._set_inline_status_label_state(host.export_console,
+            text="Zapisany zbiór odpowiada bieżącemu materiałowi i zakresowi." if export["current"] else "Materiał lub zakres różni się od poprzedniego eksportu. Utwórz zbiór ponownie.",
+            tone="success" if export["current"] else "warning", emphasis=False)
+    elif not saved and valid and not problems:
+        host._set_inline_status_label_state(host.dataset_console,
+            text="Zbiór nie został jeszcze utworzony z tego materiału.", tone="muted", emphasis=False)
+        host._set_inline_status_label_state(host.export_console,
+            text="Utwórz zbiór znaków z zatwierdzonych tablic.", tone="muted", emphasis=False)
+    if valid and not problems:
+        host._set_inline_status_label_state(host.readiness_console,
+            text="Zbiór gotowy do przekazania do Z4." if export["current"] else f"Do eksportu: {selected} tablic. Pominięte: {omitted}.",
+            tone="success", emphasis=False)
+
+
+def _install_free_pz3_view(host):
+    if _in_campaign_step3_context(host) or hasattr(host, "pz3_scope_toggle"):
+        return
+    from .z3_shared_ui import capture_z3_presentation
+    host._project_pz3_presentation = capture_z3_presentation(host.pz3_export_shell.master)
+    host._free_pz3_active = True
+    parent = host.pz3_dataset_section
+    host.dataset_title_lbl.configure(text="PZ3: zbiór znaków")
+    host.pz3_compact_summary = ttk.Label(parent, justify=tk.LEFT, wraplength=900)
+    host.pz3_compact_summary.pack(fill=tk.X, before=host.dataset_export_title_lbl)
+    host.pz3_scope_toggle = SectionHeaderLabel(parent, host.app, text="Zakres i pochodzenie danych")
+    host.pz3_scope_toggle.pack(fill=tk.X)
+    host.pz3_cvat_toggle = ttk.Button(parent, text="Korekta w CVAT — eksport i import", command=lambda: toggle("cvat"))
+    host.pz3_cvat_toggle.pack(fill=tk.X)
+    host.pz3_export_result = ttk.Label(parent, justify=tk.LEFT, wraplength=900)
+    host.pz3_export_result.pack(fill=tk.X, pady=(12, 0))
+    host.pz3_more_exports_menu = tk.Menu(host.pz3_export_actions, tearoff=False)
+    host.pz3_more_exports_menu.add_command(label="Utwórz zbiór pojedynczych znaków…", command=host.btn_char_classifier_export.invoke)
+    host.pz3_more_exports_menu.add_command(label="Utwórz zbiór znaków ponownie…", command=host._run_yolo_gold_export)
+    host.pz3_more_exports = ttk.Menubutton(host.pz3_export_actions, text="Dodatkowy eksport", menu=host.pz3_more_exports_menu)
+    host.pz3_optional_cvat_lf.configure(text=" Korekta anotacji w CVAT ")
+    host.pz3_cvat_export_fields.configure(text=" Tablice do poprawy ")
+    host._pz3_content_max_width = 1100
+    for label in (host.pz3_compact_summary, host.pz3_export_result):
+        parent.bind("<Configure>", lambda e, w=label: w.configure(wraplength=max(240, e.width - 24)), add="+")
+
+    def toggle(section):
+        key = f"_free_pz3_{section}_open"
+        setattr(host, key, not bool(getattr(host, key, False)))
+        refresh_free_pz3_view(host)
+
+    refresh_free_pz3_view(host)
+    host._free_pz3_presentation = capture_z3_presentation(host.pz3_export_shell.master)
 
 
 def pick_file(host, var) -> None:
@@ -47,8 +289,8 @@ def get_active_preview_context(host) -> dict:
             "ready": False,
             "reason": "missing_preview",
             "message": (
-                "Brak aktywnego wyniku wyodrębniania tablic. Wróć do [Z3]/[PZ1], użyj „Wyodrębnij tablice”, "
-                "a potem przejdź do [PZ2]. PZ2 korzysta z wyniku przygotowanego w PZ1."
+                "Brak wyodrębnionych tablic. Wybierz źródło i przygotuj tablice w PZ1, "
+                "a następnie sprawdź znaki w PZ2."
             ),
             "preview_dir": None,
             "meta_path": None,
@@ -120,6 +362,13 @@ def refresh_preview_bound_action_states(host) -> None:
     context = host._get_active_preview_context()
     preview_ready = bool(context.get("ready"))
     button_state = "normal" if preview_ready else "disabled"
+    from .z3_paths import _in_campaign_step3_context
+    back=getattr(host,'btn_back_to_detect',None)
+    if back is not None:
+        if not preview_ready and not _in_campaign_step3_context(host):
+            back.configure(text='Przygotuj tablice w PZ1',command=lambda:host._select_subtab(host.tab_extract))
+        else:
+            back.configure(text='Popraw anotacje w PZ2',command=host.back_to_substep_2)
 
     for attr_name in ("btn_cvat_export", "btn_cvat_import"):
         host._set_widget_state(getattr(host, attr_name, None), button_state)
@@ -1013,97 +1262,6 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
     self._set_inline_status_label_state(self.pz3_source_next_status_lbl, tone="muted", emphasis=False)
     ensure_wrap(self.pz3_source_next_status_lbl, dataset_source_lf, padding=28, min_wrap=280)
 
-    dataset_source_cards = ttk.Frame(dataset_source_lf, style="Panel.TFrame")
-    self._pz3_dataset_source_cards = dataset_source_cards
-    dataset_source_cards.grid_rowconfigure(0, weight=1)
-    dataset_source_cards.grid_columnconfigure(0, weight=1)
-    dataset_source_cards.grid_columnconfigure(1, weight=1)
-
-    dataset_source_perfect_card = make_pz3_card(
-        dataset_source_cards,
-        "PZ2",
-        "Materiał z PZ2",
-        "Źródłem są wyodrębnione tablice, które zostały sprawdzone i zatwierdzone.",
-        clickable=True,
-    )
-    self._pz3_dataset_source_perfect_card = dataset_source_perfect_card
-    dataset_source_perfect_card["frame"].grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-
-    dataset_source_existing_card = make_pz3_card(
-        dataset_source_cards,
-        "Z4",
-        "Warianty w Z4",
-        "Gotowe datasety i ich warianty wybierzesz w Z4.",
-        clickable=True,
-    )
-    self._pz3_dataset_source_existing_card = dataset_source_existing_card
-    dataset_source_existing_card["frame"].grid(row=0, column=1, sticky="nsew", padx=(6, 0))
-
-    self.pz3_existing_dataset_panel = ttk.Frame(dataset_source_lf, style="Panel.TFrame")
-
-    self.pz3_existing_dataset_title_lbl = tk.Label(
-        self.pz3_existing_dataset_panel,
-        text="Warianty datasetu obsługuje Z4",
-        anchor="w",
-        justify=tk.LEFT,
-        bd=0,
-        highlightthickness=0,
-    )
-    self.pz3_existing_dataset_title_lbl.pack(anchor=tk.W, fill=tk.X)
-    self._set_inline_status_label_state(self.pz3_existing_dataset_title_lbl, tone="default", emphasis=False)
-
-    self.pz3_existing_dataset_desc_lbl = tk.Label(
-        self.pz3_existing_dataset_panel,
-        text="PZ3 tworzy tylko źródłowy dataset znaków. Warianty treningowe i split obsługuje Z4.",
-        wraplength=900,
-        justify=tk.LEFT,
-        anchor="w",
-        bd=0,
-        highlightthickness=0,
-    )
-    self.pz3_existing_dataset_desc_lbl.pack(anchor=tk.W, fill=tk.X, pady=(4, 8))
-    self._set_inline_status_label_state(self.pz3_existing_dataset_desc_lbl, tone="muted", emphasis=False)
-    ensure_wrap(self.pz3_existing_dataset_desc_lbl, self.pz3_existing_dataset_panel, padding=28, min_wrap=260)
-
-    existing_dataset_row = ttk.Frame(self.pz3_existing_dataset_panel, style="Panel.TFrame")
-    existing_dataset_row.pack(fill=tk.X)
-    existing_dataset_row.columnconfigure(0, weight=1)
-
-    self.pz3_existing_dataset_entry = ttk.Entry(
-        existing_dataset_row,
-        textvariable=self.pz3_existing_dataset_var,
-    )
-    self.pz3_existing_dataset_entry.grid(row=0, column=0, sticky="ew")
-
-    self.pz3_existing_dataset_pick_btn = ttk.Button(
-        existing_dataset_row,
-        text="Wybierz",
-        command=self._pick_pz3_existing_dataset_dir,
-        style="WorkflowCard.TButton",
-    )
-    self.pz3_existing_dataset_pick_btn.grid(row=0, column=1, sticky="e", padx=(6, 0))
-
-    self.pz3_existing_dataset_project_btn = ttk.Button(
-        existing_dataset_row,
-        text="Ostatni projektowy",
-        command=self._use_preferred_pz3_dataset_dir,
-        style="WorkflowCard.TButton",
-    )
-    self.pz3_existing_dataset_project_btn.grid(row=0, column=2, sticky="e", padx=(6, 0))
-
-    self.pz3_existing_dataset_status_lbl = tk.Label(
-        self.pz3_existing_dataset_panel,
-        text="Przejdź do Z4, jeśli chcesz wybrać gotowy wariant treningowy.",
-        wraplength=900,
-        justify=tk.LEFT,
-        anchor="w",
-        bd=0,
-        highlightthickness=0,
-    )
-    self.pz3_existing_dataset_status_lbl.pack(anchor=tk.W, fill=tk.X, pady=(8, 0))
-    self._set_inline_status_label_state(self.pz3_existing_dataset_status_lbl, tone="muted", emphasis=False)
-    ensure_wrap(self.pz3_existing_dataset_status_lbl, self.pz3_existing_dataset_panel, padding=28, min_wrap=260)
-
     self.pz3_goldpack_step_title_lbl = tk.Label(
         dataset_section,
         text="Zakres zbioru",
@@ -1132,6 +1290,7 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
     ensure_wrap(self.pz3_goldpack_step_desc_lbl, dataset_section, padding=28, min_wrap=260)
 
     dataset_grid = ttk.Frame(dataset_section, style="Panel.TFrame")
+    self.pz3_dataset_grid = dataset_grid
     dataset_grid.pack(fill=tk.X, pady=(0, 14))
     dataset_grid.grid_columnconfigure(0, weight=1)
 
@@ -1143,12 +1302,15 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
     gold_tables_grid.pack(fill=tk.X)
     gold_tables_grid.grid_columnconfigure(0, weight=1)
 
+    status_font = tkfont.nametofont("TkDefaultFont")
+    status_min_width = max(126, max(status_font.measure(text) for text in (
+        "BRAK DANYCH", "W EKSPORCIE", "POMINIĘTE", "WŁĄCZONE", "AUTO / BRAK")) + 28)
     gold_table_columns = (
         {"weight": 0, "minsize": 64, "anchor": "center"},
         {"weight": 6, "minsize": 300, "anchor": "w"},
         {"weight": 1, "minsize": 74, "anchor": "center"},
         {"weight": 1, "minsize": 74, "anchor": "center"},
-        {"weight": 2, "minsize": 126, "anchor": "center"},
+        {"weight": 2, "minsize": status_min_width, "anchor": "center"},
     )
 
     def _configure_gold_table_columns(container):
@@ -1217,7 +1379,8 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
         table.grid(row=2, column=0, sticky="ew")
         table.grid_columnconfigure(0, weight=1)
 
-        header = tk.Frame(table, bg=border, bd=0, highlightthickness=0)
+        header = tk.Frame(table, bg=border, bd=0, highlightthickness=1,
+                          highlightbackground=border, highlightcolor=border)
         header.grid(row=0, column=0, sticky="ew")
         _configure_gold_table_columns(header)
         for idx, header_text in enumerate(headers):
@@ -1225,6 +1388,7 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
             header_lbl = tk.Label(
                 header,
                 text=header_text,
+                width=1,
                 anchor=str(spec.get("anchor", "center")),
                 justify=tk.LEFT,
                 bg=header_bg,
@@ -1306,6 +1470,7 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
         label = tk.Label(
             row,
             text=label_text,
+            width=1,
             anchor="w",
             justify=tk.LEFT,
             bg=row_bg,
@@ -1318,14 +1483,15 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
         )
         label.grid(row=0, column=1, sticky="ew")
 
-        plate_lbl = tk.Label(row, text="0", anchor="center", bg=row_bg, bd=0, highlightthickness=0, padx=6, pady=6, font=summary_font)
+        # Identical grid minima/weights determine every row, not each cell's text.
+        plate_lbl = tk.Label(row, text="0", width=1, anchor="center", bg=row_bg, bd=0, highlightthickness=0, padx=6, pady=6, font=summary_font)
         plate_lbl.grid(row=0, column=2, sticky="ew")
 
-        char_lbl = tk.Label(row, text="0", anchor="center", bg=row_bg, bd=0, highlightthickness=0, padx=6, pady=6, font=summary_font)
+        char_lbl = tk.Label(row, text="0", width=1, anchor="center", bg=row_bg, bd=0, highlightthickness=0, padx=6, pady=6, font=summary_font)
         char_lbl.grid(row=0, column=3, sticky="ew")
 
-        badge = tk.Label(row, text="", anchor="center", bg=row_bg, bd=0, highlightthickness=0, padx=8, pady=3, font=summary_font)
-        badge.grid(row=0, column=4, sticky="ew", padx=(4, 8), pady=5)
+        badge = tk.Label(row, text="", width=1, anchor="center", bg=row_bg, bd=0, highlightthickness=0, padx=8, pady=3, font=summary_font)
+        badge.grid(row=0, column=4, sticky="ew", padx=6, pady=5)
 
         row_info = {
             "kind": "summary" if summary else "check",
@@ -1686,97 +1852,6 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
     self._refresh_pz3_cvat_import_card = _refresh_pz3_cvat_import_card
     _refresh_pz3_cvat_import_card()
 
-    self.gold_export_split_lf = ttk.LabelFrame(dataset_grid, text=" Split train / val / test ", padding=8)
-    self.gold_export_split_lf.grid(row=1, column=0, sticky="ew", pady=(8, 0))
-    self.gold_export_split_lf.grid_remove()
-
-    self.gold_export_split_row = tk.Frame(
-        self.gold_export_split_lf,
-        bd=0,
-        highlightthickness=0,
-        cursor="hand2",
-    )
-    self.gold_export_split_row.pack(anchor=tk.W, fill=tk.X, pady=(0, 8))
-
-    self.gold_export_split_indicator = tk.Canvas(
-        self.gold_export_split_row,
-        width=16,
-        height=16,
-        bd=0,
-        highlightthickness=0,
-        cursor="hand2",
-    )
-    self.gold_export_split_indicator.pack(side=tk.LEFT, padx=(0, 6))
-
-    self.gold_export_split_label = tk.Label(
-        self.gold_export_split_row,
-        text="Wariant treningowy i split przygotujesz w Z4",
-        anchor="w",
-        justify=tk.LEFT,
-        bd=0,
-        highlightthickness=0,
-        cursor="hand2",
-    )
-    self.gold_export_split_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-    def _toggle_gold_export_split(_event=None):
-        try:
-            self.gold_export_split_var.set(not bool(self.gold_export_split_var.get()))
-        except Exception:
-            self.gold_export_split_var.set(False)
-        return "break"
-
-    for widget in (self.gold_export_split_row, self.gold_export_split_indicator, self.gold_export_split_label):
-        widget.bind("<Button-1>", _toggle_gold_export_split)
-
-    self.gold_export_split_row_info = {
-        "kind": "check",
-        "frame": self.gold_export_split_row,
-        "indicator": self.gold_export_split_indicator,
-        "label": self.gold_export_split_label,
-        "selected_getter": lambda: bool(self.gold_export_split_var.get()),
-        "hovered": False,
-    }
-    for widget in (self.gold_export_split_row, self.gold_export_split_indicator, self.gold_export_split_label):
-        widget.bind("<Enter>", lambda _event, info=self.gold_export_split_row_info: self._set_selection_row_hover(info, True))
-        widget.bind("<Leave>", lambda _event, info=self.gold_export_split_row_info: self._set_selection_row_hover(info, False))
-    self._apply_gold_export_split_check_style()
-
-    ratios = ttk.Frame(self.gold_export_split_lf)
-    ratios.pack(fill=tk.X)
-    ratios.columnconfigure(1, weight=1)
-
-    ttk.Label(ratios, text="Train %").grid(row=0, column=0, sticky=tk.W)
-    self.gold_export_train_scale = ttk.Scale(
-        ratios,
-        from_=50,
-        to=90,
-        variable=self.gold_export_train_pct_var,
-        orient=tk.HORIZONTAL,
-    )
-    self.gold_export_train_scale.grid(row=0, column=1, sticky=tk.EW, padx=5)
-    self.gold_export_train_pct_lbl = ttk.Label(ratios, text="80%")
-    self.gold_export_train_pct_lbl.grid(row=0, column=2, sticky=tk.W)
-
-    ttk.Label(ratios, text="Val %").grid(row=1, column=0, sticky=tk.W)
-    self.gold_export_val_scale = ttk.Scale(
-        ratios,
-        from_=5,
-        to=45,
-        variable=self.gold_export_val_pct_var,
-        orient=tk.HORIZONTAL,
-    )
-    self.gold_export_val_scale.grid(row=1, column=1, sticky=tk.EW, padx=5)
-    self.gold_export_val_pct_lbl = ttk.Label(ratios, text="10%")
-    self.gold_export_val_pct_lbl.grid(row=1, column=2, sticky=tk.W)
-
-    ttk.Label(ratios, text="Test %").grid(row=2, column=0, sticky=tk.W)
-    self.gold_export_test_hint_lbl = ttk.Label(ratios, text="liczony automatycznie")
-    self.gold_export_test_hint_lbl.grid(row=2, column=1, sticky=tk.W, padx=5)
-    self.gold_export_test_pct_lbl = ttk.Label(ratios, text="Test: 10%")
-    self.gold_export_test_pct_lbl.grid(row=2, column=2, sticky=tk.W)
-    self._update_gold_export_split_labels()
-
     primary_action_border = blend_hex_colors(palette.get("success", "#2fa36b"), card_border, 0.42)
     primary_action_bg = blend_hex_colors(palette.get("surface_success", panel_alt), panel_bg, 0.72)
     self.pz3_primary_dataset_action_shell = tk.Frame(
@@ -1917,6 +1992,7 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
     ensure_wrap(self.review_intro_lbl, review_section, padding=28, min_wrap=280)
 
     review_pack_lf = ttk.LabelFrame(review_section, text=" Zestaw cropów tablic do poprawy ", padding=8)
+    self.pz3_cvat_export_fields = review_pack_lf
     review_pack_lf.pack(fill=tk.X, pady=(4, 0))
 
     self.cvat_option1_title_lbl = tk.Label(
@@ -1977,25 +2053,10 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
     self._pz3_cvat_expanded = self._pz3_selected_path == "cvat"
     dataset_card_state = {"hovered": False}
     pz3_cvat_card_state = {"hovered": False}
-    dataset_source_card_state = {"perfect_hovered": False, "existing_hovered": False}
     self._pz3_dataset_card_state = dataset_card_state
     self._pz3_cvat_card_state = pz3_cvat_card_state
-    self._pz3_dataset_source_card_state = dataset_source_card_state
 
-    def _refresh_pz3_dataset_source_card(card_info, *, selected: bool, hovered: bool, badge_text: str, title_text: str, desc_text: str):
-        refresh_pz3_dataset_source_card(
-            self,
-            card_info,
-            selected=selected,
-            hovered=hovered,
-            badge_text=badge_text,
-            title_text=title_text,
-            desc_text=desc_text,
-        )
 
-    def _set_pz3_dataset_source_mode(mode: str):
-        set_pz3_dataset_source_mode(self, mode)
-        return "break"
 
     def _refresh_pz3_dataset_mode_ui():
         refresh_pz3_dataset_mode_ui(self)
@@ -2038,14 +2099,6 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
         pz3_cvat_card_state["hovered"] = bool(hovered)
         _refresh_pz3_cvat_card()
 
-    def _set_pz3_dataset_source_hover(key: str, hovered: bool):
-        if bool(getattr(self, "_selection_hover_suppressed", False)):
-            return
-        state_key = f"{key}_hovered"
-        if bool(dataset_source_card_state.get(state_key, False)) == bool(hovered):
-            return
-        dataset_source_card_state[state_key] = bool(hovered)
-        _refresh_pz3_dataset_mode_ui()
 
     for widget in (
         card_dataset.get("frame"),
@@ -2081,40 +2134,6 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
         except Exception:
             pass
 
-    for widget in (
-        dataset_source_perfect_card.get("frame"),
-        dataset_source_perfect_card.get("top_row"),
-        dataset_source_perfect_card.get("badge"),
-        dataset_source_perfect_card.get("state_badge"),
-        dataset_source_perfect_card.get("title"),
-        dataset_source_perfect_card.get("desc"),
-    ):
-        if widget is None:
-            continue
-        try:
-            widget.bind("<Button-1>", lambda _event: _set_pz3_dataset_source_mode("perfect"))
-            widget.bind("<Enter>", lambda _event: _set_pz3_dataset_source_hover("perfect", True))
-            widget.bind("<Leave>", lambda _event: _set_pz3_dataset_source_hover("perfect", False))
-        except Exception:
-            pass
-
-    for widget in (
-        dataset_source_existing_card.get("frame"),
-        dataset_source_existing_card.get("top_row"),
-        dataset_source_existing_card.get("badge"),
-        dataset_source_existing_card.get("state_badge"),
-        dataset_source_existing_card.get("title"),
-        dataset_source_existing_card.get("desc"),
-    ):
-        if widget is None:
-            continue
-        try:
-            widget.bind("<Button-1>", lambda _event: _set_pz3_dataset_source_mode("existing"))
-            widget.bind("<Enter>", lambda _event: _set_pz3_dataset_source_hover("existing", True))
-            widget.bind("<Leave>", lambda _event: _set_pz3_dataset_source_hover("existing", False))
-        except Exception:
-            pass
-
     _refresh_pz3_dataset_mode_ui()
     _refresh_pz3_cvat_section()
 
@@ -2138,8 +2157,6 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
         "pz3_source_preview_status_lbl",
         "pz3_source_pool_status_lbl",
         "pz3_source_next_status_lbl",
-        "pz3_existing_dataset_desc_lbl",
-        "pz3_existing_dataset_status_lbl",
         "pz3_optional_cvat_intro_lbl",
         "pz3_goldpack_step_desc_lbl",
         "gold_export_filters_title_lbl",
@@ -2435,18 +2452,11 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
     HELP.bind_help(self.pz3_source_preview_status_lbl, "t2_pz3_source")
     HELP.bind_help(self.pz3_source_pool_status_lbl, "t2_pz3_source")
     HELP.bind_help(self.pz3_source_next_status_lbl, "t2_pz3_source")
-    HELP.bind_help(self._pz3_dataset_source_perfect_card.get("frame"), "t2_pz3_source")
-    HELP.bind_help(self._pz3_dataset_source_existing_card.get("frame"), "t2_pz3_existing_dataset")
-    HELP.bind_help(self.pz3_existing_dataset_panel, "t2_pz3_existing_dataset")
-    HELP.bind_help(self.pz3_existing_dataset_entry, "t2_pz3_existing_dataset")
-    HELP.bind_help(self.pz3_existing_dataset_pick_btn, "t2_pz3_existing_dataset")
-    HELP.bind_help(self.pz3_existing_dataset_project_btn, "t2_pz3_existing_dataset")
     HELP.bind_help(self.pz3_goldpack_step_title_lbl, "t2_pz3_goldpack")
     HELP.bind_help(self.pz3_goldpack_step_desc_lbl, "t2_pz3_goldpack")
     HELP.bind_help(self.btn_yolo_gold_export, "btn_export_yolo")
     HELP.bind_help(self.btn_char_classifier_export, "btn_export_yolo")
     HELP.bind_help(self.gold_export_goldpack_lf, "btn_export_yolo")
-    HELP.bind_help(self.gold_export_split_lf, "btn_export_yolo")
     HELP.bind_help(btn_import, "btn_import_cvat")
 
     self._bind_scroll_canvas_children(
@@ -2485,6 +2495,8 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
     )
     self.btn_back_to_detect.pack(side=tk.BOTTOM)
     self.btn_back_to_detect.configure(padding=(10, 3), width=max(NAV_BUTTON_WIDTH, 26))
+    # This navigation control is constructed after the first material refresh.
+    refresh_preview_bound_action_states(self)
 
     self.pz3_nav_actions_frame = tk.Frame(
         nav,
@@ -2534,3 +2546,4 @@ def build_cvat_tab(host, parent, nav_button_width, perfect_strategy_labels, gold
         self._update_step3_finish_button_state()
     except Exception:
         pass
+    _install_free_pz3_view(self)

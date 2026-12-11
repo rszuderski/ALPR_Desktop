@@ -13,3 +13,10 @@ torch
 ultralytics
 easyocr
 albumentations
+matplotlib
+jsonschema
+packaging
+psutil
+scipy
+torchvision
+shapely

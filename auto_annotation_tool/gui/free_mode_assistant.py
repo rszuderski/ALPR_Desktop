@@ -284,7 +284,7 @@ FREE_MODE_ASSISTANT_GLOSSARY_ALIASES: dict[str, str] = {
 
 def get_mobile_export_assistant_context() -> dict:
     return {
-        "location": "[Integracje] Eksport mobilny",
+        "location": "[Narzędzia] Eksport mobilny",
         "goal": (
             "Ten ekran eksportuje gotowe checkpointy jako model mobilny lub kompletny pakiet ALPR, "
             "który aplikacja Android może bezpiecznie zaimportować, zwalidować i uruchomić."
@@ -410,7 +410,7 @@ def get_step3_free_mode_assistant_context(host) -> dict:
         }
     if selected_tab == str(getattr(host, "tab_dataset", "")):
         return {
-            "location": "[Z3] Autoanotacja znaków tablic / [PZ3] Integracje i dataset (YOLO)",
+            "location": "[Z3] Autoanotacja znaków tablic / [PZ3] Tworzenie zbioru znaków",
             "goal": "Ta podzakładka domyka pracę nad znakami: zbiera sprawdzone tablice perfect, opcjonalne poprawki CVAT i eksportuje źródłowy dataset znaków do dalszej pracy w Z4.",
             "current": "Eksport PZ3 tworzy artefakt AZ. Ten artefakt jest później wybierany w Z4/PZ1 jako źródło wariantu treningowego MZ.",
             "workflow": (

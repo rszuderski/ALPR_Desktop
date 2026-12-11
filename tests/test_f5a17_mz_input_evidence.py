@@ -1,5 +1,6 @@
 """F5A/17: original Android delivery; all writes use private temporary copies."""
 from pathlib import Path
+from _private_test_data import private_test_path
 import copy
 import hashlib
 import json
@@ -12,7 +13,7 @@ from auto_annotation_tool.ranking.mobile_package_experiments import read_mobile_
 from auto_annotation_tool.ranking.mobile_human_review import MobileReviewSession
 from auto_annotation_tool.ranking import mobile_mz_input_evidence as mz
 
-PRODUCER = Path(r'C:\Users\48572\AndroidStudioProjects\ALPR_v1\app\build\f5a16_mz_scope_0a92f7c3')
+PRODUCER = private_test_path('f5a16_mz_scope_0a92f7c3')
 GOOD = ['mz-backend-threw', 'mz-byte-budget', 'mz-float32-nchw', 'mz-float32-nhwc',
         'mz-int8-nchw', 'mz-int8-nhwc', 'mz-interrupted', 'mz-legacy-no-calls',
         'mz-memory-missing', 'mz-negative-source', 'mz-not-run', 'mz-off',

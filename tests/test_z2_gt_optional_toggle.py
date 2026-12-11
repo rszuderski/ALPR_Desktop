@@ -42,4 +42,3 @@ def test_z2_canvas_hides_gt_pack_infrastructure():
     assert "pack_text" not in preview
     assert "pack_box_w" not in preview
     assert "open_gt_pack_manager(self)" not in preview
-

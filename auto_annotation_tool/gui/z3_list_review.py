@@ -250,9 +250,17 @@ def show_context_menu(host, event):
     if old is not None:
         old.destroy()
     menu = host._preview_list_context_menu = tk.Menu(box, tearoff=False)
+    from .resource_list_presentation import show_identity_details
+    menu.add_command(label='Fotografia i SHA-256…',command=lambda:show_identity_details(host,z3=True))
+    menu.add_separator()
     total = len(selected_plate_ids(host))
     busy = bool(getattr(host, "is_processing", False) or getattr(host, "fast_test_running", False))
     state = tk.DISABLED if busy else tk.NORMAL
+    ids=selected_plate_ids(host)
+    if len(ids)==1 and ((host.preview_metadata.get(ids[0]) or {}).get('az_version_conflict') or ((host.preview_metadata.get(ids[0]) or {}).get('annotation_selection') or {}).get('requires_version_selection') or ((host.preview_metadata.get(ids[0]) or {}).get('annotation_selection') or {}).get('active') is False):
+        menu.add_command(label='Wybierz tę wersję AZ (drugą zachowaj jako wykluczoną)', state=state,
+                         command=lambda: choose_external_az_version(host,ids[0]))
+        menu.add_separator()
     menu.add_command(label=f"Zatwierdź zaznaczone ({total})", state=state,
                      command=lambda: run_selected_review_action(host, True))
     menu.add_command(label=f"Cofnij zatwierdzenie ({total})", state=state,
@@ -268,3 +276,30 @@ def show_context_menu(host, event):
     finally:
         menu.grab_release()
     return "break"
+
+
+def choose_external_az_version(host, plate_id):
+    from tkinter import messagebox
+    from .z3_review_runtime import accept_external_character_reference
+    row=host.preview_metadata[plate_id]
+    conflict=row.get('az_version_conflict') or {}
+    candidates=conflict.get('candidates',[])
+    object_selection=row.get('annotation_selection') or {}
+    if object_selection.get('requires_version_selection') or object_selection.get('active') is False:
+        candidates=[k for k,v in host.preview_metadata.items() if (v.get('annotation_selection') or {}).get('object_id')==object_selection.get('object_id') and (object_selection.get('active') is False or (v.get('annotation_selection') or {}).get('requires_version_selection'))]
+    if plate_id not in candidates or not messagebox.askyesno('Wybór wersji AZ',
+        'Zachować wyświetloną wersję ramek? Druga pozostanie w rejestrze jako wykluczona z eksportu.',parent=host.frame):return
+    from ..registry.pz2_revision_registry import choose_external_az_version as choose
+    from ..registry.az_registry import AZRegistry,project_id_from_folder_name
+    from ..campaign_manager import CAMPAIGN
+    from ..config import CONFIG
+    from ..workflow_context import resolve_work_context
+    project=resolve_work_context(host).project
+    folder=CAMPAIGN.state['projects'][project]['folder_name']
+    try:
+        changed=choose(AZRegistry.for_workspace(CONFIG.WORKSPACE_DIR),host.preview_metadata,plate_id,
+            project_id=project_id_from_folder_name(folder))
+    except (ValueError,KeyError) as exc:
+        messagebox.showerror('Wyb?r wersji AZ',str(exc),parent=host.frame);return
+    host.preview_metadata.update(changed)
+    host._persist_preview_metadata(success_message=None,refresh_list=True)

@@ -7,6 +7,8 @@ The owning class delegates to them, which physically reduces tab_annotation.py
 without changing the state model or the public method names used by callbacks.
 """
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import datetime
@@ -145,6 +147,10 @@ YOLO = None
 
 
 def _refresh_free_mode_workflow_ui(self):
+    if bool(getattr(self, '_campaign_deferred_run_restore_in_progress', False)):
+        # Restore finishes with one authoritative refresh. Intermediate layouts
+        # must not parse/count the same run while its worker is still loading it.
+        return
     if getattr(self, "_free_mode_session_restore_in_progress", False) and self._is_free_mode_session_context():
         return
     if bool(getattr(self, "_campaign_step2_transition_in_progress", False)):
@@ -486,7 +492,7 @@ def get_campaign_step2_view_model(self) -> Step2ViewModel:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return result
 
         current_step = int(CAMPAIGN.get_current_step() or 0)
@@ -554,7 +560,7 @@ def get_campaign_step2_view_model(self) -> Step2ViewModel:
         except Exception:
             project_approved_images = 0
             project_approved_plates = 0
-        min_plate_approval_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
+        min_plate_approval_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
         project_has_ready_plate_set = bool(
             project_approved_plates >= int(min_plate_approval_plates)
         )
@@ -682,7 +688,7 @@ def get_campaign_step2_view_model(self) -> Step2ViewModel:
         elif bool(source_state.get("needs_more_tables")):
             source_images = int(source_state.get("images_with_plates", 0) or 0)
             source_plates = int(source_state.get("total_plates", 0) or 0)
-            min_char_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+            min_char_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
             missing_plates = max(0, min_char_plates - source_plates)
             source_run_name = str(source_state.get("run_name", "") or "").strip()
             state = "needs_attention"
@@ -1326,6 +1332,10 @@ def apply_theme(self):
             pass
 
     inline_label_defaults = {
+        "run_title_lbl": ("default", True),
+        "run_intro_lbl": ("muted", False),
+        "approve_context_lbl": ("info", False),
+        "approve_hint_title_lbl": ("default", True),
         "project_paths_info_lbl": ("muted", False),
         "project_paths_rel_lbl": ("muted", False),
         "status_label": ("neutral", True),
@@ -1357,6 +1367,8 @@ def apply_theme(self):
         self._refresh_workflow_step_cards()
     except Exception:
         pass
+    if not self._is_free_mode_session_context():
+        self._refresh_step2_action_states()
 
 def _merge_pre_run_visible_state_after_auto(self, run_dir: Path) -> int:
     visible_state = dict(getattr(self, "_campaign_auto_pre_run_visible_state", {}) or {})
@@ -1998,6 +2010,7 @@ def _render_compact_info_table(
     border = palette.get("border", "#3a3a3a")
     layout_rows = []
     label_signature = tuple(label for label, _value, _tone in normalized_rows)
+    theme_signature = tuple(palette.get(key) for key in ('panel','panel_alt','border','fg','muted','info','success','warning'))
 
     def _sync_table_wrap(_event=None):
         try:
@@ -2011,6 +2024,13 @@ def _render_compact_info_table(
         # gate summaries. Bound BOTH columns so long values cannot widen a row.
         usable_width = max(2, host_width - 2)
         value_width = min(148, int(usable_width * .46))
+        import tkinter.font as tkfont
+        current_rows = (getattr(host, "_compact_table_cache", None) or {}).get("layout_rows", [])
+        for row_widgets in current_rows:
+            label = row_widgets[0]
+            font = tkfont.Font(root=host, font=label.cget('font'))
+            longest = max((font.measure(word) for word in str(label.cget('text')).split()), default=0)
+            value_width = min(value_width, max(40, usable_width - longest - 18))
         widths = (usable_width - value_width, value_width)
         for row_widgets in (getattr(host, "_compact_table_cache", None) or {}).get("layout_rows", []):
             for column, (widget, column_width) in enumerate(zip(row_widgets, widths)):
@@ -2025,6 +2045,7 @@ def _render_compact_info_table(
         reuse_existing
         and isinstance(cache, dict)
         and tuple(cache.get("labels") or ()) == label_signature
+        and cache.get('theme') == theme_signature
         and len(list(cache.get("rows") or [])) == len(normalized_rows)
     ):
         try:
@@ -2163,7 +2184,7 @@ def _render_compact_info_table(
         pass
     try:
         setattr(host, "_compact_table_cache", {
-            "labels": label_signature, "rows": cache_rows, "layout_rows": layout_rows,
+            "labels": label_signature, "rows": cache_rows, "layout_rows": layout_rows, "theme": theme_signature,
         })
     except Exception:
         pass
@@ -2174,6 +2195,7 @@ def _render_compact_info_table(
 
 def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool = False) -> bool:
     if not self._should_show_free_mode_manual_right_panel():
+        if getattr(self,"training_actions_frame",None):self.training_actions_frame.pack_forget()
         try:
             self.approve_context_var.set("")
         except Exception:
@@ -2206,6 +2228,15 @@ def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool =
 
     state = self._build_z2_free_export_status_state()
     run_dir = state.get("run_dir")
+    actions=getattr(self,'training_actions_frame',None)
+    if actions is not None:
+        if run_dir:
+            actions.pack(side=tk.BOTTOM,fill=tk.X,before=self.right_scroll_shell)
+            for button in (self.training_actions_mt,self.training_actions_mz):
+                button.configure(state=tk.NORMAL if state.get('dataset_ready') and not self.is_processing else tk.DISABLED)
+            self.training_actions_xml.configure(state=tk.NORMAL if state.get('annotation_ready') and not self.is_processing else tk.DISABLED)
+        else:actions.pack_forget()
+
     approved_images = int(state.get("approved_images", 0) or 0)
     approved_plates = int(state.get("approved_plates", 0) or 0)
     total_plates = int(state.get("total_plates", 0) or 0)
@@ -2233,51 +2264,13 @@ def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool =
         route = ""
 
     show_context_box = True
-    if run_dir is None:
-        if route == "auto":
-            context_text = (
-                "Najpierw wskaż katalog obrazów i uruchom autoanotację. "
-                "Po utworzeniu runu Z2 pokaże tutaj liczniki, status pozycji [OK] "
-                "oraz możliwości eksportu lub wyodrębniania tablic."
-            )
-        else:
-            context_text = (
-                "Najpierw utwórz XML anotacji. Dopiero wtedy Z2 będzie miało run, "
-                "który można później wyodrębniać albo eksportować jako dataset tablic."
-            )
-    else:
-        run_label = "autoanotacji" if route == "auto" else "anotacji"
-
-    if run_dir is None:
-        pass
-    elif annotation_ready and not has_any_ok:
-        context_text = (
-            f"Run {run_label} ma zapisane anotacje tablic.\n"
-            "Eksport anotacji XML jest dostępny bez statusu [OK]. Dataset YOLO Pose i wyodrębnianie tablic "
-            f"wymagają minimum {dataset_min_approved_plates} tablic [OK]; brakuje jeszcze {dataset_missing_approved_plates}."
-        )
-    elif annotation_ready and not dataset_ready:
-        context_text = (
-            f"Run {run_label} ma zapisane anotacje tablic i co najmniej jedną pozycję [OK].\n"
-            f"Do eksportu datasetu YOLO Pose brakuje jeszcze {dataset_missing_approved_plates} "
-            f"tablic [OK] z wymaganego minimum {dataset_min_approved_plates}."
-        )
-    elif ready:
-        context_text = (
-            f"Run {run_label} jest gotowy.\n"
-            f"Zatwierdzone [OK]: {approved_images} obrazów / {approved_plates} tablic.\n"
-            "Możesz eksportować dataset YOLO Pose ze splitem albo pakiet anotacji XML bez splitu."
-        )
-    else:
-        context_text = (
-            f"Run {run_label} jest aktywny.\n"
-            f"Zapisane anotacje: {images_with_plates} obrazów / {int(total_plates or 0)} tablic. "
-            "Poniżej rozdzielono eksport anotacji XML i dataset YOLO Pose."
-        )
-
+    context_text = ("Otwórz fotografie i oznacz tablice." if run_dir is None else
+        f"Zapisane anotacje: {images_with_plates} fotografii, {total_plates} tablic.\n"
+        f"Zatwierdzone OK: {approved_images} fotografii, {approved_plates} tablic.\n"
+        "OK dotyczy anotacji treningowych; nie potwierdza kompletności tekstowego GT.")
     status_tone = "success" if run_dir is not None else "info"
     try:
-        self.approve_btn_row.configure(text=(" Status pracy Z2 " if run_dir is None else " Status runu anotacji "))
+        self.approve_btn_row.configure(text=(" Status pracy Z2 " if run_dir is None else " Status anotacji "))
     except Exception:
         pass
     try:
@@ -2293,12 +2286,10 @@ def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool =
         dataset_rows = [
             ("Pozycje [OK]", f"{approved_images} obrazów / {approved_plates} tablic", "success" if dataset_gate_ready else "warning"),
             (
-                "Status bramki",
-                "OTWARTA" if dataset_gate_ready else "ZAMKNIĘTA",
+                "Materiał Z4 / Z3",
+                "Dostępny" if dataset_gate_ready else "Zatwierdź anotacje",
                 "success" if dataset_ready else "warning",
             ),
-            ("Jakość zbioru", quality_label, quality_tone),
-            ("Progi jakości", quality_ranges, "info"),
         ]
         if not dataset_gate_ready:
             dataset_rows.insert(2, ("Brakuje do minimum", f"{dataset_missing_approved_plates} tablic [OK]", "warning"))
@@ -2311,7 +2302,7 @@ def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool =
             ("Split train/val/test", "nie dotyczy", "muted"),
         ]
     try:
-        self.approve_hint_title_var.set("Dataset YOLO Pose")
+        self.approve_hint_title_var.set("Materiał treningowy")
         self.approve_gate_hint_var.set("")
         self._render_compact_info_table(
             getattr(self, "approve_hint_table_frame", None),
@@ -2339,7 +2330,7 @@ def _refresh_free_mode_manual_right_panel(self, *, reuse_existing_tables: bool =
     except Exception:
         pass
     try:
-        self.approve_breakdown_title_var.set("Anotacje XML bez datasetu")
+        self.approve_breakdown_title_var.set("Przenoszenie anotacji")
         self.approve_breakdown_var.set("")
         for widget_name in ("approve_breakdown_lbl", "approve_breakdown_canvas"):
             widget = getattr(self, widget_name, None)
@@ -3140,7 +3131,7 @@ def _apply_main_pane_layout(self, *, force_defaults: bool = False):
             except Exception:
                 current_left = left_min
 
-            default_left = min(max_left, max(left_min, min(int(total_width * 0.26), 336)))
+            default_left = min(max_left, max(left_min, min(int(total_width * 0.34), 640)))
             desired_left = (
                 default_left
                 if force_defaults or not self._main_pane_layout_initialized
@@ -3171,7 +3162,7 @@ def _apply_main_pane_layout(self, *, force_defaults: bool = False):
         except Exception:
             current_second = max(left_min + center_min, total_width - right_min)
 
-        default_left = min(max_left, max(left_min, min(int(total_width * 0.20), 304)))
+        default_left = min(max_left, max(left_min, min(int(total_width * 0.34), 640)))
         default_right_width = max(right_min, min(int(total_width * 0.16), 280))
         default_second = max(default_left + center_min, total_width - default_right_width)
         default_second = min(default_second, max_second)

@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import hashlib
 import json
@@ -13,6 +15,7 @@ from tkinter import messagebox
 
 from .z3_gt_contract import revision_ids_from_data
 from .z3_gt_box_policy import plate_gt
+from ..plate_ground_truth import trusted_character_gt
 from .z3_metadata_cache import mark_preview_metadata_changed
 
 REVIEW_SCHEMA = "alpr.pz2.review.v1"
@@ -86,11 +89,17 @@ def review_approval_is_current(data: dict | None) -> bool:
     if not isinstance(data, dict):
         return False
 
+    if external_character_reference_is_current(data):
+        return True
+
     state = data.get("review_state")
     if not isinstance(state, dict):
         return False
     if str(state.get("status", "") or "").strip().lower() != REVIEW_APPROVED:
         return False
+
+    if retained_character_approval_is_current(data):
+        return state.get("approved_reference") == build_review_reference_snapshot(data)
 
     # GOLD/perfect wymaga jawnego GT. Sam REVIEW=approved nie może
     # podtrzymywać zatwierdzenia, jeśli GT nie istnieje albo zostało usunięte.
@@ -102,6 +111,73 @@ def review_approval_is_current(data: dict | None) -> bool:
         return False
 
     return approved_reference == build_review_reference_snapshot(data)
+
+
+def retained_character_digest(data: dict) -> str:
+    records = [(str(c.get("character", "")), [round(float(v), 6) for v in c.get("bbox", [])], int(c.get("reading_row", c.get("row", 1)) or 1)) for c in data.get("characters", [])]
+    return hashlib.sha256(json.dumps(records, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def external_character_digest(data):
+    # Detection references are independent of inferred OCR reading order/layout.
+    records = sorted((str(c.get('character','')), tuple(round(float(v),6) for v in c.get('bbox',[]))) for c in data.get('characters',[]))
+    return hashlib.sha256(json.dumps(records,separators=(',',':')).encode()).hexdigest()
+
+
+def external_geometry_digest(data):
+    trace=data.get('image_preparation') or {}
+    if not isinstance(trace,dict):trace={}
+    geometry=[data.get('source_geometry_hash'),trace.get('source_to_crop'),
+              data.get('plate_image_width'),data.get('plate_image_height')]
+    return hashlib.sha256(json.dumps(geometry,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+def accept_external_character_reference(data: dict, *, revision_id: str, payload_sha256: str, provider: str) -> None:
+    """Accept character references, without claiming human GOLD or full OCR GT."""
+    data['review_state'] = dict(schema=REVIEW_SCHEMA, status=REVIEW_APPROVED,
+        source='accepted_external_reference', human_edited=False, approved_at=None,
+        character_reference=dict(provider=provider, az_revision_id=revision_id,
+            payload_sha256=payload_sha256, crop_identity_sha256=data.get('crop_identity_sha256'),
+            geometry_sha256=external_geometry_digest(data),
+            characters_sha256=external_character_digest(data)))
+    data['status'] = 'perfect'
+    data.setdefault('gold_state', {}).update(approved=False, candidate=False)
+
+
+def external_character_reference_is_current(data: dict | None) -> bool:
+    if not isinstance(data, dict) or data.get('az_version_conflict'):
+        return False
+    state = data.get('review_state') or {}
+    proof = state.get('character_reference') or {}
+    if state.get('source') != 'accepted_external_reference' or state.get('status') != REVIEW_APPROVED:
+        return False
+    if not (proof.get('az_revision_id') and proof.get('payload_sha256') and data.get('crop_identity_sha256')):
+        return False
+    if (data.get('gold_state') or {}).get('excluded'):
+        return False
+    try:
+        width, height = float(data['plate_image_width']), float(data['plate_image_height'])
+        chars = data.get('characters') or []
+        if not chars or width <= 0 or height <= 0:
+            return False
+        for char in chars:
+            x1,y1,x2,y2 = map(float,char['bbox'])
+            if char.get('character') not in '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ' or not all(map(math.isfinite,(x1,y1,x2,y2))) or not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
+                return False
+        return (proof['crop_identity_sha256'] == data['crop_identity_sha256']
+                and proof.get('geometry_sha256') == external_geometry_digest(data)
+                and proof['characters_sha256'] == external_character_digest(data))
+    except (KeyError,ValueError,TypeError):
+        return False
+
+
+def retained_character_approval_is_current(data: dict) -> bool:
+    """Retain verified historical AZ approval without inventing full-plate OCR GT."""
+    state = data.get("review_state") or {}
+    proof = state.get("retained_character_approval") or {}
+    return bool(state.get("source") == "retained_historical_az" and proof.get("az_revision_id")
+                and proof.get("crop_identity_sha256") == data.get("crop_identity_sha256")
+                and proof.get("characters_sha256") == retained_character_digest(data))
 
 
 def reconcile_review_approval(data: dict | None) -> bool:
@@ -167,6 +243,8 @@ def reconcile_review_gold_integrity(data: dict | None) -> bool:
         changed = True
 
     if review_status == REVIEW_APPROVED:
+        if external_character_reference_is_current(data):
+            return changed
         if not review_approval_is_current(data):
             return bool(reconcile_review_approval(data) or changed)
 
@@ -299,7 +377,7 @@ def _persist_review_az_revision_best_effort(
         project_id = None
         iteration_num = None
         active_project = str(
-            CAMPAIGN.get_active_project_name() or ""
+            resolve_work_context(host).project or ""
         ).strip()
         in_campaign = bool(
             getattr(host, "_step3_linear_mode", False)
@@ -403,6 +481,7 @@ def reopen_review_gold(
         and bool(gold_state.get("approved", False))
         and str(data.get("status", "") or "").strip().lower() == "perfect"
     )
+    approved = approved or external_character_reference_is_current(data)
     if not approved:
         return {
             "ok": False,
@@ -953,6 +1032,7 @@ def get_review_quality_status(host, data: dict, chars=None) -> str:
         or ""
     ).strip().lower()
     protected_z2_gt = bool(plate_gt(data) and number_source == "manual_z2")
+    protected_z2_gt = protected_z2_gt or trusted_character_gt(data)
 
     if not protected_z2_gt:
         from ..plate_ground_truth import normalize_plate_ground_truth_text
@@ -1026,6 +1106,7 @@ def confirm_review_gold(
         or ""
     ).strip().lower()
     inherited_from_z2 = bool(saved_text and number_source == "manual_z2")
+    inherited_from_z2 = inherited_from_z2 or trusted_character_gt(data)
 
     if saved_text and candidate_text and candidate_text != saved_text:
         # Tylko GT odziedziczone z Z2 jest twardą referencją. Każdy inny

@@ -7,6 +7,8 @@ The owning class delegates to them, which physically reduces tab_annotation.py
 without changing the state model or the public method names used by callbacks.
 """
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import datetime
@@ -93,6 +95,19 @@ from .z2_view_models import Step2CtaViewModel, Step2ViewModel
 from .z2_gt_readiness import build_char_gt_readiness
 from .z2_auto_run_result import remove_vehicle_assistance, merge_completed_view, protected_view_bundle
 from .zoomable_canvas import ZoomableCanvas
+
+
+def _project_at_counter_rows():
+    from ..project_resource_import import project_at_resource_counts
+    try:counts=project_at_resource_counts(CAMPAIGN)
+    except (AttributeError,TypeError,KeyError,OSError):return None
+    if counts is None:return None
+    return [
+        ('Projekt · zdjęcia',str(counts['photographs']),'info'),
+        ('AT przyjęte',f"{counts['AT_accepted_photographs']} zdjęć\n{counts['AT_ready_plates']} tablic",'success'),
+        ('Pełne / częściowe',f"{counts['AT_ready_photographs']} / {counts['AT_partial_photographs']}",'info'),
+        ('Brak / do naprawy',f"{counts['AT_missing']} / {counts['AT_requires_fix']}",'warning'),
+    ]
 from .z2_panel_workflow import (
     _refresh_free_mode_workflow_ui,
     get_campaign_step2_view_model,
@@ -182,7 +197,7 @@ def _ensure_campaign_graph_context_for_z2(self) -> dict:
         return context
 
     try:
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
         current_step = int(CAMPAIGN.get_current_step() or 0)
         iteration_target = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
     except Exception:
@@ -268,13 +283,7 @@ def _build_t06_right_panel_rows(
 
 
 def _resolve_t06_project_name_from_run_dir(run_dir: Path | str | None) -> str:
-    try:
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
-    except Exception:
-        active_project = ""
-    if active_project:
-        return active_project
-
+    # Historical ownership follows the artifact path, never the active GUI project.
     try:
         safe_run_dir = Path(run_dir).resolve() if run_dir is not None else None
     except Exception:
@@ -593,7 +602,7 @@ def _force_render_campaign_graph_t06_right_panel(
         except Exception:
             pass
 
-    required_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+    required_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
     run_dir = _resolve_t06_right_panel_run_dir(self, current_run_dir=current_run_dir)
     xml_exists = bool(run_dir and (Path(run_dir) / "annotations.xml").exists())
     _mark_phase("resolve_run")
@@ -604,6 +613,8 @@ def _force_render_campaign_graph_t06_right_panel(
         run_dir=run_dir,
     )
     rows = list(snapshot.get("rows") or [])
+    project_rows=_project_at_counter_rows()
+    if project_rows is not None:rows=project_rows
     ready = bool(snapshot.get("ready"))
     total_images = int(snapshot.get("total_images", 0) or 0)
     total_plates = int(snapshot.get("total_plates", 0) or 0)
@@ -657,9 +668,7 @@ def _force_render_campaign_graph_t06_right_panel(
 
     gate_label = str(graph_context.get("graph_gate_label") or CHAR_WORK_GATE_DISPLAY_ID).strip()
     intro = (
-        f"Pracujesz w Z2 dla bramki {CHAR_WORK_GATE_DISPLAY_ID}: {gate_label}. "
-        "Dodajesz albo korygujesz tablice, które mają zasilić dalszą pracę nad znakami. "
-        "Pozycje oznaczone jako [OK] czekają na przekazanie; po formalnym powrocie do grafu zasilą źródło Z3 do wyodrębniania tablic."
+        f"Z2 · {CHAR_WORK_GATE_DISPLAY_ID}. Zatwierdzone AT trafiają do Z3 po powrocie do grafu."
     )
     tone = "success" if ready else "warning"
 
@@ -801,10 +810,11 @@ def _force_render_campaign_graph_right_panel(self) -> bool:
         or ""
     ).strip().upper()
     repair_origin_gate_id = campaign_gate_id_for_edge(repair_origin_edge_key, repair_origin_gate_id)
-    repair_from_t07 = bool(gate_id == "T04" and repair_origin_gate_id == "T06")
+    repair_from_t07 = bool(gate_id in {"T04", "T06"} and repair_origin_gate_id == "T06")
 
     current_run_dir = str(getattr(self, "current_annotation_run_dir", "") or "").strip()
     render_signature = (
+        str(getattr(self.app, 'current_theme_key', '')),
         gate_id,
         repair_origin_gate_id,
         current_run_dir,
@@ -884,9 +894,9 @@ def _force_render_campaign_graph_right_panel(self) -> bool:
         required_plates = 0
     if required_plates <= 0:
         required_plates = (
-            int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+            (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
             if gate_id in {"T02", "T03", "T05"}
-            else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
+            else (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
         )
     try:
         effective_approved_plates = int(gate_state.get("approved_plates", approved_plates) or 0)
@@ -1245,7 +1255,7 @@ def _refresh_step2_action_states(self, *, lightweight: bool = False):
                 deferred_run_restore = False
         except Exception:
             pass
-    if False and deferred_run_restore:
+    if deferred_run_restore:
         return_copy = dispatch_get_campaign_return_to_graph_copy(self)
         try:
             self._hide_preview_campaign_gate_overlay()
@@ -1456,8 +1466,8 @@ def _refresh_step2_action_states(self, *, lightweight: bool = False):
     approval_xml_exists = bool(approval_run_dir and (approval_run_dir / "annotations.xml").exists())
     approval_images_with_plates, approval_total_plates = self._get_run_plate_annotation_counts(approval_run_dir)
     approval_marked_images, approval_marked_plates = self._get_run_plate_approved_counts(approval_run_dir)
-    min_plate_approval_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
-    min_char_approval_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+    min_plate_approval_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
+    min_char_approval_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
     project_approved_images = 0
     project_approved_plates = 0
     char_effective_images = 0
@@ -1633,7 +1643,7 @@ def _refresh_step2_action_states(self, *, lightweight: bool = False):
         gt_count = int(char_gt_readiness.get("gt_plates", 0) or 0)
         expected_gt_total = max(
             int(char_display_plates or 0),
-            int(cumulative_char_approved_plates or 0),
+            int(char_effective_plates or 0),
         )
         gt_missing = max(
             int(char_gt_readiness.get("missing_gt", 0) or 0),
@@ -2186,13 +2196,20 @@ def _refresh_step2_action_states(self, *, lightweight: bool = False):
             approve_hint_table_rows.append(
                 (
                     "Z tego do katalogu już zatwierdzonych trafiło",
-                    f"{int(project_approved_images or 0)} obrazów / {int(project_approved_plates or 0)} tablic",
+                    # The character-source pool also contains transported AZ;
+                    # it is not an AT approval count and may overlap by SHA.
+                    (f"{int((campaign_manager_obj.get_plate_approved_set_stats() or {}).get('images',0))} obrazów / "
+                     f"{int((campaign_manager_obj.get_plate_approved_set_stats() or {}).get('plates',0))} tablic") if campaign_manager_obj is not None else f"{int(project_approved_images or 0)} obrazów / {int(project_approved_plates or 0)} tablic",
                     "success" if int(project_approved_images or 0) > 0 and int(project_approved_plates or 0) > 0 else "warning",
                 )
             )
     elif campaign_context and str(approve_hint_text or "").strip():
         approve_hint_title_text = "Status bieżącego etapu"
 
+    if project_active:
+        project_rows=_project_at_counter_rows()
+        if project_rows is not None and approval_iteration_target=='char' and (current_step>=3 or repair_mode):
+            approve_hint_table_rows=project_rows
     if graph_gate_id == "T03":
         approve_context_text = approve_context_text.replace("T04", "T03")
         approve_hint_text = approve_hint_text.replace("T04", "T03")
@@ -2618,6 +2635,8 @@ def _refresh_step2_action_states(self, *, lightweight: bool = False):
             logger.debug(f"Nie udało się wymusić prawego panelu bramki grafu Z2: {exc}")
 
 def _start_annotation(self):
+    if getattr(getattr(self,'_mt_assist',None),'busy',False) is True:
+        self._update_preview_edit_status('Poczekaj na zakończenie aktywnego zadania MT.');return
     from .z2_preview_autosave import wait_for_pending_save
     wait_for_pending_save(self)
     route = self._get_workflow_route()
@@ -2822,6 +2841,8 @@ def _start_annotation(self):
                         scope_suffix=str(scope_selection.get("mode") or "all"),
                     )
                     if scope_dir is None:
+                        cleanup=getattr(self,'_close_plate_auto_scope_progress_modal',None)
+                        if callable(cleanup):cleanup()
                         return messagebox.showerror(
                             "Błąd zakresu autoanotacji",
                             "Nie udało się przygotować wybranego zakresu obrazów do autoanotacji.",
@@ -2895,6 +2916,8 @@ def _start_annotation(self):
                     scope_suffix=str(scope_selection.get("mode") or "selected"),
                 )
                 if scope_dir is None:
+                    cleanup=getattr(self,'_close_plate_auto_scope_progress_modal',None)
+                    if callable(cleanup):cleanup()
                     return messagebox.showerror(
                         "Błąd zakresu autoanotacji",
                         "Nie udało się przygotować wybranego zakresu obrazów do autoanotacji.",
@@ -3015,7 +3038,7 @@ def _start_annotation(self):
             except Exception:
                 pass
 
-        if self.annotator is not None:
+        if self.annotator is not None and (manual_template or self._mode_uses_vehicle(mode_text)):
             try:
                 self.annotator.unload_models()
             except Exception:
@@ -3026,7 +3049,10 @@ def _start_annotation(self):
             if self._mode_uses_vehicle(mode_text):
                 self.annotator = create_combined_plate_annotator(v_p, p_p, conf, dev)
             else:
-                self.annotator = create_plate_annotator(p_p, conf, dev)
+                from ..annotators.runtime_factory import reuse_plate_annotator
+                self.annotator = reuse_plate_annotator(self.annotator,p_p,conf,dev,factory=create_plate_annotator)
+                from .z2_mt_assistance import configure_runtime_operations
+                configure_runtime_operations(self,self.annotator)
         elif manual_vehicle_assist:
             self.annotator = create_vehicle_annotator(v_p, conf, dev)
 
@@ -3560,7 +3586,7 @@ def _approve_annotation_stage(self, *, _run_deferred: bool = False):
             return
         _approval_mark("save_edits")
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return messagebox.showwarning("Brak projektu", "Nie ma aktywnego projektu.")
 
         approval_context = self._get_campaign_step2_approval_context()
@@ -3646,8 +3672,8 @@ def _approve_annotation_stage(self, *, _run_deferred: bool = False):
         cumulative_plate_approved_images = 0
         cumulative_plate_approved_plates = 0
         cumulative_plate_gate_ready = False
-        min_plate_approval_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
-        min_char_approval_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+        min_plate_approval_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
+        min_char_approval_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
         cumulative_char_gate_ready = False
         cumulative_char_approved_plates = 0
         if approval_iteration_target in {"plate", "char"}:
@@ -4214,7 +4240,9 @@ def _process_thread(
         self.start_time = datetime.datetime.now()
         
         def prog_cb(current, total, filename, successful=0):
-            if not self.is_processing: raise KeyboardInterrupt("Anulowano")
+            if not self.is_processing:
+                self.annotator.stop()
+                return
             pct = (current / total) * 100 if total > 0 else 0
             self._queue_progress_update(pct, current, total, filename, successful)
         
@@ -4233,9 +4261,13 @@ def _process_thread(
             self._mark_auto_plate_origin_for_annotations(annotations)
 
         if ((not manual_template) or manual_vehicle_assist) and (self.annotator.is_stopped() or not self.is_processing):
-            message = "Przetwarzanie przerwane przez użytkownika."
-            success = False
-            return
+            if not annotations:
+                message = "Przerwano przed uzyskaniem wyników."
+                success = False
+                return
+            # Commit the completed subset through the same native transaction;
+            # merge_completed_view preserves every unprocessed reference.
+            self._annotation_partial_commit=True
 
         if not manual_template and not self._is_free_mode_session_context():
             try:
@@ -4368,6 +4400,10 @@ def _process_thread(
             else f"Zakończono! Zapisano do: {run_dir.name} (w czasie {elapsed})"
         )
         success = True
+
+        if getattr(self,'_annotation_partial_commit',False):
+            message='Przerwano. Zapisano ukończone propozycje; można wznowić pozostały zakres.'
+            self._annotation_partial_commit=False
 
         try:
             self._mark_annotation_run_completed(
@@ -4558,7 +4594,7 @@ def _finish(self, success, msg, *, run_dir=None, manual_template=False):
 
         try:
             from ..campaign_manager import CAMPAIGN
-            if CAMPAIGN.get_active_project_name() and CAMPAIGN.get_current_step() == 2:
+            if resolve_work_context(self).project and CAMPAIGN.get_current_step() == 2:
                 staging_run = getattr(self, "last_staging_run_dir", None)
                 _staging_images_with_plates, staging_total_plates = self._get_run_plate_annotation_counts(staging_run)
                 if staging_run is not None:

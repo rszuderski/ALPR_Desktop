@@ -630,4 +630,3 @@ SCHEMA_V6_STATEMENTS: tuple[str, ...] = (
     ON project_crop_az(az_revision_id)
     """,
 )
-

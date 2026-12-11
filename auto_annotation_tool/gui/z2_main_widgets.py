@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Main Z2 widget builder extracted from AnnotationTab."""
 
+from ..workflow_context import resolve_work_context
+
 import tkinter as tk
 import time
 from tkinter import ttk
@@ -48,7 +50,7 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
     try:
         from ..campaign_manager import CAMPAIGN
 
-        initial_campaign_context = bool(CAMPAIGN.get_active_project_name()) and not bool(
+        initial_campaign_context = bool(resolve_work_context(host).project) and not bool(
             getattr(self.app, "campaign_free_mode", False)
         )
     except Exception:
@@ -314,7 +316,8 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
         add="+",
     )
 
-    self.workflow_nav_bottom_panel = ttk.Frame(self.workflow_entry_shell_inner, style="Panel.TFrame")
+    self.workflow_nav_bottom_panel = ttk.Frame(left_frame, style="Panel.TFrame")
+    self.workflow_nav_bottom_panel.grid(row=2,column=0,sticky="ew",pady=(5,0))
 
     source_section = ttk.Frame(settings_col, style="Panel.TFrame")
     self.source_section = source_section
@@ -1526,7 +1529,7 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
 
     split_lf = ttk.Frame(export_lf, style="Panel.TFrame")
     self.plate_export_split_frame = split_lf
-    split_lf.pack(fill=tk.X, pady=(0, 8))
+    # Historical ratio variables remain readable; new splits belong to Z4.
     self.split_title_lbl = tk.Label(
         split_lf,
         text="Podzial train / val / test",
@@ -1816,7 +1819,7 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
         textvariable=self.preview_list_summary_var,
         anchor="w",
         justify=tk.LEFT,
-        wraplength=260,
+        wraplength=0,
         bd=0,
         highlightthickness=0,
         font=("Segoe UI", 9),
@@ -1995,14 +1998,13 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
     preview_list_section.pack(fill=tk.BOTH, expand=True, pady=(3, 0))
     self.preview_list_sort_lbl = tk.Label(
         preview_list_section,
-        text="Legenda i sortowanie listy",
+        text="Stan bieżącej listy",
         anchor="w",
         justify=tk.LEFT,
         bd=0,
         highlightthickness=0,
         font=("Segoe UI Semibold", 9),
     )
-    self.preview_list_sort_lbl.pack(anchor=tk.W, pady=(0, 2))
 
     preview_list_legend = ttk.Frame(preview_list_section, style="Panel.TFrame")
     self.preview_list_legend = preview_list_legend
@@ -2012,10 +2014,11 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
     preview_list_legend_grid.pack(fill=tk.X)
     preview_list_legend_grid.columnconfigure(0, weight=1, uniform="preview_legend")
     preview_list_legend_grid.columnconfigure(1, weight=1, uniform="preview_legend")
-    preview_list_legend_grid.columnconfigure(2, weight=0, minsize=0)
+    preview_list_legend_grid.columnconfigure(2, weight=1, uniform="preview_legend")
+    preview_list_legend_grid.columnconfigure(3, weight=1, uniform="preview_legend")
 
     def _build_preview_list_legend_item(parent, row, column, badge_text, text, *, rowspan: int = 1):
-        item = tk.Frame(parent, bd=0, highlightthickness=1, padx=5, pady=2)
+        item = tk.Frame(parent, bd=0, highlightthickness=1, padx=3, pady=2)
         item.grid(
             row=row,
             column=column,
@@ -2036,7 +2039,8 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
             padx=3,
             pady=0,
         )
-        badge.pack(side=tk.LEFT)
+        # The textual legend already names Auto/Manual/NOK/OK. Keep its color
+        # widgets for theme compatibility without duplicating each label.
         label = tk.Label(
             item,
             text=text,
@@ -2047,7 +2051,7 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
             wraplength=96,
             font=("Segoe UI", 8),
         )
-        label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 0))
+        label.pack(side=tk.LEFT, fill=tk.X, expand=True)
         count_lbl = tk.Label(
             item,
             text="0",
@@ -2056,9 +2060,9 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
             bd=0,
             highlightthickness=0,
             font=("Segoe UI Semibold", 9),
-            width=3,
+            width=5,
         )
-        count_lbl.pack(side=tk.RIGHT, padx=(6, 0))
+        count_lbl.pack(side=tk.RIGHT, padx=(2, 0))
         return item, badge, label, count_lbl
 
     (
@@ -2078,13 +2082,13 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
         self.preview_list_legend_problem_badge,
         self.preview_list_legend_problem_lbl,
         self.preview_list_legend_problem_count_lbl,
-    ) = _build_preview_list_legend_item(preview_list_legend_grid, 1, 0, "!", "Do poprawy")
+    ) = _build_preview_list_legend_item(preview_list_legend_grid, 0, 2, "!", "NOK")
     (
         self.preview_list_legend_dirty_item,
         self.preview_list_legend_dirty_badge,
         self.preview_list_legend_dirty_lbl,
         self.preview_list_legend_dirty_count_lbl,
-    ) = _build_preview_list_legend_item(preview_list_legend_grid, 1, 1, "OK", "Zatwierdzone")
+    ) = _build_preview_list_legend_item(preview_list_legend_grid, 0, 3, "OK", "OK")
     self.preview_list_legend_total_item = tk.Frame(
         preview_list_legend_grid,
         bd=0,
@@ -2095,7 +2099,7 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
     self.preview_list_legend_total_item.grid(
         row=2,
         column=0,
-        columnspan=2,
+        columnspan=4,
         sticky="ew",
         padx=(0, 0),
         pady=(1, 1),
@@ -2120,12 +2124,14 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
         font=("Segoe UI Semibold", 9),
     )
     self.preview_list_legend_total_count_lbl.pack(side=tk.RIGHT, anchor=tk.E, padx=(6, 0))
+    # Counts already appear in the queue/run summary immediately above.
+    self.preview_list_legend_total_item.grid_remove()
 
-    self._bind_preview_sort_tile(self.preview_list_legend_ok_item, "Status: A, M, OK, problem")
-    self._bind_preview_sort_tile(self.preview_list_legend_corrected_item, "Status: ED, OK, problem")
-    self._bind_preview_sort_tile(self.preview_list_legend_problem_item, "Status: problem, ED, OK")
-    self._bind_preview_sort_tile(self.preview_list_legend_dirty_item, "Status: OK, ED, problem")
-    z2_gt_review.build_missing_gt_filter(self, preview_list_section)
+
+
+
+
+    self.preview_missing_gt_only_var=tk.BooleanVar(value=False)
     list_frame = ttk.Frame(preview_list_section)
     self.preview_list_frame = list_frame
     list_frame.pack(fill=tk.BOTH, expand=True)
@@ -2139,6 +2145,38 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
         exportselection=False,
     )
     self.preview_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    from .resource_list_presentation import install_filters,headings,describe
+    filters=install_filters(self,preview_list_section)
+    filters.pack(fill=tk.X,before=list_frame)
+    from .resource_list_presentation import sort_z2_column
+    from .z2_list_filters import TITLES,WEIGHTS,facts,headings as filter_headings
+    titles=TITLES;weights=WEIGHTS
+    import tkinter.font as tkfont
+    row_font=tkfont.Font(root=self.preview_listbox,font=self.preview_listbox.cget('font'))
+    header_font=tkfont.Font(root=self.preview_listbox,family='Segoe UI',size=9)
+    minimums=(row_font.measure('10616')+12,header_font.measure('Fotografia')+24,
+              header_font.measure('Zbiór')+24,max(row_font.measure('Propozycja Pose')+12,header_font.measure('Stan AT')+24),
+              max(row_font.measure('Częśc. 1/2')+12,header_font.measure('Stan GT')+24),
+              max(row_font.measure('CHR/train')+12,header_font.measure('Przeznaczenie')+24))
+    self._resource_column_min_width=0  # Horizontal scrolling preserves canvas space.
+    column_header=filter_headings(self,preview_list_section,minimums=minimums)
+    column_header.pack(fill=tk.X,before=list_frame)
+    def cells(i,label):
+        ann=self.current_annotations[self._preview_list_display_indices[i]]
+        columns,row=describe(self,ann,label=label);f=facts(self,ann)
+        sources=row.get('source_display','').split(', ')
+        source=sources[0]+(f' +{len(sources)-1}' if len(sources)>1 else '')
+        gt={'Pełne GT':'Pełne','Częściowe GT':'Częśc.','Brak GT':'Brak','Mieszane GT':'Mieszane','GT do kontroli':'Kontrola','Nie dotyczy':'N/d'}.get(f['gt'],f['gt'])
+        if f['texts']:gt+=f" {sum(bool(text) for text in f['texts'])}/{len(f['texts'])}"
+        return (str(i+1),columns[1],source,f['at'],gt,columns[3])
+    def tooltip(i,column):
+        ann=self.current_annotations[self._preview_list_display_indices[i]]
+        return describe(self,ann)[1].get('source_display','') if column==2 else ''
+    self.preview_listbox._column_tooltip_provider=tooltip
+    self.preview_listbox.set_columns(titles,cells,weights,minimums=minimums)
+    horizontal=WebSlimScrollbar(list_frame,orient=tk.HORIZONTAL,command=self.preview_listbox.column_xview)
+    horizontal.pack(side=tk.BOTTOM,fill=tk.X,before=self.preview_listbox)
+    self.preview_listbox.enable_resizable_columns(column_header,horizontal)
     scroll = WebSlimScrollbar(list_frame, command=self.preview_listbox.yview)
     scroll.pack(side=tk.RIGHT, fill=tk.Y)
     self.preview_listbox.config(yscrollcommand=scroll.set)
@@ -2215,6 +2253,7 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
         self.preview_filter_bar_reset_lbl,
         self.preview_filter_bar_reset_value_lbl,
     ) = _build_preview_filter_action_item(self.preview_filter_bar_grid, 2, "CLR", "Wyczyść")
+    self.preview_filter_bar.pack_forget()
     self.preview_list_context_menu = tk.Menu(self.preview_listbox, tearoff=0)
     self.preview_list_context_menu.add_command(
         label="Zaznacz obrazy po filtrze",
@@ -2289,6 +2328,10 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
     self.preview_listbox.bind("<KeyRelease>", lambda _event: self._refresh_plate_auto_scope_modal_selection_state(), add="+")
     self.preview_listbox.bind("<Shift-F10>", self._open_preview_list_context_menu_from_keyboard, add="+")
     self.preview_listbox.bind("<Menu>", self._open_preview_list_context_menu_from_keyboard, add="+")
+    from .resource_list_presentation import show_identity_details
+    self.preview_list_context_menu.add_command(label='Fotografia i SHA-256…',command=lambda:show_identity_details(self))
+    from .z2_auto_run_result import accept_selected_proposal
+    self.preview_list_context_menu.add_command(label='Przyjmij propozycję Pose / tablicy',accelerator='Shift+Spacja',command=lambda:accept_selected_proposal(self))
     self.preview_listbox.bind("<Up>", self._on_preview_arrow_up_shortcut, add=False)
     self.preview_listbox.bind("<Down>", self._on_preview_arrow_down_shortcut, add=False)
     self.preview_listbox.bind("<KP_Up>", self._on_preview_arrow_up_shortcut, add=False)
@@ -2302,6 +2345,10 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
     preview_lf = ttk.LabelFrame(preview_host, text=" Podgląd anotacji ", padding=8)
     self.preview_lf = preview_lf
     preview_lf.pack(fill=tk.BOTH, expand=True)
+    source_route_tools = ttk.Frame(preview_lf, style="Panel.TFrame")
+    source_route_tools.pack(fill=tk.X, pady=(0, 5))
+    from .z2_source_routing import install as install_source_routing
+    install_source_routing(self, source_route_tools)
     preview_tools = ttk.Frame(preview_lf, style="Panel.TFrame")
     self.preview_tools = preview_tools
     self.preview_tools_primary_row = ttk.Frame(preview_tools, style="Panel.TFrame")
@@ -2466,6 +2513,7 @@ def create_annotation_widgets(host, SlimProgressBar, nav_button_width):
         bg="#1e1e1e",
         highlightthickness=0,
     )
+    self.preview_canvas.bind('<Configure>',self.preview_canvas.refresh_view_after_resize,add='+')
     self.preview_canvas.pack(fill=tk.BOTH, expand=True)
     self.preview_canvas.show_info = False
     self.preview_canvas.reset_shortcut_enabled = False

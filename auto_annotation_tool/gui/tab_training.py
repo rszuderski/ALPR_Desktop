@@ -9,6 +9,8 @@ Pomost datasetowy pozostaje tylko na potrzeby kampanii.
 
 from __future__ import annotations
 
+from ..workflow_context import resolve_work_context
+
 import json
 import os
 import queue
@@ -236,7 +238,7 @@ class TrainingTab:
 
     def _on_app_close(self, event=None):
         """Persist an interrupted campaign Z4 session when the app is closed from this card."""
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return
         try:
             selected_tab = str(self.parent.select() or "")
@@ -849,7 +851,7 @@ class TrainingTab:
         return Path(CONFIG.get_training_runs_dir(target))
 
     def _rebind_free_mode_training_storage(self, target: str | None = None, reload_history: bool = True):
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(self).project:
             return
 
         normalized_target = CONFIG.normalize_task_target(target or getattr(self, "_step4_dataset_mode", "char"))
@@ -888,7 +890,7 @@ class TrainingTab:
                 return str(path_like)
 
     def _get_training_dataset_hint_text(self) -> str:
-        campaign_active = bool(CAMPAIGN.get_active_project_name())
+        campaign_active = bool(resolve_work_context(self).project)
         selected_target = self._get_selected_training_target()
         workspace_dir = self._format_workspace_relative_path(CONFIG.get_datasets_dir(selected_target))
 
@@ -1012,7 +1014,7 @@ class TrainingTab:
             pass
 
     def _get_selected_training_target(self) -> str:
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(self).project:
             target = self.get_campaign_training_target()
             return target if target in ("char", "plate") else "char"
 
@@ -1020,7 +1022,7 @@ class TrainingTab:
         return target if target in ("char", "plate") else "char"
 
     def _get_locked_campaign_training_target(self) -> str | None:
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return None
 
         target = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
@@ -1032,7 +1034,7 @@ class TrainingTab:
         return value == TrainingStatus.COMPLETED.value
 
     def _get_campaign_history_for_finish_recovery(self) -> TrainingHistory | None:
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return None
 
         runs_dir = CAMPAIGN.get_dir("runs")
@@ -1182,7 +1184,7 @@ class TrainingTab:
         return labels.get(normalized, "Inny")
 
     def _get_training_scope_hint_text(self) -> str:
-        campaign_active = bool(CAMPAIGN.get_active_project_name())
+        campaign_active = bool(resolve_work_context(self).project)
         selected_target = self._get_selected_training_target()
         selected_label = self._format_training_target_label(selected_target)
         try:
@@ -1328,7 +1330,7 @@ class TrainingTab:
             try:
                 if show_custom_row:
                     if not str(custom_row.winfo_manager()):
-                        custom_row.pack(fill=tk.X, padx=10, pady=(0, 9), after=base_combo)
+                        custom_row.pack(fill=tk.X, padx=10, pady=(0, 9), after=getattr(self,'training_model_choice_row',base_combo))
                 else:
                     custom_row.pack_forget()
             except Exception:
@@ -2289,7 +2291,7 @@ class TrainingTab:
         intro_label = getattr(self, "train_dataset_intro_lbl", None)
         if intro_label is not None:
             try:
-                if bool(CAMPAIGN.get_active_project_name()):
+                if bool(resolve_work_context(self).project):
                     text = "Wariant splitu wynika z pracy w bramce. Możesz go zmienić, jeśli chcesz trenować na innym przygotowanym zbiorze."
                 else:
                     text = "Wybierz wariant datasetu przygotowany w PZ1. Trening użyje części train, a walidacja części val."
@@ -2329,7 +2331,9 @@ class TrainingTab:
         if warning_label is not None:
             warning_text = self._get_pose_dataset_size_warning()
             try:
-                warning_label.configure(text=warning_text)
+                # The full explanation remains in the existing validation/log path.
+                # Keep the preparation form focused on the observed limitation.
+                warning_label.configure(text=warning_text.splitlines()[0] if warning_text else "")
             except Exception:
                 pass
 
@@ -3044,24 +3048,6 @@ class TrainingTab:
                 pass
         return
 
-        if self._step4_train_log_visible:
-            if hasattr(self, "step4_train_log_host"):
-                try:
-                    self.step4_train_log_host.grid()
-                except Exception:
-                    pass
-            self.step4_train_log_frame.pack(fill=tk.BOTH, expand=False)
-            if hasattr(self, "btn_toggle_step4_train_log"):
-                self.btn_toggle_step4_train_log.configure(text="Ukryj terminal")
-        else:
-            self.step4_train_log_frame.pack_forget()
-            if hasattr(self, "step4_train_log_host"):
-                try:
-                    self.step4_train_log_host.grid_remove()
-                except Exception:
-                    pass
-            if hasattr(self, "btn_toggle_step4_train_log"):
-                self.btn_toggle_step4_train_log.configure(text="Pokaż terminal")
 
     def _toggle_step4_train_log(self):
         try:

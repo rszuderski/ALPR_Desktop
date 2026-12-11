@@ -4,7 +4,8 @@ from dataclasses import replace
 import copy,csv,hashlib,json,shutil
 import pytest
 
-OUT=Path(__file__).resolve().parents[1]/'output/Z4_UNIFIED_ANALYSIS_F4_F6_20261031_002'
+from _private_test_data import private_test_path
+OUT=private_test_path('output/Z4_UNIFIED_ANALYSIS_F4_F6_20261031_002')
 R02='exp-1792699303016-c8b05efb'
 F32='exp-1792701720679-5318a7d2'
 

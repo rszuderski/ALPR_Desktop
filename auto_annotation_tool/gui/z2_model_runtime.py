@@ -2,6 +2,8 @@
 # -*- coding: utf-8 -*-
 """Z2 model selection and auto-annotation scope helpers extracted from tab_annotation.py."""
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import json
@@ -423,7 +425,7 @@ def _apply_character_model_selection(self):
 
     try:
         from ..campaign_manager import CAMPAIGN
-        if CAMPAIGN.get_active_project_name():
+        if resolve_work_context(self).project:
             CAMPAIGN.set_global_model("char", effective_path)
             try:
                 campaign_tab = getattr(self.app, "tabs", {}).get("campaign")
@@ -552,7 +554,7 @@ def _get_campaign_project_plate_model_path(self) -> Path | None:
         return None
     try:
         from ..campaign_manager import CAMPAIGN
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return None
         raw_value = str(CAMPAIGN.get_global_model("plate") or "").strip()
     except Exception:
@@ -627,7 +629,7 @@ def _iter_plate_training_history_files(self) -> list[Path]:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
         if active_project:
             project_root = CAMPAIGN.get_project_root(active_project)
             if project_root is not None:
@@ -2039,6 +2041,10 @@ def _prompt_plate_auto_scope_choice(
     *,
     candidate_image_paths: list[Path] | None = None,
 ) -> dict | None:
+    quick=getattr(self,'_plate_auto_quick_scope',None)
+    if quick is not None:
+        self._plate_auto_quick_scope=None
+        return quick
     return prompt_plate_auto_scope_choice(
         self,
         candidate_image_paths=candidate_image_paths,
@@ -2059,20 +2065,22 @@ def _build_annotation_input_subset_dir(
     if not self._is_free_mode_session_context():
         try:
             from ..campaign_manager import CAMPAIGN
-            project_name = str(CAMPAIGN.get_active_project_name() or "").strip()
+            project_name = str(resolve_work_context(self).project or "").strip()
             staging_root = CAMPAIGN.get_staging_dir("auto_ann")
             if project_name and staging_root is not None:
                 iter_num = int(CAMPAIGN.get_current_iteration_num() or 1)
-                subset_root = Path(staging_root) / "_campaign_input_scope" / f"Iteracja_{iter_num:03d}"
+                # SHA filenames already consume 68 characters. Keep this
+                # native staging path below Windows' file-link path limit.
+                subset_root = Path(staging_root) / "_input" / str(iter_num)
         except Exception:
             subset_root = None
     if subset_root is None:
         subset_root = self._get_annotation_output_base_dir() / "_input_scope"
 
     try:
-        subset_dir = self._allocate_annotation_run_dir(subset_root, suffix=f"scope_{scope_suffix}")
+        subset_dir = self._allocate_annotation_run_dir(subset_root)
     except Exception as e:
-        logger.debug(f"Nie udało się przygotować katalogu zakresu autoanotacji: {e}")
+        logger.warning(f"Nie udało się przygotować katalogu zakresu autoanotacji: {e}")
         return None, {}
 
     try:
@@ -2097,7 +2105,7 @@ def _build_annotation_input_subset_dir(
             source_map[str(image_path.name)] = image_path
             prepared_count += 1
         except Exception as e:
-            logger.debug(f"Nie udało się przygotować obrazu do zakresu autoanotacji ({image_path}): {e}")
+            logger.warning(f"Nie udało się przygotować obrazu do zakresu autoanotacji ({image_path}): {e}")
 
     if prepared_count <= 0:
         try:

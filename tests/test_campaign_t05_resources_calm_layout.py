@@ -58,4 +58,3 @@ def test_t05_resources_calm_ux_does_not_change_reuse_logic():
         "command=_open_t05_az_project_import_browser if action_enabled",
     ):
         assert token in source
-

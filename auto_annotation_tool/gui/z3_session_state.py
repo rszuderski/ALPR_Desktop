@@ -4,66 +4,64 @@
 
 import json
 
+from ..workflow_context import in_campaign_context
 from ..campaign_manager import CAMPAIGN
+
+SOURCE_SETTING_KEYS = (
+    "char_annotation_run_dir", "char_xml_path", "char_images_dir", "char_preview_dir",
+    "char_yolo_model", "char_pz3_dataset_source_mode", "char_pz3_existing_dataset",
+)
+
+# Hardware preference is independent of the last material or detection operation.
+PREFERENCE_KEYS = frozenset({"char_yolo_device"})
 
 
 def load_local_session(host):
     if host.session_file.exists():
         try:
             with open(host.session_file, "r", encoding="utf-8") as f:
-                return json.load(f)
+                stored = json.load(f)
+            if not isinstance(stored, dict):
+                return {}
+            host._stored_local_session = stored
+            if in_campaign_context(host):
+                return dict(stored)
+            return {key: value for key, value in stored.items() if key in PREFERENCE_KEYS}
         except Exception:
             pass
     return {}
 
 
 def save_local_setting(host, key, value):
+    if key in SOURCE_SETTING_KEYS and (
+            in_campaign_context(host) or getattr(host, "_suspend_local_context_writes", False)):
+        return  # Project sources have their existing project registry owner.
     host.local_session[key] = value
+    if not in_campaign_context(host) and key not in PREFERENCE_KEYS:
+        return  # Current-process state only; saved materials have their own files.
+    stored = dict(getattr(host, "_stored_local_session", {}))
+    if stored.get(key) == value:
+        return
+    stored[key] = value
     try:
         with open(host.session_file, "w", encoding="utf-8") as f:
-            json.dump(host.local_session, f, indent=4, ensure_ascii=False)
+            json.dump(stored, f, indent=4, ensure_ascii=False)
+        host._stored_local_session = stored
     except Exception:
         pass
 
 
 def prune_legacy_yolo_arch_session_keys(host):
     legacy_keys = ("char_yolo_size", "char_yolo_version", "char_extract_entry_mode")
-    removed = False
     for key in legacy_keys:
         if key in host.local_session:
             host.local_session.pop(key, None)
-            removed = True
 
-    if not removed:
-        return
-
-    try:
-        with open(host.session_file, "w", encoding="utf-8") as f:
-            json.dump(host.local_session, f, indent=4, ensure_ascii=False)
-    except Exception:
-        pass
+    # Prune obsolete runtime choices only. Do not rewrite/delete saved history.
 
 
 def clear_project_bound_session_values(host, clear_ui: bool = False):
-    project_bound_keys = (
-        "char_annotation_run_dir",
-        "char_xml_path",
-        "char_images_dir",
-        "char_preview_dir",
-        "char_yolo_model",
-        "char_pz3_dataset_source_mode",
-        "char_pz3_existing_dataset",
-    )
-
-    for key in project_bound_keys:
-        host.local_session.pop(key, None)
-
-    try:
-        with open(host.session_file, "w", encoding="utf-8") as f:
-            json.dump(host.local_session, f, indent=4, ensure_ascii=False)
-    except Exception:
-        pass
-
+    # Clearing a project's widgets must not delete the independent free session.
     if clear_ui:
         for attr_name in (
             "annotation_run_dir_var",
@@ -171,8 +169,7 @@ def force_save_all(host):
             try:
                 if (
                     preview_dir_value
-                    and getattr(host, "_step3_linear_mode", False)
-                    and CAMPAIGN.get_active_project_name()
+                    and in_campaign_context(host)
                 ):
                     CAMPAIGN.set_step3_preview_dir(preview_dir_value)
                     sync_registry = getattr(host, "_sync_campaign_step3_preview_artifact_registry", None)

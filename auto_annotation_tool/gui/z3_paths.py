@@ -8,20 +8,29 @@ from pathlib import Path
 from ..campaign_manager import CAMPAIGN
 from ..config import CONFIG, logger
 from ..project_cache import PROJECT_CACHE
+from ..workflow_context import in_campaign_context
 from .z3_metadata_cache import read_preview_metadata
 
 
+def preview_image_path(host, plate_id):
+    """Resolve an artifact filename once per directory version, not per selection."""
+    import os
+    directory=Path(host.preview_dir_var.get().strip())/'images'
+    try:token=(str(directory),directory.stat().st_mtime_ns)
+    except OSError:return directory/(str(plate_id)+'.jpg')
+    cached=getattr(host,'_preview_artifact_names',None)
+    if not cached or cached[0]!=token:
+        names={Path(e.name).stem:directory/e.name for e in os.scandir(directory) if Path(e.name).suffix.lower() in ('.jpg','.jpeg','.png','.bmp','.webp','.tif','.tiff')}
+        cached=host._preview_artifact_names=(token,names)
+    return cached[1].get(str(plate_id),directory/(str(plate_id)+'.jpg'))
+
+
 def _has_campaign_preview_context(host) -> bool:
-    if bool(getattr(getattr(host, "app", None), "campaign_free_mode", False)):
-        return False
-    try:
-        return bool(CAMPAIGN.get_active_project_name())
-    except Exception:
-        return False
+    return in_campaign_context(host)
 
 
 def _in_campaign_step3_context(host) -> bool:
-    return bool(getattr(host, "_step3_linear_mode", False) and _has_campaign_preview_context(host))
+    return in_campaign_context(host)
 
 
 def get_step3_chars_root_dir(host, ensure_exists: bool = False) -> Path:
@@ -91,7 +100,7 @@ def get_step3_summary_dir(host) -> Path:
     if preview_dir and preview_dir.exists():
         return preview_dir
 
-    campaign_chars_dir = getattr(host, "_campaign_chars_dir", None)
+    campaign_chars_dir = getattr(host, "_campaign_chars_dir", None) if _in_campaign_step3_context(host) else None
     if campaign_chars_dir:
         path = Path(campaign_chars_dir)
         path.mkdir(parents=True, exist_ok=True)
@@ -203,6 +212,17 @@ def get_campaign_expected_step3_preview_plate_count(host) -> int:
 
 
 def preview_dir_is_campaign_inflated(host, preview_dir=None) -> bool:
+    # A transported AZ pool can include BBOX/legacy variants whose AT still
+    # awaits Pose repair. Compare its explicit native crop contract, rather
+    # than the smaller approved-Pose source count.
+    if preview_dir:
+        candidate = Path(preview_dir)
+        manifest = PROJECT_CACHE.load_json(candidate / "extract_manifest.json", default={})
+        if isinstance(manifest, dict) and manifest.get("mode") == "external_az_transport":
+            metadata = read_preview_metadata(host, candidate / "metadata.json")
+            identities = {row.get("crop_identity_sha256") for row in metadata.values() if isinstance(row, dict)}
+            if None not in identities and "" not in identities and len(identities) == len(metadata) == manifest.get("plate_count"):
+                return False
     expected = get_campaign_expected_step3_preview_plate_count(host)
     if expected <= 0:
         return False

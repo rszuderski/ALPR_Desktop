@@ -145,4 +145,4 @@ def test_research_bundle_exposes_explicit_capabilities(tmp_path):
 
     assert hashes["declared_entries"] == 4
     assert hashes["checked_entries"] == 4
-    assert hashes["complete"] is True   
+    assert hashes["complete"] is True

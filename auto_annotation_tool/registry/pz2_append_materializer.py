@@ -126,6 +126,9 @@ def materialize_az_append_to_preview(
             )
 
     metadata = _load_metadata(metadata_path)
+    if package.source.get('scene_classification'):
+        from ..ranking.scene_classification import carry_training
+        carry_training(preview,[preview,images_dir,package.root])
     before_count = len(metadata)
 
     candidates = _collect_package_iteration_candidates(
@@ -179,6 +182,7 @@ def materialize_az_append_to_preview(
     # Append only inserts new rows; it never edits the nested old rows.
     # Keep those as the post-check reference without cloning detector payloads.
     updated = dict(metadata)
+    upgraded=set()
     added_items: list[PZ2AppendMaterializationItem] = []
     already_materialized = 0
     with_az = 0
@@ -222,6 +226,13 @@ def materialize_az_append_to_preview(
                     "Istniejący metadata row ma ten sam crop_id, "
                     "ale inną identity."
                 )
+            revision=store.get_project_az(project_id=target_project_id,crop_id=crop_id)
+            previous_revision=(existing_row.get('az_reuse') or {}).get('az_revision_id')
+            if revision and previous_revision and revision['az_revision_id']!=previous_revision:
+                # The transport already selected the stronger native revision.
+                # Keep the prior complete row in the ordinary append backup.
+                replacement=az_revision_to_pz2_metadata(existing_row,revision,image_width=int(registry_row['width']),image_height=int(registry_row['height']))
+                updated[_existing_plate_id]=replacement;upgraded.add(_existing_plate_id)
             already_materialized += 1
             continue
 
@@ -291,7 +302,7 @@ def materialize_az_append_to_preview(
             )
         )
 
-    if not added_items:
+    if not added_items and not upgraded:
         return PZ2AppendMaterializationResult(
             preview_dir=str(preview),
             metadata_path=str(metadata_path),
@@ -317,7 +328,7 @@ def materialize_az_append_to_preview(
     # Post-check: stare rekordy muszą pozostać logicznie IDENTYCZNE.
     written = _load_metadata(metadata_path)
     for plate_id, old_row in metadata.items():
-        if plate_id not in written or written[plate_id] != old_row:
+        if plate_id not in written or (plate_id not in upgraded and written[plate_id] != old_row):
             shutil.copy2(backup_path, metadata_path)
             raise PZ2AppendMaterializationError(
                 "Post-check wykrył zmianę istniejącego rekordu PZ2. "
@@ -515,6 +526,7 @@ def _build_base_metadata_row(
 
     return {
         "characters": [],
+        **(package_crop.sample_provenance or {}),
         "status": "needs_fix",
         "plate_image_width": width,
         "plate_image_height": height,

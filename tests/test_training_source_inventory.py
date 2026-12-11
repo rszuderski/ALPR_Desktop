@@ -143,6 +143,32 @@ def test_full_bundle_root_stays_small_with_large_inventory(tmp_path):
         assert b"source_scene_hashes" not in archive.read("manifest.json")
 
 
+def test_large_frozen_scene_catalog_is_self_contained_in_existing_inventory(tmp_path):
+    from auto_annotation_tool.ranking.scene_classification import empty,fingerprint
+    inventory=build_source_inventory(dataset(tmp_path/'data'),role='character',dataset_id='DS-contract-fixture')
+    population=[f'{i:064x}' for i in range(19998)]+['a'*64,'b'*64]
+    catalog=empty(population,['fixture'])
+    catalog['tags_by_sha256']={s:['fixture'] for s in population}
+    catalog['classification_by_sha256']={s:'REVIEWED' for s in population}
+    identity=fingerprint(catalog)
+    package,_=export_fixture_model(tmp_path/'export','character',extra_training={'dataset':{
+        'dataset_id':'DS-contract-fixture',SNAPSHOT_KEY:inventory,'scene_classification':catalog}})
+    with zipfile.ZipFile(package) as archive:
+        manifest=json.loads(archive.read('manifest.json'))
+        assert len(archive.read('manifest.json'))<2*1024*1024
+        payload=json.loads(archive.read(FILENAME))
+        assert payload['scene_classifications'][identity]==catalog
+        assert manifest['training']['dataset']['scene_classification_reference']['key']==identity
+        validate_archive_inventory(archive,manifest)
+        # Even an updated outer checksum cannot hide a changed frozen catalog.
+        payload['scene_classifications'][identity]['tag_catalog'].append('changed')
+        bad=json.dumps(payload).encode('utf-8');manifest['training_source_inventory']['sha256']=hashlib.sha256(bad).hexdigest()
+    corrupt=tmp_path/'corrupt_inventory.zip'
+    with zipfile.ZipFile(corrupt,'w') as archive:archive.writestr(FILENAME,bad)
+    with zipfile.ZipFile(corrupt) as archive:
+        with pytest.raises(ValueError,match='classification SHA'):validate_archive_inventory(archive,manifest)
+
+
 def test_inventory_hash_mismatch_rejected(tmp_path):
     package, _ = export_fixture_model(tmp_path / "export", "character")
     with zipfile.ZipFile(package) as archive:

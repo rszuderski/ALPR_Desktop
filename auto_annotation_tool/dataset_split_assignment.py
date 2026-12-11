@@ -14,6 +14,50 @@ ASSIGNMENT_SCHEMA = "alpr.dataset_split_assignment.v1"
 GROUPING_SCHEMA = "alpr.dataset_source_groups.v1"
 GROUPING_PRIORITY = ["dataset_group", "session_group", "provenance.source_image_id", "crop_identity"]
 
+def assign_project_photograph_pool(items,group_by_sha,protection,*,committed=False,seed=42):
+    """Use the standard group allocator before MT/MZ crop production.
+
+    Only the existing protected partitions are frozen on first allocation.
+    Subsequent package appends also preserve the committed project assignment.
+    """
+    records=[]
+    for sha,row in items.items():
+        record=dict(source_sha256=sha,dataset_group=group_by_sha.get(sha,sha))
+        identities={sha,row['content_sha256']}
+        if identities&protection['val']:record['split']='test'
+        elif identities&protection['train']:record['split']='val'
+        elif committed and row.get('assigned_split') in ('train','val','test'):record['split']=row['assigned_split']
+        records.append(record)
+    # A group's strict test protection wins over its weaker historical val.
+    protected={}
+    for r in records:
+        if r.get('split'):
+            previous=protected.get(r['dataset_group'])
+            protected[r['dataset_group']]='test' if 'test' in (previous,r['split']) else r['split']
+    for r in records:
+        if r['dataset_group'] in protected:r['split']=protected[r['dataset_group']]
+    partitions,_=build_split_entries(records,dict(train=.8,val=.1,test=.1),shuffle_seed=seed)
+    for split,members in partitions.items():
+        for r in members:items[r['source_sha256']].update(dataset_group=r['dataset_group'],assigned_split=split)
+    return items
+
+def project_source_assignments():
+    """Use the active campaign's common photograph assignment for both tasks."""
+    from .campaign_manager import CAMPAIGN
+    manifest=CAMPAIGN.load_ingest_manifest() if CAMPAIGN.get_active_project_name() else {}
+    if not manifest.get('external_resource_import'):return {}
+    return {h:r['assigned_split'] for r in manifest.get('selected_images',[]) if r.get('assigned_split') in ('train','val','test') for h in (r['content_sha256'],r['source_identity_sha256'])}
+
+def apply_project_source_assignments(records):
+    from .registry.source_purpose import record_hashes
+    assignments=project_source_assignments()
+    if not assignments:return records
+    for row in records:
+        targets={assignments[h] for h in record_hashes(row) if h in assignments}
+        if len(targets)>1:raise ValueError('Sprzeczny wspólny split fotografii źródłowej.')
+        if targets:row['split']=next(iter(targets))
+    return records
+
 
 def canonical_sha256(value) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
@@ -87,6 +131,7 @@ def build_group_assignment(source_manifest: dict, *, source_dataset_id: str,
     scene_groups={}
     declared_splits=defaultdict(set)
     connected=connected_source_group_ids(items)
+    items=apply_project_source_assignments([dict(row) for row in items])
     for item,group in zip(items,connected):
         provenance=item.get('provenance') or {}
         scene=provenance.get('source_image_id')
@@ -107,7 +152,10 @@ def build_group_assignment(source_manifest: dict, *, source_dataset_id: str,
         if PurePosixPath(image).name in names:
             raise ValueError("Ambiguous source image basename")
         names.add(PurePosixPath(image).name)
+        from .input_collections import provenance as collection_provenance
         prepared.append({"crop_identity": identity, "source_pid": item.get("source_pid") or item.get("pid"),
+            **collection_provenance(item),
+            **({'split':item['split']} if item.get('split') in ('train','val','test') else {}),
             "source_item_id": item.get("pid"), "group_id": group,
             "dataset_group": group, "source_image_path": image, "source_label_path": label})
     prepared.sort(key=lambda row: row["crop_identity"])

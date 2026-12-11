@@ -1,0 +1,26 @@
+{
+  "version": "pl_eu_fig8_v2",
+  "units": "mm",
+  "source": "DU/2024/1709 annex 12 figure 8, page 60",
+  "source_pdf_sha256": "2e2d5abc4f2a4c17fc87899affc571c7bbebf6451fd38e52aa80af9902c6abf6",
+  "star_count": 12,
+  "step_degrees": 30,
+  "orientation_degrees": -90,
+  "star_vertices": 10,
+  "star_width": "a/6, horizontal distance between lateral tips in figure 8",
+  "inner_outer_radius_ratio": "sin(pi/10)/sin(3*pi/10)",
+  "field_origin_mm": [7, 7],
+  "blue_bgr": [153, 51, 0],
+  "yellow_bgr": [0, 221, 255],
+  "white_bgr": [255, 255, 255],
+  "dimensions": {
+    "car_single": {"a": 30, "b": 40, "c": 100, "d": 20, "e": 6.5, "f": 24, "g": 35, "f_from": "plate_bottom", "plate_height": 114},
+    "car_double": {"a": 30, "b": 40, "c": 100, "d": 20, "e": 6.5, "f": 17, "g": 35, "f_from": "field_bottom", "plate_height": 214},
+    "car_reduced": {"a": 30, "b": 40, "c": 100, "d": 20, "e": 6.5, "f": 24, "g": 35, "f_from": "plate_bottom", "plate_height": 114},
+    "motorcycle": {"a": 26, "b": 35, "c": 70, "d": 17.5, "e": 4, "f": 8, "g": 21, "f_from": "field_bottom", "plate_height": 150},
+    "moped": {"a": 22.5, "b": 30, "c": 55, "d": 15, "e": 1.5, "f": 5, "g": 15, "f_from": "field_bottom", "plate_height": 114}
+  },
+  "pl": {"height": 20, "width": 27, "stroke": 4, "p_width": 13.5, "p_bowl_height": 11.25, "l_width": 11.25},
+  "rasterization": "polygon pixel-area coverage in the existing working raster; then unchanged INTER_AREA",
+  "annotation_scope": "decoration only; no character classes"
+}

@@ -5298,7 +5298,9 @@ def _split_dataset_thread(self):
 
     # Wynik splitu zapisuj obok innych datasetów projektu.
     base_datasets_dir = self._get_datasets_base_dir()
-    out = base_datasets_dir / f"{src.name}_Split_{timestamp}"
+    # Keep native variants within Windows path limits even when imported crop
+    # filenames contain full SHA identities. Provenance retains the source name.
+    out = base_datasets_dir / f"Chars_Split_{timestamp}"
 
     # Pokaż użytkownikowi docelową ścieżkę splitu.
     self.split_out_var.set(str(out))

@@ -126,7 +126,7 @@ def test_artifact_contract_rejects_below_minimum_even_if_counts_match(tmp_path):
 def test_runtime_validates_artifact_before_marking_success():
     source = Path(gold.__file__).read_text(encoding="utf-8-sig")
     start = source.index("def run_yolo_gold_export(")
-    end = source.index("\ndef run_pz3_existing_dataset_split(", start)
+    end = source.index("\ndef normalize_classification_char_crop_bbox(", start)
     body = source[start:end]
 
     validate_pos = body.index("validate_gold_export_artifact_contract(")

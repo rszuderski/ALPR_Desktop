@@ -15,6 +15,17 @@ from .plate_annotator import PlateAnnotator
 from .vehicle_annotator import VehicleAnnotator
 
 
+def reuse_plate_annotator(current,model_path,confidence,device,*,factory=None):
+    """One host-owned runtime shared by batch and interactive Z2 assistance."""
+    from ..config import resolve_runtime_device
+    wanted=(str(Path(model_path).resolve()),float(confidence),resolve_runtime_device(device))
+    actual=(str(current.model_path.resolve()),float(current.confidence),current.device) if isinstance(current,PlateAnnotator) else None
+    if wanted==actual:
+        current.reset_stop();return current
+    if current is not None:current.unload_models()
+    return (factory or create_plate_annotator)(model_path,confidence,device)
+
+
 def validate_pt_model_path_for_runtime(raw_path, model_label: str) -> Path:
     path_text = str(raw_path or "").strip()
     if not path_text:

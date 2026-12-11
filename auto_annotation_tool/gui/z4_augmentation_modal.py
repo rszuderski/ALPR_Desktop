@@ -132,6 +132,9 @@ class Step4AugmentationModal:
         self._memory_snapshot: dict = {}
 
         self.window = tk.Toplevel(master)
+        from ..training.resource_monitor import desktop_resource_sampler
+        self._shared_resources=desktop_resource_sampler(self.window)
+        self._shared_resources.subscribe(self.window,self._receive_resources)
         self.window.title("Syntetyczne zwiększanie datasetu")
         self._configure_modal_window(master)
         self.window.geometry("980x720")
@@ -189,6 +192,7 @@ class Step4AugmentationModal:
         self.rotation_var = tk.DoubleVar(value=float(self.initial_profile.rotation_limit or 0.0))
         self.geometry_scale_var = tk.DoubleVar(value=self.initial_profile.geometry_scale)
         self.mz_work_area_mode_var=tk.StringVar(value=self.initial_profile.mz_work_area_mode)
+        self.mz_work_area_policy_var=tk.StringVar(value=self.initial_profile.mz_work_area_policy)
         self.mz_work_area_margin_var=tk.StringVar(value=str(self.initial_profile.mz_work_area_margin_px))
         self.mz_work_area_width_var=tk.StringVar(value=str(self.initial_profile.mz_work_area_width))
         self.mz_work_area_height_var=tk.StringVar(value=str(self.initial_profile.mz_work_area_height))
@@ -896,13 +900,15 @@ class Step4AugmentationModal:
         ).pack(side=tk.LEFT, padx=(8, 0))
 
         def fit_preview_toolbar(event):
-            mode='stacked' if event.width<820 else 'two_rows' if event.width<1450 else 'wide'
+            children=randomness_box.winfo_children()
+            needed=sum(child.winfo_reqwidth()+6 for child in children)
+            mode='stacked' if event.width<needed+10 else 'two_rows' if event.width<1450 else 'wide'
             if mode==getattr(self,'_preview_toolbar_mode',None):return
             self._preview_toolbar_mode=mode
-            children=randomness_box.winfo_children()
             for child in children:child.pack_forget();child.grid_forget()
             if mode=='stacked':
-                for i,child in enumerate(children):child.grid(row=i//3,column=i%3,sticky='w',padx=(0,5),pady=2)
+                columns=4 if event.width>=620 else 3
+                for i,child in enumerate(children):child.grid(row=i//columns,column=i%columns,sticky='w',padx=(0,5),pady=2)
             else:
                 for i,child in enumerate(children):child.pack(side=tk.LEFT,padx=(0 if i==0 else 6,0))
             if mode=='wide':
@@ -941,11 +947,11 @@ class Step4AugmentationModal:
 
     def _randomness_label_pairs(self) -> tuple[tuple[str, str], ...]:
         return (
-            ("fixed", "Stały"),
+            ("fixed", "Stałe parametry"),
             ("soft", "Łagodny"),
             ("realistic", "Realistyczny"),
-            ("wide", "Agresywny"),
-            ("manual", "Ręczny"),
+            ("wide", "Szeroki"),
+            ("manual", "Własny"),
         )
 
     def _randomness_mode_to_label(self, mode: object) -> str:
@@ -1011,6 +1017,7 @@ class Step4AugmentationModal:
             ("rotation_limit", self.rotation_var),
             ("geometry_scale", self.geometry_scale_var),
             ('mz_work_area_mode',self.mz_work_area_mode_var),
+            ('mz_work_area_policy',self.mz_work_area_policy_var),
             ('mz_work_area_margin_px',self.mz_work_area_margin_var),
             ('mz_work_area_width',self.mz_work_area_width_var),
             ('mz_work_area_height',self.mz_work_area_height_var),
@@ -1755,27 +1762,33 @@ class Step4AugmentationModal:
             pass
 
     def _add_mz_work_area_controls(self,parent,row):
-        box=ttk.LabelFrame(parent,text='Obszar roboczy',padding=8)
-        box.grid(row=row,column=0,columnspan=3,sticky='ew',pady=(4,8))
+        box=self._add_inspector_row(parent,row,'Obszar roboczy')
         choices={'original':'Oryginalny','auto':'Automatyczny','custom':'Własny'}
         value=tk.StringVar(value=choices[self.mz_work_area_mode_var.get()])
         mode=ttk.Combobox(box,textvariable=value,values=list(choices.values()),state='readonly',width=22)
-        mode.grid(row=0,column=0,columnspan=2,sticky='ew',pady=(0,6))
-        mode.bind('<<ComboboxSelected>>',lambda _:self.mz_work_area_mode_var.set(next(k for k,v in choices.items() if v==value.get())))
+        mode.grid(row=1,column=0,columnspan=2,sticky='ew',pady=(0,6))
+        def choose_mode(_):
+            self.mz_work_area_policy_var.set('auto_margin_v2')
+            self.mz_work_area_mode_var.set(next(k for k,v in choices.items() if v==value.get()))
+        mode.bind('<<ComboboxSelected>>',choose_mode)
         self._mz_work_area_inputs=[]
+        self._mz_work_area_labels=[]
         self._mz_work_area_choice=(mode,value,choices)
         for i,(label,var,minimum,maximum) in enumerate((
             ('Margines [px]',self.mz_work_area_margin_var,0,1000),
             ('Szerokość [px]',self.mz_work_area_width_var,1,32766),
-            ('Wysokość [px]',self.mz_work_area_height_var,1,32766)),1):
-            ttk.Label(box,text=label).grid(row=i,column=0,sticky='w',pady=3)
+            ('Wysokość [px]',self.mz_work_area_height_var,1,32766)),2):
+            caption=ttk.Label(box,text=label)
+            caption.grid(row=i,column=0,sticky='w',pady=3)
+            self._mz_work_area_labels.append(caption)
             control=ttk.Spinbox(box,textvariable=var,from_=minimum,to=maximum,increment=1,width=8)
             control.grid(row=i,column=1,sticky='e',pady=3)
             self._mz_work_area_inputs.append(control)
-        ttk.Label(box,text='Własne W×H obowiązuje dla 1R i 2R.\nKażde źródło sprawdzamy osobno.',wraplength=260).grid(row=4,column=0,columnspan=2,sticky='w',pady=(5,3))
+        self._mz_work_area_help=ttk.Label(box,wraplength=260,justify='left')
+        self._mz_work_area_help.grid(row=5,column=0,columnspan=2,sticky='w',pady=(5,3))
         from tkinter import font as tkfont
-        size_host=ttk.Frame(box,height=tkfont.nametofont('TkDefaultFont').metrics('linespace')*5)
-        size_host.grid(row=5,column=0,columnspan=2,sticky='ew');size_host.grid_propagate(False)
+        size_host=ttk.Frame(box,height=tkfont.nametofont('TkDefaultFont').metrics('linespace')*4)
+        size_host.grid(row=6,column=0,columnspan=2,sticky='ew');size_host.grid_propagate(False)
         size_host.columnconfigure(0,weight=1)
         ttk.Label(size_host,textvariable=self.mz_work_area_size_var,wraplength=260,anchor='nw').grid(row=0,column=0,sticky='ew')
         self._update_mz_work_area_controls()
@@ -1802,8 +1815,19 @@ class Step4AugmentationModal:
                 border[1].set(border[2][self.geometry_border_var.get()] if mode=='original' else 'Jednolity czarny')
             except tk.TclError:pass
         for index,control in enumerate(getattr(self,'_mz_work_area_inputs',[])):
-            try:control.configure(state='normal' if (mode!='original' if index==0 else mode=='custom') else 'disabled')
+            try:
+                visible=mode==('auto' if index==0 else 'custom')
+                for widget in (control,self._mz_work_area_labels[index]):
+                    widget.grid() if visible else widget.grid_remove()
             except tk.TclError:pass
+        try:
+            text={'original':'Zachowuje wymiary i granice źródła.',
+                  'auto':'Margines: dodatkowe miejsce wokół bezpiecznej obwiedni.',
+                  'custom':'Dokładne W×H dla 1R i 2R. Każde źródło sprawdzamy osobno.'}[mode]
+            if mode=='custom' and self.mz_work_area_policy_var.get()=='all_modes_margin_v1':
+                text+=f' Wczytana receptura historyczna uwzględnia margines {self.mz_work_area_margin_var.get()} px; ponowny wybór trybu stosuje nowe zasady.'
+            self._mz_work_area_help.configure(text=text)
+        except (AttributeError,tk.TclError):pass
 
     def _add_inspector_section_header(self, parent, row: int, label: str, text: str = "", priority: bool = False):
         bg = "#e8f7ed" if priority else "#f2f6ef"
@@ -2240,16 +2264,8 @@ class Step4AugmentationModal:
             left_index = mirror_pairs.get(handle_index, handle_index) if handle_index > 4 else handle_index
             if handle_index > 4:
                 x01 = 1.0 - x01
-            if left_index == 1:
-                lower, upper = 0.006, min(0.24, float(current[2][0]) - 0.006)
-            elif left_index == 2:
-                lower, upper = float(current[1][0]) + 0.006, min(0.38, float(current[3][0]) - 0.006)
-            elif left_index == 3:
-                lower, upper = max(0.040, float(current[2][0]) + 0.006), min(0.48, float(current[4][0]) - 0.006)
-            else:
-                lower, upper = max(0.090, float(current[3][0]) + 0.006), 0.50
-            if lower > upper:
-                lower, upper = upper, lower
+            from ..training.dataset_augmentation import relief_profile_handle_bounds
+            lower,upper=relief_profile_handle_bounds(current,left_index)
             return max(lower, min(upper, x01)), y01
 
         def apply_symmetric_handle(handle_index: int, point) -> tuple:
@@ -4882,8 +4898,8 @@ class Step4AugmentationModal:
         if key == "geometry":
             if self.target=='plate':return []
             return [
-                {'type':'section','label':'Gotowy wycinek tablicy','text':'Obraz i ramki znaków zmieniają się razem. Układ 1R/2R pozostaje bez zmian.'},
                 {'type':'mz_work_area'},
+                {'type':'section','label':'Gotowy wycinek tablicy','text':'Obraz i ramki znaków zmieniają się razem. Układ 1R/2R pozostaje bez zmian.'},
                 {'label':'Skala ×','type':'slider','var':self.geometry_scale_var,'from':.2,'to':2.,'step':.01},
                 {'label':'Przesunięcie poziome × szer.','type':'slider','var':self.geometry_translate_x_var,'from':-.3,'to':.3,'step':.01},
                 {'label':'Przesunięcie pionowe × wys.','type':'slider','var':self.geometry_translate_y_var,'from':-.3,'to':.3,'step':.01},
@@ -4930,7 +4946,8 @@ class Step4AugmentationModal:
                 },
                 {"label": "Grubość filmu", "type": "slider", "var": self.water_film_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {"label": "Nierówność tafli", "type": "slider", "var": self.water_film_unevenness_var, "from": 0.0, "to": 1.0, "step": 0.01},
-                {"label": "Soczewkowanie filmu", "type": "slider", "var": self.water_film_lens_var, "from": 0.0, "to": 1.0, "step": 0.01},
+                {"label": "Soczewkowanie filmu",
+                    "hint": "Jawne soczewkowanie tworzy minimalną warstwę także przy grubości 0 (dotychczasowy model). Samo dodanie losowości podparametru nie włącza wyłączonej warstwy.", "type": "slider", "var": self.water_film_lens_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {"label": "Reakcja na kontury", "type": "slider", "var": self.water_film_contour_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {"label": "Połysk filmu", "type": "slider", "var": self.water_film_gloss_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {
@@ -4994,7 +5011,7 @@ class Step4AugmentationModal:
                 {
                     "label": "Profil przekroju",
                     "type": "profile_curve",
-                    "hint": "Krzywa opisuje przekrój wypukłego tuszu od lewej krawędzi znaku do prawej. Przeciągnij dwa środkowe punkty, aby zmienić kształt profilu.",
+                    "hint": "Krzywa opisuje przekrój wypukłego tuszu. Przeciągnij punkty, aby zmienić profil. Bardzo wąski spad może nie objąć żadnej próbki małego rastra; zmieni wtedy krzywą, ale nie piksele. Wpływ zależy od szerokości spadu i reliefu.",
                 },
             ]
         if key == "dirt":
@@ -5022,7 +5039,8 @@ class Step4AugmentationModal:
                 {"label": "Zakres krycia", "type": "range", "min_var": self.dirt_flow_opacity_min_var, "max_var": self.dirt_flow_opacity_max_var, "from": 0.0, "to": 1.0, "step": 0.05},
                 {"label": "Stop na konturze znaku", "var": self.dirt_flow_stop_on_contour_var, "type": "check"},
                 {"label": "Prędkość/uderzenie", "type": "slider", "var": self.vehicle_speed_var, "from": 0.0, "to": 1.0, "step": 0.05},
-                {"label": "Połysk mokrego błota", "type": "slider", "var": self.wet_mud_gloss_var, "from": 0.0, "to": 1.0, "step": 0.01},
+                {"label": "Połysk mokrego błota",
+                    "hint": "W obecnym modelu zwiększa również odbicia i kontrast reliefu przy reflektorach, także bez grudek błota. To dodatkowe powiązanie modelu oświetlenia.", "type": "slider", "var": self.wet_mud_gloss_var, "from": 0.0, "to": 1.0, "step": 0.01},
             ]
         if key == "illumination":
             if self.target == "plate":
@@ -5126,7 +5144,7 @@ class Step4AugmentationModal:
                             "from": 0.0,
                             "to": 1.0,
                             "step": 0.01,
-                            "hint": "Ile energii z pierwszej oświetlonej krawędzi ma trafić na pobliskie kontury znaków.",
+                            "hint": "Ile energii z oświetlonej krawędzi trafia na pobliskie kontury. Przy głębi 1 nie ma odbić wtórnych; dla 2–4 ich wpływ zależy od konturów i padającego światła.",
                         },
                     ]
                     if self.target != "plate"
@@ -5215,6 +5233,7 @@ class Step4AugmentationModal:
                 },
                 {
                     "label": "Rozbryzg na konturach",
+                    "hint": "Rozbryzg powstaje przy trafieniu kropli w kontur. Wymaga deszczu; konkretne trafienia zależą od fotografii i ziarna próbki.",
                     "type": "slider",
                     "var": self.rain_edge_mist_var,
                     "from": 0.0,
@@ -5610,6 +5629,7 @@ class Step4AugmentationModal:
             scale_limit=0.0,
             geometry_scale=float(self.geometry_scale_var.get()),
             mz_work_area_mode=self.mz_work_area_mode_var.get(),
+            mz_work_area_policy=self.mz_work_area_policy_var.get(),
             mz_work_area_margin_px=self.mz_work_area_margin_var.get(),
             mz_work_area_width=self.mz_work_area_width_var.get(),
             mz_work_area_height=self.mz_work_area_height_var.get(),
@@ -6441,51 +6461,24 @@ class Step4AugmentationModal:
         self._effect_seed = self._ui_random.randint(1, 2_147_483_647)
         self._refresh_preview()
 
+    def _receive_resources(self, snapshot):
+        self._memory_snapshot=dict(snapshot,available='ram_available_mib' in snapshot,
+            system_percent=snapshot.get('ram_percent',0))
+        canvas=getattr(self,'augmented_canvas',None)
+        if canvas is not None:
+            try:
+                canvas.delete('memory_overlay')
+                self._draw_memory_overlay(canvas,canvas.winfo_width(),canvas.winfo_height())
+            except tk.TclError:pass
+
     def _capture_memory_snapshot(self, stage: str = "") -> dict:
-        snapshot = {"available": False, "stage": stage}
-        if psutil is None:
-            self._memory_snapshot = snapshot
-            return snapshot
-        try:
-            process = self._process_handle
-            if process is None:
-                process = psutil.Process()
-                self._process_handle = process
-            memory_info = process.memory_info()
-            rss = float(memory_info.rss)
-            peak_wset = float(getattr(memory_info, "peak_wset", rss) or rss)
-            virtual = psutil.virtual_memory()
-            snapshot = {
-                "available": True,
-                "stage": stage,
-                "process_mb": rss / (1024.0 * 1024.0),
-                "process_peak_mb": peak_wset / (1024.0 * 1024.0),
-                "system_total_gb": float(virtual.total) / (1024.0 ** 3),
-                "system_used_gb": float(virtual.total - virtual.available) / (1024.0 ** 3),
-                "system_free_gb": float(virtual.available) / (1024.0 ** 3),
-                "system_percent": float(virtual.percent),
-            }
-        except Exception:
-            snapshot = {"available": False, "stage": stage}
-        self._memory_snapshot = snapshot
-        from ..config import logger
-        logger.debug("[AUGMENTACJA DIAGNOSTYKA] %s", self._format_memory_snapshot())
-        return snapshot
+        # Same snapshot as the main status bar. No process/system query per render.
+        self._receive_resources(self._shared_resources.snapshot)
+        return self._memory_snapshot
 
     def _format_memory_snapshot(self) -> str:
-        snapshot = getattr(self, "_memory_snapshot", {}) or self._capture_memory_snapshot()
-        stage = str(snapshot.get("stage") or "")
-        prefix = f"{stage}: " if stage else ""
-        if not snapshot.get("available"):
-            return f"{prefix}RAM: brak danych"
-        return (
-            f"{prefix}RAM procesu {snapshot.get('process_mb', 0.0):.0f} MB | "
-            f"peak {snapshot.get('process_peak_mb', 0.0):.0f} MB | "
-            f"system {snapshot.get('system_used_gb', 0.0):.1f}/"
-            f"{snapshot.get('system_total_gb', 0.0):.1f} GB "
-            f"({snapshot.get('system_percent', 0.0):.0f}%) | "
-            f"wolne {snapshot.get('system_free_gb', 0.0):.1f} GB"
-        )
+        from ..training.resource_monitor import format_desktop_resources
+        return format_desktop_resources(getattr(self,'_memory_snapshot',{}))
 
     def _refresh_geometry_inspector(self):
         if self._normalize_toolbox_key(getattr(self,'_active_toolbox',''))!='geometry':return
@@ -6635,7 +6628,7 @@ class Step4AugmentationModal:
             if getattr(self,'target',None)=='char' and hasattr(self,'mz_work_area_size_var'):
                 source_size=payload.get('full_raster_size',[]);output_size=payload.get('full_output_size',[])
                 text=('Źródło: '+'×'.join(map(str,source_size))+' px\n') if source_size else ''
-                text+=('Wynik: '+'×'.join(map(str,output_size))+' px\nRozmiar podglądowy; seria ustali wspólny obszar.' if ok and output_size else 'Wariant odrzucony. Popraw obszar lub geometrię.')
+                text+=('Wynik: '+'×'.join(map(str,output_size))+' px\nPojedyncza próbka.\nSeria ma osobny plan.' if ok and output_size else 'Wariant odrzucony. Popraw obszar lub geometrię.')
                 self.mz_work_area_size_var.set(text)
             source_status=payload.get('source_geometry_status')
             if isinstance(source_status,dict):
@@ -6727,27 +6720,51 @@ class Step4AugmentationModal:
             self._draw_geometry_annotations(canvas,payload.get('original_annotations',[]))
             self._draw_rejected_preview_notice(canvas,payload)
 
+    def _recover_work_area(self, action):
+        failure=getattr(self,'_work_area_failure',{})
+        if action not in failure.get('actions',[]):return
+        self._preview_refresh_suspended=True
+        try:
+            if action=='fit':
+                width,height=failure['fitted_size']
+                self.mz_work_area_width_var.set(str(width))
+                self.mz_work_area_height_var.set(str(height))
+            elif action=='auto':self.mz_work_area_mode_var.set('auto')
+        finally:self._preview_refresh_suspended=False
+        self._refresh_preview(redraw_only=False)
+
     def _draw_rejected_preview_notice(self,canvas,payload):
-        # Keep the original honest and the tool icons unobscured. Recovery is
-        # explicit and does not erase the operator's lighting/material settings.
         canvas.delete('source_preview_state')
-        reason=str(payload.get('geometry_error') or '')
-        heading='Geometria obcina znak — efekt nie powstał.' if 'poza obraz' in reason or 'obcina' in reason else 'Geometria odrzucona — efekt nie powstał.'
-        label=canvas.create_text(18,64,anchor='nw',
-            text=heading+' Pokazuję oryginał.\nPopraw geometrię. Światło i pozostałe ustawienia są zachowane.',
-            fill='#ffffff',font=('Segoe UI',9),width=max(120,min(620,canvas.winfo_width()-48)),tags=('source_preview_state',))
+        failure=payload.get('geometry_failure',{})
+        self._work_area_failure=failure
+        headings={'WORK_AREA_TOO_SMALL':'Za mały obszar roboczy.',
+                  'SOURCE_ANNOTATION_INVALID':'Błąd źródłowej anotacji.',
+                  'TRANSFORM_INVALID':'Transformacja niepoprawna.',
+                  'RESOURCE_LIMIT':'Brak zasobów do przygotowania obrazu.',
+                  'OUTPUT_CLIPPED':'Geometria wykracza poza granice źródła.'}
+        heading=headings.get(failure.get('code'),'Wariant nie został utworzony.')
+        reason=failure.get('message',payload.get('geometry_error',''))
+        text=heading+' Pokazuję oryginał.\n'+reason
+        if failure.get('required_size'):text+='\nMinimum dotyczy tej próbki, nie całej serii.'
+        label=canvas.create_text(18,64,anchor='nw',text=text,fill='#ffffff',font=('Segoe UI',9),
+            width=max(120,min(620,canvas.winfo_width()-48)),tags=('source_preview_state',))
         bounds=canvas.bbox(label)
         if not bounds:return
+        actions=[(a,{'fit':'Dopasuj obszar','auto':'Użyj obszaru automatycznego'}[a]) for a in failure.get('actions',[])]
+        actions.append(('restore_geometry','Przywróć geometrię'))
         x1,y1,x2,y2=bounds
-        box=canvas.create_rectangle(x1-6,y1-5,x2+6,y2+43,fill='#303438',outline='#b58c40',tags=('source_preview_state',))
+        box=canvas.create_rectangle(x1-6,y1-5,max(x2+6,x1+260),y2+len(actions)*34+9,
+            fill='#303438',outline='#b58c40',tags=('source_preview_state',))
         canvas.tag_lower(box,label)
-        button=(x1,y2+7,x1+220,y2+35)
-        canvas.create_rectangle(*button,fill='#155f3b',outline='#8bc598',tags=('source_preview_state',))
-        canvas.create_text((button[0]+button[2])/2,(button[1]+button[3])/2,text='Przywróć geometrię',
-            fill='#ffffff',font=('Segoe UI',9,'bold'),tags=('source_preview_state',))
         if canvas is self.augmented_canvas:
-            self._canvas_overlay_regions=[row for row in self._canvas_overlay_regions if row.get('kind')!='restore_geometry']
-            self._register_canvas_overlay_region('restore_geometry',button)
+            self._canvas_overlay_regions=[r for r in self._canvas_overlay_regions if r.get('kind') not in {'restore_geometry','area_fit','area_auto'}]
+        for index,(action,title) in enumerate(actions):
+            button=(x1,y2+7+index*34,x1+252,y2+35+index*34)
+            canvas.create_rectangle(*button,fill='#155f3b',outline='#8bc598',tags=('source_preview_state',))
+            canvas.create_text((button[0]+button[2])/2,(button[1]+button[3])/2,text=title,
+                fill='#ffffff',font=('Segoe UI',9,'bold'),tags=('source_preview_state',))
+            if canvas is self.augmented_canvas:
+                self._register_canvas_overlay_region(action if action=='restore_geometry' else 'area_'+action,button)
 
     def _draw_preview_images(self, payload: dict):
         original = payload.get("original_rgb")
@@ -7335,14 +7352,15 @@ class Step4AugmentationModal:
             text = self._format_memory_snapshot()
             percent = float((getattr(self, "_memory_snapshot", {}) or {}).get("system_percent", 0.0) or 0.0)
             if percent < 88:return
-            text="Mało wolnej pamięci — ogranicz liczbę otwartych podglądów."
+            text=f"Dostępny RAM: {self._memory_snapshot.get('ram_available_mib',0):.0f} MiB — zamknij zbędne podglądy."
             outline = "#58d68d"
             if percent >= 88:
                 outline = "#ff6b6b"
             elif percent >= 76:
                 outline = "#f3c86a"
             max_w = max(80, width - 20)
-            text_w = min(max(228, int(len(text) * 5.7) + 18), max_w)
+            from tkinter import font as tkfont
+            text_w = min(max(228,tkfont.Font(self.window,family='Segoe UI',size=7).measure(text)+18),max_w)
             x1 = max(10, width - text_w - 10)
             y2 = max(74, height - 10)
             y1 = max(52, y2 - 24)
@@ -9555,7 +9573,7 @@ class Step4AugmentationModal:
         if not hits:
             return None
         for region in hits:
-            if region.get("kind") in {"restore_geometry", "scene_viewport_mode", "scene_plate_texture_toggle"}:
+            if region.get("kind") in {"restore_geometry", "area_fit", "area_auto", "scene_viewport_mode", "scene_plate_texture_toggle"}:
                 return region
         first = hits[0]
         if first.get("kind") != "headlight":
@@ -10287,6 +10305,9 @@ class Step4AugmentationModal:
         if not region:
             return False
         kind = region.get("kind")
+        if kind in {'area_fit','area_auto'}:
+            self._recover_work_area(kind[5:])
+            return True
         if kind == 'restore_geometry':
             self._restore_crop_geometry()
             return True

@@ -6,6 +6,7 @@ from ..plate_ground_truth import (
     GROUND_TRUTH_SOURCE_MANUAL_Z2,
     get_plate_ground_truth,
     set_plate_ground_truth,
+    plate_text_reference,
 )
 
 
@@ -55,9 +56,10 @@ def refresh_plate_gt_editor(host) -> None:
         context_text = "Brak wybranej ramki tablicy."
     else:
         gt_text = get_plate_ground_truth(getattr(det, "attributes", None))
+        state,reference=plate_text_reference(getattr(det,'attributes',None))
         context_text = (
             f"Tablica {int(plate_idx) + 1}/{len(plates)}"
-            + (f" | GT: {gt_text}" if gt_text else " | GT: brak")
+            + (f" | GT pełne: {reference}" if state=='full' else f" | GT częściowe: {reference}" if state=='partial' else ' | Brak GT')
         )
 
     host._plate_gt_editor_syncing = True
@@ -120,6 +122,9 @@ def commit_plate_gt_editor(host, event=None):
 
     previous_attributes = dict(getattr(det, "attributes", {}) or {})
     requested_text = str(gt_var.get() or "")
+    if any(c in requested_text for c in '*?'):
+        host._update_preview_edit_status('Nie zapisano pełnego GT: numer zawiera nieznane znaki.')
+        return 'break'
 
     det.attributes = dict(previous_attributes)
     normalized = set_plate_ground_truth(

@@ -378,6 +378,8 @@ class MobileReportBundle:
     scene_evidence: dict[str, Any] = field(default_factory=dict)
     mz_input_evidence: dict[str, Any] = field(default_factory=dict)
     tv_bbox_evidence: dict[str, Any] = field(default_factory=dict)
+    f6_evidence: dict[str, Any] = field(default_factory=dict)
+    f6_display_evidence: dict[str, Any] = field(default_factory=dict)
     collection_session: dict[str, Any] = field(default_factory=dict)
     attempt_rows: tuple[dict[str, str], ...] = field(default_factory=tuple)
     attempt_total: int = 0
@@ -425,6 +427,8 @@ class MobileReportBundle:
             "sample_schema": dict(self.sample_schema),
             "mz_input_evidence": dict(self.mz_input_evidence),
             "tv_bbox_evidence": dict(self.tv_bbox_evidence),
+            "f6_evidence": dict(self.f6_evidence),
+            "f6_display_evidence": dict(self.f6_display_evidence),
             "collection_session": dict(self.collection_session),
             "attempt_rows": list(self.attempt_rows),
             "attempt_total": self.attempt_total,
@@ -607,7 +611,7 @@ class ReportBundleReader:
         safe_path = Path(path)
         if not safe_path.exists() or not safe_path.is_file():
             raise FileNotFoundError(f"Nie znaleziono raportu mobilnego: {safe_path}")
-        if zipfile.is_zipfile(safe_path):
+        if self._is_zip_bundle(safe_path):
             return self._read_zip_bundle(safe_path)
         return self._read_json_report(safe_path)
 
@@ -615,9 +619,43 @@ class ReportBundleReader:
         safe_path = Path(path)
         if not safe_path.exists() or not safe_path.is_file():
             raise FileNotFoundError(f"Nie znaleziono raportu mobilnego: {safe_path}")
-        if zipfile.is_zipfile(safe_path):
+        if self._is_zip_bundle(safe_path):
             return (self._read_zip_bundle(safe_path),)
         return self._read_json_bundles(safe_path)
+
+    @staticmethod
+    def _is_zip_bundle(path: Path) -> bool:
+        if zipfile.is_zipfile(path):
+            return True
+        # A truncated ZIP lacks its central directory. Do not mistake the
+        # entire archive size for a JSON size, or read binary data as text.
+        # Older exports are JSON objects/arrays even with .alprsession suffix.
+        # Recognize only a text opening; the normal JSON reader retains its size
+        # cap and syntax checks. A PK signature can never fall through to JSON.
+        with path.open("rb") as stream:
+            signature = stream.read(4)
+            stream.seek(0)
+            opening = stream.read(3)
+            if opening != b"\xef\xbb\xbf":
+                stream.seek(0)
+            first = b""
+            remaining = 32 * 1024 * 1024 + 1
+            while remaining > 0:
+                chunk = stream.read(min(65536, remaining))
+                remaining -= len(chunk)
+                opening = chunk.lstrip(b" \r\n\t")
+                if opening or not chunk:
+                    first = opening[:1]
+                    break
+        looks_json = first in (b"{", b"[")
+        if (path.suffix.lower() in (".alprsession", ".zip") and not looks_json) or signature.startswith(b"PK"):
+            raise ValueError(
+                "Import integralności: archiwum ZIP jest niekompletne lub uszkodzone. "
+                "Nie można odczytać katalogu ZIP. "
+                "Wskaż kompletną kopię lub ponowny eksport tej samej zapisanej sesji. "
+                f"Plik: {path.name} ({path.stat().st_size} B)."
+            )
+        return False
 
     def _read_json_report(self, path: Path) -> MobileReportBundle:
         bundles = self._read_json_bundles(path)
@@ -832,7 +870,7 @@ class ReportBundleReader:
             if collection_session.get("schema") == "alpr_crop_session_v1":
                 errors.append(
                     "To paczka Akwizycji Androida, a nie sesja badawcza. "
-                    "Otwórz ją przez Z3 > Akwizycja Androida. "
+                    "Otwórz ją przez Z3 / PZ1 > Fotografie + anotacje XML > Inne źródła > Importuj zapisane wycinki z telefonu. "
                     "Selekcja niepustych MZ nie pozwala ocenić jakości całego pipeline'u."
                 )
             report_payload = read_json("report.json", optional=True)
@@ -974,13 +1012,23 @@ class ReportBundleReader:
             else:
                 bundle_kind = "unknown"
 
+            from .mobile_f6_execution_evidence import read_extension as read_f6_extension
+            f6_evidence = dict(available=False, status='ABSENT')
+            try:
+                f6_evidence = read_f6_extension(archive, sample_schema, collection_session, manifest, report_payload)
+                if errors and f6_evidence.get('available'):
+                    raise ValueError('ARCHIVE_INTEGRITY_FAILURE')
+                if f6_evidence.get('status') == 'PARTIAL':warnings.append('F6: niekompletny dziennik wykonania; brak dowodu pozostaje N/A.')
+            except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile) as exc:
+                errors.append('F6 execution evidence contract: ' + str(exc))
+                f6_evidence = dict(available=False, status='INVALID', reason=str(exc))
             scene_evidence = dict(available=False, status='ABSENT', scenes=(), roles=())
             if errors and any((sample_schema.get('capabilities') or {}).get(k) for k in ('scene_evidence_v1','mt_detection_roles_v1')):
                 scene_evidence = dict(available=False, status='INVALID', scenes=(), roles=(), reason='ARCHIVE_INTEGRITY_FAILURE')
             if not errors:
                 from .mobile_scene_evidence import read_extension
                 try:
-                    scene_evidence = read_extension(archive, sample_schema, collection_session, manifest, report_payload)
+                    scene_evidence = read_extension(archive, sample_schema, collection_session, manifest, report_payload, f6=f6_evidence)
                     if scene_evidence['status'] == 'PARTIAL':
                         warnings.append('F5A: niekompletne dowody scen/ról; brakujące jednostki pozostają N/A.')
                 except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile) as exc:
@@ -1000,7 +1048,7 @@ class ReportBundleReader:
             from .mobile_tv_bbox_evidence import read_extension as read_tv_extension, absent as tv_absent
             tv_bbox_evidence = tv_absent()
             try:
-                tv_bbox_evidence = read_tv_extension(archive, sample_schema, collection_session, manifest, report_payload)
+                tv_bbox_evidence = read_tv_extension(archive, sample_schema, collection_session, manifest, report_payload, f6=f6_evidence)
                 if errors and tv_bbox_evidence.get('available'):
                     raise ValueError('ARCHIVE_INTEGRITY_FAILURE')
                 if tv_bbox_evidence['status'] == 'PARTIAL':
@@ -1008,6 +1056,22 @@ class ReportBundleReader:
             except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError, OSError, zipfile.BadZipFile) as exc:
                 errors.append('TV BBOX evidence contract: ' + str(exc))
                 tv_bbox_evidence = dict(available=False, status='INVALID', rows=[], dependencies={}, reason=str(exc))
+            if f6_evidence.get('available') and not errors:
+                from .mobile_f6_execution_evidence import validate_bindings
+                try:
+                    validate_bindings(archive, manifest, collection_session, f6_evidence, tv_bbox_evidence, scene_evidence)
+                except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile) as exc:
+                    errors.append('F6 binding contract: ' + str(exc))
+                    f6_evidence = dict(available=False, status='INVALID', reason=str(exc))
+            from .mobile_f6_display_evidence import read_extension as read_display_extension, absent as display_absent
+            f6_display_evidence = display_absent()
+            try:
+                f6_display_evidence = read_display_extension(archive, sample_schema, collection_session, manifest, f6_evidence, tv_bbox_evidence)
+                if errors and f6_display_evidence.get('available'):raise ValueError('ARCHIVE_INTEGRITY_FAILURE')
+                if f6_display_evidence.get('status') == 'PARTIAL':warnings.append('F6 display: incomplete evidence remains N/A.')
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError, OSError, zipfile.BadZipFile) as exc:
+                errors.append('F6 display contract: ' + str(exc))
+                f6_display_evidence = dict(available=False, status='INVALID', contexts=[], draws=[], reason=str(exc))
             tensor_entries = set(mz_input_evidence.get('tensor_payloads', ()))
             if any(name not in tensor_entries for name in embedded_model_entries):
                 warnings.append(
@@ -1037,6 +1101,8 @@ class ReportBundleReader:
                                 mz_input_evidence_status=mz_input_evidence['status'])
             if tv_bbox_evidence.get('available'):
                 capabilities.update(tv_bbox_crop_v1=True, tv_bbox_status=tv_bbox_evidence['status'])
+            if f6_evidence.get('available'):
+                capabilities.update(f6_final180_v1=True, f6_status=f6_evidence['status'])
             artifact_flags = {
                 "has_traces": bool(trace_total),
                 "has_thermal": bool(thermal_total),
@@ -1108,6 +1174,8 @@ class ReportBundleReader:
                 scene_evidence=scene_evidence,
                 mz_input_evidence=mz_input_evidence,
                 tv_bbox_evidence=tv_bbox_evidence,
+                f6_evidence=f6_evidence,
+                f6_display_evidence=f6_display_evidence,
                 attempt_total=attempt_total,
                 attempts_available=attempts_available,
                 log_preview=log_preview,

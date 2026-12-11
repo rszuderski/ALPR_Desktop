@@ -172,9 +172,9 @@ def test_native_browser_note_selection_search_and_refresh_do_not_write(tmp_path,
         browser._show_report(first);pump()
         assert browser.phone_note_text.get('1.0','end-1c')==first.raw['experiment']['notes']
         assert browser.phone_note_text.cget('wrap')=='word' and browser.phone_note_text.cget('state')=='disabled'
-        assert browser.hero_title_var.get()=='Brak zapisanej nazwy sesji'
+        assert browser.hero_title_var.get().startswith('Raport · ')
         assert 'Seria: SERIA' in browser.hero_meta_var.get() and 'package' not in browser.hero_meta_var.get()
-        assert tuple(browser.report_table.tree.cget('displaycolumns'))==('Wybor','Nazwa','Wariant','Powt.','Weryfikacja','Data')
+        assert tuple(browser.report_table.tree.cget('displaycolumns'))==('Wybor','Nazwa','Weryfikacja')
         assert browser.phone_note_text.winfo_ismapped()
         assert browser.phone_note_text.winfo_rootx()+browser.phone_note_text.winfo_width() <= browser.window.winfo_rootx()+browser.window.winfo_width()
         if os.environ.get('ALPR_PHONE_METADATA_AUDIT'):

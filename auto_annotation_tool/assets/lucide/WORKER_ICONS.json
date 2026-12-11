@@ -1,0 +1,46 @@
+{
+  "version": "1.88.0",
+  "renderer": "resvg-py 0.5.0",
+  "icons": [
+    {
+      "name": "network",
+      "url": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/network.svg",
+      "sha256": "626be730feea1e5ea7539fbf78b4a3fcb927ce5d7dc43364f2216908672ac792"
+    },
+    {
+      "name": "laptop",
+      "url": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/laptop.svg",
+      "sha256": "b8389056d3b7125670b60a4bd03e6d4ecc440e228f4140e7b66c4e97dcb0dc70"
+    },
+    {
+      "name": "server",
+      "url": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/server.svg",
+      "sha256": "f7bea54b609dc488f3b848995014041846b2443fd2a880653e9e583d7a034f61"
+    },
+    {
+      "name": "link",
+      "url": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/link.svg",
+      "sha256": "604dce535fd3ee991fbb0444c22f9c0ae7f41b8b035c83cc34455fd3894f7198"
+    },
+    {
+      "name": "list-ordered",
+      "url": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/list-ordered.svg",
+      "sha256": "df549e10677b86c9a9f07c0c696b40a4937019212e73bc982a4e8dae7c557d8f"
+    },
+    {
+      "name": "file-text",
+      "url": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/file-text.svg",
+      "sha256": "52ca55846c202335fb870c8aa23e9345630ec10489303756d62e750f7109605c"
+    },
+    {
+      "name": "upload",
+      "url": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/upload.svg",
+      "sha256": "42816ee1fa0e9d3b82272a97615c1e562b0e9de64780ebf21963bc1db0ceffd1"
+    },
+    {
+      "name": "download",
+      "url": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/download.svg",
+      "sha256": "3daeee13ded5a3afa2198b1bb4e2262d163922f97d96ac6ff9953e8ed4fe039d"
+    }
+  ]
+}

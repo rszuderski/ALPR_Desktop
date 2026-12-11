@@ -58,6 +58,8 @@ def fit_figure(fig,*,preview=False):
 
 
 def make_figure(cohort,metric_id,scenario):
+    if cohort.question == 'F5A':
+        return _f5a_figure(cohort, metric_id, scenario)
     from matplotlib.figure import Figure
     from matplotlib.patches import Patch
     from matplotlib.ticker import FuncFormatter,MaxNLocator
@@ -113,5 +115,70 @@ def make_figure(cohort,metric_id,scenario):
         title=copy['title'],subtitle=copy['subtitle'],axis_label=copy['x_axis'],footnote=copy['footnote'],
         rows=[dict(session_id=s.input.session_id,source_archive_sha256=s.input.source_sha256,
             label=session_label(s),annotation=bar_label(s.metrics[metric_id]),metric=s.metrics[metric_id].payload()) for s in sessions])
+    fit_figure(fig)
+    return fig
+
+
+def _f5a_figure(cohort, metric_id, scenario):
+    """Three variant rows; unavailable measurements stay in diagnostics."""
+    from matplotlib.figure import Figure
+    from matplotlib.patches import Patch
+    from matplotlib.ticker import FuncFormatter, MaxNLocator
+    from matplotlib.transforms import blended_transform_factory
+    from .mobile_analysis import metric_definition
+    from .mobile_analysis_f5a import ALGORITHM_ID, aggregate
+    from .mobile_analysis_presentation import metric_labels
+    rows = aggregate(cohort, metric_id, scenario)
+    copy = metric_labels(metric_id, 'F5A')
+    fig = Figure(figsize=(14 / 2.54, 5.7), facecolor='white')
+    ax = fig.subplots()
+    values = [r['value'] for r in rows]
+    ax.set_ylim(2.6, -.6)
+    ax.set_xlim(0, max(1, max((v for v in values if v is not None), default=1) * 1.06))
+    ax.set_yticks(range(3), ['R0', 'R1', 'R2'])
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=4, integer=copy['display_type'] == 'count'))
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, pos: number(x, 0, trim=True)))
+    ax.grid(axis='x', color='#d3d8dd', linewidth=.55)
+    ax.set_axisbelow(True)
+    for name in ('top', 'right', 'left'):
+        ax.spines[name].set_visible(False)
+    annotations = []
+    transform = blended_transform_factory(fig.transFigure, ax.transData)
+    missing = []
+    for i, row in enumerate(rows):
+        if row['value'] is None:
+            reasons = row['missing_reasons']
+            missing.append(row['variant'] + ': ' + ('MP wyłączony' if 'MP_DISABLED' in reasons else 'N/A; powód w tabeli źródeł'))
+            continue
+        style = STYLES[row['variant']]
+        ax.barh(i, row['value'], height=.44, color=style['color'], hatch=style['hatch'], edgecolor='#303b44', linewidth=.45)
+        unit = ' ms' if metric_definition(metric_id)[1] == 'ms' else ''
+        label = number(row['value'], 1 if unit else 0, trim=bool(unit)) + unit
+        label += f"\n{row['n_sessions']}/{row['n_sessions_selected']} sesji · n={row['n_source_observations']}/{row['n_source_observations_total']} śladów"
+        if row['status'] == 'SUBSET' and metric_id.endswith('_calls'):
+            label += '\nsuma częściowa'
+        artist = ax.text(.655, i, label, transform=transform, va='center', ha='left', color='#1f2933', clip_on=False)
+        annotations.append((artist, label, False))
+    def text(full):
+        artist = fig.text(.02, 1, full, ha='left', va='top', fontfamily='DejaVu Sans', color='#1f2933')
+        artist._alpr_full_text = full
+        return artist
+    note = copy['footnote'] + ('\n' + '; '.join(missing) if missing else '')
+    note += '\nŹródło: traces.csv z archiwów Android; SHA i mianowniki w CSV/JSON.'
+    context = text('F5A · MP / ROI · ' + scenario)
+    title = text(copy['title'])
+    subtitle = text(copy['subtitle'])
+    foot = text(note)
+    foot.set_verticalalignment('bottom')
+    legend = fig.legend(handles=[Patch(label=v, facecolor=STYLES[v]['color'], hatch=STYLES[v]['hatch'], edgecolor='#303b44')
+                                for v in ('R0', 'R1', 'R2')], loc='upper left', ncols=3, frameon=False)
+    fig._alpr_layout = dict(context=context, title=title, subtitle=subtitle, note=foot, legend=legend,
+        rows=['R0', 'R1', 'R2'], annotations=annotations, x_label=copy['x_axis'], legend_inline=False)
+    fig._alpr_analysis = dict(metric_id=metric_id, scenario=scenario, protocol=ALGORITHM_ID,
+        gt_mode='NOT_APPLICABLE_TIMING', chronology='RETROSPECTIVE_DESCRIPTIVE_PERFORMANCE',
+        qualification=cohort.performance.get('status'), values=values, rows=rows,
+        sources=[s.input.source_sha256 for s in cohort.sessions], session_ids=[s.input.session_id for s in cohort.sessions],
+        source_unit=metric_definition(metric_id)[1], render_unit=metric_definition(metric_id)[1],
+        publication_width_cm=14, title=copy['title'], subtitle=copy['subtitle'], footnote=note)
     fit_figure(fig)
     return fig

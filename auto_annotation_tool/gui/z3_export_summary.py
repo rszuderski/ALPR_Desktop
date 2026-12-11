@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 from datetime import datetime
 
+from ..workflow_context import in_campaign_context, resolve_work_context
 from ..campaign_manager import CAMPAIGN
+from .z3_paths import _in_campaign_step3_context
 
 
 def _with_summary_location(summary: dict, summary_path: Path) -> dict:
@@ -59,20 +61,25 @@ def build_step3_export_summary(
     gold_exists = bool(gold_dataset_path and Path(gold_dataset_path).exists())
     review_exists = bool(review_pack_path and Path(review_pack_path).exists())
     retry_exists = bool(retry_pack_path and Path(retry_pack_path).exists())
+    in_campaign=_in_campaign_step3_context(host)
     try:
-        campaign_iteration = int(CAMPAIGN.get_current_iteration_num() or 0)
+        campaign_iteration = int(CAMPAIGN.get_current_iteration_num() or 0) if in_campaign else 0
     except Exception:
         campaign_iteration = 0
     try:
-        campaign_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        campaign_project = str(resolve_work_context(host).project or "").strip() if in_campaign else ''
     except Exception:
         campaign_project = ""
     try:
-        campaign_project_root = str(CAMPAIGN.get_active_project_root_dir() or "")
+        campaign_project_root = str(CAMPAIGN.get_active_project_root_dir() or "") if in_campaign else ''
     except Exception:
         campaign_project_root = ""
+    try:source_preview_dir=str(host.preview_dir_var.get() or '').strip()
+    except Exception:source_preview_dir=''
 
     return {
+        "mode": "campaign" if in_campaign else "free",
+        "source_preview_dir": source_preview_dir,
         "project": campaign_project,
         "project_root": campaign_project_root,
         "gold_dataset_created": gold_exists,
@@ -90,6 +97,7 @@ def build_step3_export_summary(
         "perfect_strategy_counts": counts.get("strategy_counts", host._empty_perfect_strategy_counts()),
         "perfect_strategy_char_counts": counts.get("strategy_char_counts", host._empty_perfect_strategy_counts()),
         "selected_gold_export_strategies": sorted(host._get_selected_gold_export_strategy_buckets()),
+        "selected_gold_export_sources": sorted(getattr(host, "_get_selected_gold_export_source_buckets", lambda: set())()),
         "iteration": int(campaign_iteration or 0),
         "source_iteration": int(campaign_iteration or 0),
         "created_iteration": int(campaign_iteration or 0),
@@ -106,12 +114,27 @@ def write_step3_export_summary(host, summary: dict) -> Path:
 
 
 def read_step3_export_summary(host) -> dict:
+    # Free mode is bound to the explicitly selected crop run. A recent export
+    # elsewhere (or a retained campaign directory) is not its current result.
+    if not _in_campaign_step3_context(host):
+        try:
+            raw=str(host.preview_dir_var.get() or '').strip()
+            if not raw:return {}
+            preview=Path(raw)
+            if not (preview/'metadata.json').is_file() or not (preview/'images').is_dir():return {}
+            path=preview/'export_summary.json'
+            loaded=json.loads(path.read_text('utf-8-sig'))
+            declared=str(loaded.get('source_preview_dir') or '').strip()
+            if declared and Path(declared).resolve()!=preview.resolve():return {}
+            return _with_summary_location(loaded,path) if isinstance(loaded,dict) else {}
+        except (OSError,ValueError,TypeError,AttributeError):
+            return {}
     try:
-        in_campaign = bool(getattr(host, "_step3_linear_mode", False) and CAMPAIGN.get_active_project_name())
+        in_campaign = in_campaign_context(host)
     except Exception:
         in_campaign = False
     try:
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip() if in_campaign else ""
+        active_project = str(resolve_work_context(host).project or "").strip() if in_campaign else ""
     except Exception:
         active_project = ""
     try:

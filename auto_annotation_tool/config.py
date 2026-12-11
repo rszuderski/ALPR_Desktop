@@ -10,6 +10,7 @@ import importlib.util
 from dataclasses import dataclass, field
 from typing import FrozenSet
 from pathlib import Path
+from alpr_runtime import workspace_root
 
 # ============================================================================
 # LOGOWANIE
@@ -116,7 +117,6 @@ def resolve_runtime_device(device: str | int | None = "auto") -> str | int:
     if raw.isdigit():
         return int(raw)
     return device or "cpu"
-    logger.debug(f"Ultralytics/PyTorch pominięty podczas startu GUI: {e}")
 
 try:
     import cv2
@@ -202,7 +202,7 @@ class Config:
     # widoczne i zapisywane ścieżki na fizyczny katalog docelowy junctiona.
     # Fizyczne .resolve() nadal stosujemy lokalnie tam, gdzie porównujemy
     # tożsamość dwóch ścieżek, ale nie przy definiowaniu rootu aplikacji.
-    WORKSPACE_DIR: Path = Path("Workspace").absolute()
+    WORKSPACE_DIR: Path = workspace_root()
     
     DIR_1_RAW: Path         = WORKSPACE_DIR / "1_raw_images"
     DIR_2_AUTO_ANN: Path    = WORKSPACE_DIR / "2_auto_annotations"

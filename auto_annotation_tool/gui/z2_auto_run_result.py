@@ -2,6 +2,7 @@
 
 from ..config import CONFIG
 import copy
+import json
 from pathlib import Path
 
 
@@ -37,9 +38,92 @@ def merge_completed_view(annotations, image_map, previous_state):
         if name in seen:
             continue
         seen.add(name)
-        result.append(by_name[name] if name in by_name else copy.deepcopy(old))
+        result.append(merge_plate_proposals(old,by_name[name]) if name in by_name else copy.deepcopy(old))
     result.extend(ann for ann in annotations if ann.filename.lower() not in seen)
     return result, merged_map
+
+
+def merge_plate_proposals(old,predicted):
+    """MT assists existing objects; references and identities are never replaced."""
+    result=copy.deepcopy(old);used=set()
+    for index,value in (getattr(predicted,'mt_roi_attempts',None) or {}).items():
+        if 0<=index<len(result.detections):
+            result.detections[index].attributes=dict(result.detections[index].attributes or {},mt_roi_attempt=value)
+    def overlap(a,b):
+        ax,ay,ar,ab=a.bbox;bx,by,br,bb=b.bbox
+        inter=max(0,min(ar,br)-max(ax,bx))*max(0,min(ab,bb)-max(ay,by))
+        return inter/max(1e-9,min((ar-ax)*(ab-ay),(br-bx)*(bb-by)))
+    for prediction in predicted.detections or []:
+        if str(prediction.label).lower()!='plate':continue
+        candidates=[(overlap(d,prediction),i,d) for i,d in enumerate(result.detections) if str(d.label).lower()=='plate']
+        target=(prediction.attributes or {}).get('auto_target_detection_index')
+        if target is not None:
+            candidates=[v for v in candidates if v[1]==int(target)]
+        score,i,match=max(candidates,key=lambda v:v[0]) if candidates else (0,None,None)
+        if score>=.5:
+            if i in used:continue
+            if target is None and sum(v[0]>=.5 for v in candidates)>1:continue
+            used.add(i)
+            # Store a proposal alongside the reference. This neither changes
+            # its geometry nor invalidates an existing external AZ revision.
+            from .z2_gt_readiness import plate_geometry_valid
+            from ..annotators.plate_roi import needs_pose
+            if prediction.polygon and not (getattr(prediction,'geometry',None) or {}).get('bbox_fallback') and (needs_pose(match) or not plate_geometry_valid(match)) and not (match.attributes or {}).get('auto_pose_proposal'):
+                match.attributes=dict(match.attributes or {},auto_pose_proposal=json.dumps(prediction.polygon),auto_proposal_confidence=str(prediction.confidence))
+                if (prediction.attributes or {}).get('auto_pose_context'):
+                    match.attributes['auto_pose_proposal_provenance']=prediction.attributes['auto_pose_context']
+        else:
+            proposal=copy.deepcopy(prediction)
+            proposal.attributes=dict(proposal.attributes or {},auto_proposal='true',annotation_origin='auto_proposal')
+            result.detections.append(proposal)
+    return result
+
+
+def accept_selected_proposal(host):
+    editable=getattr(host,'_preview_is_editable',None)
+    if callable(editable) and not editable():return False
+    ann=host._get_preview_annotation()
+    if ann is None:return
+    index=host._get_selected_plate_index_for_ann(ann)
+    plates=host._get_plate_detections(ann)
+    if index is None or index>=len(plates):return
+    plate=plates[index];attrs=dict(plate.attributes or {})
+    raw=attrs.get('source_pose_proposal') or attrs.get('auto_pose_proposal')
+    if not raw and attrs.get('auto_proposal')!='true':
+        host._update_preview_edit_status('Aktywna tablica nie ma propozycji Pose.');return False
+    push=getattr(host,'_push_preview_history_snapshot',None)
+    if callable(push):push(ann,lightweight_plate_edit=True)
+    from ..pose_geometry import finalize_manual_geometry,hydrate_stored_geometry
+    if not isinstance(getattr(plate,'geometry',None),dict):
+        hydrate_stored_geometry(plate,image_size=(ann.width,ann.height))
+    quad=plate.polygon
+    if raw:
+        quad=json.loads(raw)
+        attrs.setdefault('geometry_before_pose_acceptance',json.dumps(dict(bbox=plate.bbox,polygon=plate.polygon,geometry=plate.geometry)))
+    if attrs.get('source_pose_proposal'):
+        attrs['accepted_source_pose_proposal']=attrs['source_pose_proposal']
+    attrs.pop('source_pose_proposal',None);attrs.pop('auto_pose_proposal',None);attrs.pop('auto_proposal',None)
+    attrs.update(manually_edited='true',pose_proposal_accepted='true')
+    plate.attributes=attrs
+    finalize_manual_geometry(plate,quad,image_size=(ann.width,ann.height))
+    host._mark_preview_image_dirty(ann,refresh_list=False,refresh_row=True)
+    host._refresh_preview_canvas(refresh_chrome=False)
+    host._schedule_preview_post_interaction_refresh(delay_ms=300)
+    save=getattr(host,'_schedule_preview_autosave',None)
+    if callable(save):save(status_message='Zapisano przyjętą propozycję Pose.')
+    return True
+
+
+def accept_selected_proposal_shortcut(host,event=None):
+    if not host._preview_shortcuts_enabled(event,allow_when_fullscreen=True):return None
+    widget=getattr(event,'widget',None)
+    if widget is not None and widget.winfo_class() in {'Entry','TEntry','Text','TCombobox','Spinbox','TSpinbox'}:return None
+    if int(getattr(event,'state',0) or 0)&(0x4|0x8|0x20000):return None
+    if host._preview_shortcut_is_duplicate(event,'preview-accept-pose-proposal'):return 'break'
+    if getattr(host,'_preview_draw_mode',False) or getattr(host,'_preview_drag_state',None) is not None:
+        host._update_preview_edit_status('Dokończ edycję ramki przed przyjęciem propozycji Pose.');return 'break'
+    accept_selected_proposal(host)
+    return 'break'
 
 
 def protected_view_bundle(previous_state, protected_names, *, build_manual_override=None):

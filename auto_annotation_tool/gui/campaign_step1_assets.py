@@ -2160,7 +2160,7 @@ def _get_project_start_plate_source_info(self) -> dict:
     xml_path = str(stored_plate_source.get("source_xml_path") or "").strip()
     images_path = str(stored_plate_source.get("source_input_path") or "").strip()
     source_mode = str(stored_plate_source.get("source_mode") or "").strip().lower()
-    if source_mode not in {"approved", "draft"}:
+    if source_mode not in {"approved", "draft", "project_resource_import"}:
         source_mode = ""
 
     run_dir = None
@@ -2328,7 +2328,7 @@ def _sync_iteration_artifact_registry_from_project_start(self, progress_callback
     plate_xml_raw = str(stored_plate_source.get("source_xml_path") or "").strip()
     plate_images_raw = str(stored_plate_source.get("source_input_path") or "").strip()
     plate_source_mode = str(stored_plate_source.get("source_mode") or "").strip().lower()
-    if plate_source_mode not in {"approved", "draft"}:
+    if plate_source_mode not in {"approved", "draft", "project_resource_import"}:
         plate_source_mode = ""
 
     plate_run_dir = None
@@ -4804,6 +4804,10 @@ def _import_project_start_plate_run(
         return
     _notify_progress(10, "Sprawdzam plik annotations.xml...")
     selected_run_dir = selected_xml_path.parent
+    from .input_collections_ui import prompt
+    input_collection=prompt(dialog_parent,selected_run_dir)
+    if input_collection is None:return
+    input_collection.setdefault('role','annotations')
     package_images_dir = selected_run_dir / "images"
     try:
         if (
@@ -4882,6 +4886,7 @@ def _import_project_start_plate_run(
         }
         imported_run_dir, error_message, needs_image_dir = annotation_tab._import_external_annotation_run_to_workspace(
             selected_run_dir,
+            input_collection=input_collection,
             compatible_images_dir=selected_images_dir,
             allowed_normalized_names=(allowed_import_names or None),
             copy_images=False,
@@ -4923,6 +4928,7 @@ def _import_project_start_plate_run(
             }
             imported_run_dir, error_message, _needs_image_dir = annotation_tab._import_external_annotation_run_to_workspace(
                 selected_run_dir,
+                input_collection=input_collection,
                 compatible_images_dir=selected_images_dir,
                 allowed_normalized_names=(allowed_import_names or None),
                 copy_images=False,
@@ -4989,6 +4995,7 @@ def _import_project_start_plate_run(
             }
             imported_run_dir, error_message, _needs_image_dir = annotation_tab._import_external_annotation_run_to_workspace(
                 final_run_dir,
+                input_collection=input_collection,
                 compatible_images_dir=resolved_images_dir,
                 allowed_normalized_names=(matched_names or selected_image_names),
                 copy_images=False,

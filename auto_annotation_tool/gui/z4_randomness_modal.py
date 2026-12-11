@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import font as tkfont, ttk
 
 from ..training.augmentation_ranges import (
-    GROUP_LABELS, SPECS, RangeDraft, legacy_amount, range_bounds, unavailable_reason,
+    GROUP_LABELS, SPECS, RangeDraft, legacy_amount, range_bounds, unavailable_reason, public_specs, PROFILE_DESCRIPTIONS,
 )
 from ..training.dataset_augmentation import preview_augmentation_image
 from .app_window_recovery import configure_minimizable_modal
@@ -25,7 +25,18 @@ class RandomnessModal:
     def __init__(self, owner, *, show=True):
         self.owner = owner
         self.base = owner._profile_from_vars().normalized()
-        self.draft = RangeDraft(self.base)
+        self.source_size=None
+        source=getattr(owner,'_current_sample',None)
+        if source:
+            from PIL import Image
+            try:
+                with Image.open(source) as image:self.source_size=image.size
+            except OSError:pass
+        self.draft = RangeDraft(self.base,self.source_size)
+        self.specs=public_specs(self.base.task_target,self.source_size)
+        self._entry_base=self.base
+        self._saved_manual=self.base.manual_randomness
+        self._preview_payloads=[]
         self.closed = False
         self.rows = {}
         self._images = []
@@ -76,10 +87,13 @@ class RandomnessModal:
         ttk.Label(header, text="Odchyłki serii", font=self._title_font).pack(side="left")
         context = "MT · pełna scena" if self.base.task_target == "plate" else "MZ · wycinek tablicy"
         ttk.Label(header, text=context).pack(side="right")
-        has_legacy = any(legacy_amount(self.draft.legacy, field) for spec in SPECS for field in spec.fields)
-        intro = "Wartość bazowa → odchylenie ± → zakres w serii. Zastosowanie włącza tryb Ręczny."
-        if has_legacy:
-            intro += " Parametry „Z presetu” zachowują dotychczasowe losowanie, dopóki ich nie zmienisz."
+        from ..training.dataset_augmentation import AUGMENTATION_RANDOMNESS_LABELS
+        self._mode_labels=AUGMENTATION_RANDOMNESS_LABELS
+        self.mode_var=tk.StringVar(self.window,self._mode_labels[self.base.randomness_mode])
+        mode_choice=ttk.Combobox(header,textvariable=self.mode_var,values=list(self._mode_labels.values()),state='readonly',width=19)
+        mode_choice.pack(side='left',padx=12)
+        mode_choice.bind('<<ComboboxSelected>>',self._change_profile)
+        intro=PROFILE_DESCRIPTIONS[self.base.randomness_mode]+' Nawiasy: liczba losowanych pól.'
         self.intro = ttk.Label(shell, text=intro, wraplength=950, justify="left")
         self.intro.grid(row=1, column=0, sticky="ew", pady=(6, 12))
         shell.bind("<Configure>", lambda event: self.intro.configure(wraplength=max(300, event.width-28)), add="+")
@@ -97,19 +111,19 @@ class RandomnessModal:
                               borderwidth=0, highlightthickness=0, background=background,
                               foreground=foreground, font="TkDefaultFont")
         self.nav.grid(row=0, column=0, sticky="ns", padx=(0, 14))
-        self.groups = [group for group in GROUP_LABELS if any(s.group == group and self.base.task_target in s.targets for s in SPECS)]
+        self.groups = [group for group in GROUP_LABELS if any(s.group == group and self.base.task_target in s.targets for s in self.specs)]
         self.nav.bind("<<ListboxSelect>>", self._select_group)
         editor = ttk.Frame(body)
         editor.grid(row=0, column=1, sticky="nsew")
         editor.columnconfigure(0, weight=1)
-        editor.rowconfigure(1, weight=1)
+        editor.rowconfigure(1, weight=1, minsize=110)
         controls = ttk.Frame(editor)
         controls.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         self.group_title = ttk.Label(controls, font=self._bold_font)
         self.group_title.pack(side="left")
         self.advanced = tk.BooleanVar(self.window, value=False)
         ttk.Checkbutton(controls, text="Zaawansowane", variable=self.advanced, command=self._toggle_advanced).pack(side="right")
-        self.canvas = tk.Canvas(editor, background=background, highlightthickness=0, width=300)
+        self.canvas = tk.Canvas(editor, background=background, highlightthickness=0, width=300, height=160)
         self.canvas.grid(row=1, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(editor, orient="vertical", command=self.canvas.yview)
         scrollbar.grid(row=1, column=1, sticky="ns")
@@ -140,8 +154,15 @@ class RandomnessModal:
         ttk.Button(top, text="Losuj inne próbki", command=self.reroll).pack(side="right")
         self.expand_preview_button = ttk.Button(top, text="Powiększ podgląd", command=self._toggle_preview_expansion)
         self.expand_preview_button.pack(side="right", padx=(6, 8))
-        self.preview_status = ttk.Label(preview, text="", wraplength=920)
-        self.preview_status.grid(row=1, column=0, sticky="ew", pady=(2, 5))
+        status_host=ttk.Frame(preview,height=tkfont.nametofont('TkDefaultFont').metrics('linespace')*3)
+        status_host.grid(row=1,column=0,sticky='ew',pady=(2,5));status_host.grid_propagate(False)
+        self.preview_status = ttk.Label(status_host,text='',wraplength=920)
+        self.preview_status.grid(row=0,column=0,sticky='ew')
+        status_host.columnconfigure(0,weight=1)
+        self.recovery_bar=ttk.Frame(status_host)
+        self.recovery_bar.grid(row=1,column=0,sticky='w')
+        self.fit_button=ttk.Button(self.recovery_bar,text='Dopasuj obszar',command=lambda:self._recover_area('fit'))
+        self.auto_button=ttk.Button(self.recovery_bar,text='Użyj obszaru automatycznego',command=lambda:self._recover_area('auto'))
         self.preview_area = ttk.Frame(preview, height=300)
         self.preview_area.grid(row=2, column=0, sticky="nsew")
         self.preview_area.grid_propagate(False)
@@ -174,6 +195,11 @@ class RandomnessModal:
         ttk.Button(footer, text="Anuluj", command=self.close).grid(row=0, column=1, padx=(0, 8))
         self.apply_button = ttk.Button(footer, text="Zastosuj odchyłki", command=self.apply)
         self.apply_button.grid(row=0, column=2)
+        from ..training.resource_monitor import desktop_resource_sampler,format_desktop_resources
+        self.resource_status=ttk.Label(footer,font=('Segoe UI',8))
+        self.resource_status.grid(row=1,column=0,columnspan=3,sticky='w',pady=(4,0))
+        self._resources=desktop_resource_sampler(self.window)
+        self._resources.subscribe(self.resource_status,lambda snapshot:self.resource_status.configure(text=format_desktop_resources(snapshot,compact=True)))
         self.active_group = "weather" if "weather" in self.groups else self.groups[0]
         self._update_nav()
         self._render_group()
@@ -196,7 +222,7 @@ class RandomnessModal:
     def _place_initial_sash(self):
         self._sash_after = None
         if not self.closed and not self._preview_expanded and self.preview_split.winfo_height() > 200:
-            self.preview_split.sashpos(0, min(260, max(190, int(self.preview_split.winfo_height() * .40))))
+            self.preview_split.sashpos(0, min(230, max(150, int(self.preview_split.winfo_height() * .30))))
 
     def _layout_preview_cells(self):
         comparison = self.preview_view.get() == "Porównanie 2×2"
@@ -212,6 +238,7 @@ class RandomnessModal:
             elif i == selected:
                 cell.grid(row=0, column=0, sticky="nsew")
         self._preview_resized()
+        self._show_recovery()
 
     def _toggle_preview_expansion(self):
         if self._preview_expanded:
@@ -251,11 +278,14 @@ class RandomnessModal:
         self._resize_after = self.window.after(60, self._redraw_preview_images)
 
     def _update_nav(self):
+        actual_mode=self.draft.render_profile().randomness_mode
+        self.mode_var.set(self._mode_labels[actual_mode])
+        self.intro.configure(text=PROFILE_DESCRIPTIONS[actual_mode]+' Nawiasy: liczba losowanych pól.')
         self.nav.delete(0, "end")
         for group in self.groups:
-            specs = [s for s in SPECS if s.group == group and self.base.task_target in s.targets]
-            count = sum(self.draft.state(s)[0] != "fixed" and not unavailable_reason(s, self.base) for s in specs)
-            self.nav.insert("end", f"{GROUP_LABELS[group]}  ·  {count}")
+            specs = [s for s in self.specs if s.group == group and self.base.task_target in s.targets]
+            count = sum(self.draft.is_sampled(s) for s in specs)
+            self.nav.insert("end", f"{GROUP_LABELS[group]} ({count})")
         index = self.groups.index(self.active_group)
         self.nav.selection_set(index)
         self.nav.activate(index)
@@ -289,7 +319,7 @@ class RandomnessModal:
             widget.destroy()
         self.rows = {}
         self.group_title.configure(text=GROUP_LABELS[self.active_group])
-        specs = [s for s in SPECS if s.group == self.active_group and self.base.task_target in s.targets]
+        specs = [s for s in self.specs if s.group == self.active_group and self.base.task_target in s.targets]
         # Configured advanced fields remain visible, even before expanding the rest.
         specs = [s for s in specs if not s.advanced or self.advanced.get() or self.draft.state(s)[0] != "fixed"]
         for index, spec in enumerate(specs):
@@ -299,20 +329,23 @@ class RandomnessModal:
             heading = ttk.Frame(frame)
             heading.grid(row=0, column=0, sticky="ew")
             heading.columnconfigure(0, weight=1)
-            ttk.Label(heading, text=spec.label, font=self._bold_font).grid(row=0, column=0, sticky="w")
+            base_text=" – ".join(_fmt(float(getattr(self.base,key)),spec) for key in spec.fields) if spec.kind=='number' else ''
+            ttk.Label(heading,text=spec.label+(f' · baza {base_text}' if base_text else ''),font=self._bold_font).grid(row=0,column=0,sticky='w')
+            if spec.kind!='number':
+                self._render_typed_row(spec,frame,heading)
+                ttk.Separator(self.fields).grid(row=index*2+1,column=0,sticky='ew')
+                continue
             mode, delta = self.draft.state(spec)
             enabled = tk.BooleanVar(self.window, value=mode != "fixed")
             toggle = ttk.Checkbutton(heading, text="Losuj", variable=enabled, command=lambda s=spec: self._toggle(s))
             toggle.grid(row=0, column=2, sticky="e")
-            base_text = " – ".join(_fmt(float(getattr(self.base, key)), spec) for key in spec.fields)
-            ttk.Label(frame, text=f"Baza: {base_text}").grid(row=1, column=0, sticky="w", pady=(2, 3))
             control = ttk.Frame(frame)
-            control.grid(row=2, column=0, sticky="ew")
-            control.columnconfigure(0, weight=1)
+            control.grid(row=1, column=0, sticky="ew",pady=(4,0))
+            control.columnconfigure(3, weight=1)
             amount = tk.DoubleVar(self.window, value=delta)
             text = tk.StringVar(self.window, value=f"{delta:.3f}".rstrip("0").rstrip(".").replace(".", ","))
             ceiling = 180 if spec.angle else spec.maximum-spec.minimum
-            scale = ttk.Scale(control, from_=0, to=ceiling, variable=amount, command=lambda value, s=spec: self._slide(s, value))
+            scale = ttk.Scale(control, length=230, from_=0, to=ceiling, variable=amount, command=lambda value, s=spec: self._slide(s, value))
             scale.grid(row=0, column=0, sticky="ew", padx=(0, 10))
             ttk.Label(control, text="±").grid(row=0, column=1, padx=(0, 5))
             entry = ttk.Entry(control, textvariable=text, width=9)
@@ -329,6 +362,8 @@ class RandomnessModal:
             text.trace_add("write", lambda *args, s=spec: self._typed(s))
             entry.bind("<Return>", lambda event, s=spec: self._commit_row(s))
             entry.bind("<FocusOut>", lambda event, s=spec: self._commit_row(s))
+            if spec.activation:
+                self._add_probability(spec,frame,2)
             self._refresh_row(spec)
             ttk.Separator(self.fields).grid(row=index*2+1, column=0, sticky="ew")
         self.canvas.yview_moveto(0)
@@ -344,7 +379,7 @@ class RandomnessModal:
     def _refresh_row(self, spec):
         row = self.rows[spec.key]
         mode, delta = self.draft.state(spec)
-        reason = unavailable_reason(spec, self.base)
+        reason = spec.fixed_reason
         row["updating"] = True
         row["enabled"].set(mode != "fixed")
         row["amount"].set(delta)
@@ -356,27 +391,12 @@ class RandomnessModal:
         row["entry"].configure(state=state)
         row["scale"].configure(state=state)
         row["legacy_button"].grid() if mode == "legacy" and not reason else row["legacy_button"].grid_remove()
-        if reason:
-            description = reason
-        elif mode == "legacy":
-            amounts = " / ".join(f"{legacy_amount(self.draft.legacy, key):g}%" for key in spec.fields)
-            description = f"Z presetu · efektywna siła {amounts}. Dotychczasowy sposób losowania."
-        elif mode == "fixed":
-            description = "W serii: stała wartość bazowa."
-        else:
-            low, high = range_bounds(spec, self.base, delta)
-            if spec.angle:
-                description = f"W serii: kierunek bazowy ±{_fmt(delta, spec)} · z przejściem przez ±180°."
-            elif len(spec.fields) > 1:
-                values = [float(getattr(self.base, key)) for key in spec.fields]
-                description = f"W serii: od {_fmt(values[0]+low, spec)} do {_fmt(values[-1]+high, spec)} · wspólne przesunięcie min–max, stała szerokość."
-            else:
-                description = f"W serii: {_fmt(low, spec)} – {_fmt(high, spec)}. Najczęściej blisko bazy."
+        description=self.draft.summary(spec)
         row["summary"].configure(text=description)
 
     def _toggle(self, spec):
         row = self.rows[spec.key]
-        enabled = row["enabled"].get()
+        enabled = True if self.draft.state(spec)[0]=="legacy" else row["enabled"].get()
         delta = self.draft.state(spec)[1] or self.draft.default_delta(spec)
         self._set(spec, enabled, delta)
 
@@ -410,14 +430,28 @@ class RandomnessModal:
         return self._set(spec, row["enabled"].get(), row["text"].get())
 
     def _commit_entries(self):
-        return all(self._commit_row(row["spec"]) for row in list(self.rows.values()))
+        for row in list(self.rows.values()):
+            if not self._commit_row(row['spec']):return False
+            probability=row.get('probability_entry')
+            if probability:
+                try:
+                    value=float(probability[0].get().replace(',','.'))
+                    if not 0<=value<=100:raise ValueError()
+                except ValueError:self.status.configure(text='Prawdopodobieństwo musi należeć do 0–100%.');return False
+                spec=row['spec'];expected=self.draft.overrides.get(spec.key,{}).get('probability',100 if spec.kind!='bool' or bool(getattr(self.base,spec.key)) else 0)
+                if value!=expected:self.draft.set_probability(spec,value)
+            if row.get('enum_vars') and not any(v.get() for v in row['enum_vars'].values()):
+                self.status.configure(text='Wskaż co najmniej jeden wariant.');return False
+        return True
 
     def _set_group(self, enabled):
         if not self._commit_entries():
             return
-        for spec in SPECS:
-            if spec.group == self.active_group and not unavailable_reason(spec, self.base):
-                self.draft.set(spec, enabled, self.draft.state(spec)[1] or self.draft.default_delta(spec))
+        for spec in self.specs:
+            if spec.group == self.active_group and not spec.fixed_reason:
+                if spec.kind=='number':self.draft.set(spec,enabled,self.draft.state(spec)[1] or self.draft.default_delta(spec))
+                elif spec.kind=='bool':self.draft.set_probability(spec,50 if enabled else (100 if getattr(self.base,spec.key) else 0))
+                elif spec.kind=='enum':self.draft.set_choices(spec,spec.choices if enabled else [getattr(self.base,spec.key)])
         self._update_nav()
         self._render_group()
         self.status.configure(text="Niezapisane zmiany w wybranej grupie.")
@@ -456,7 +490,7 @@ class RandomnessModal:
         if not sample or not Path(sample).is_file():
             self.preview_status.configure(text="Wybierz obraz w podglądzie efektów, aby zobaczyć warianty serii.")
             return
-        profile = replace(self.base, manual_randomness=self.draft.export(), randomness_mode="manual")
+        profile = self.draft.render_profile()
         self._pending = (self._revision, Path(sample), profile, self.preview_seeds)
         self.preview_status.configure(text="Przeliczam warianty…")
         self._start_preview()
@@ -481,10 +515,8 @@ class RandomnessModal:
                     if cancelled.is_set():
                         break
                     ok, message, payload = preview_augmentation_image(path, job_profile, sample_seed=seed, max_pixels=650_000)
-                    if not ok:
-                        error = message
-                        break
-                    results.append(payload)
+                    results.append({key:value for key,value in dict(payload,ok=ok,message=message,seed=seed).items()
+                        if key in {'augmented_rgb','original_rgb','sample_profile','full_output_size','full_raster_size','geometry_failure','ok','message','seed','source','sampling'}})
             except Exception as exc:
                 error = str(exc)
             results_queue.put((revision, results, error))
@@ -504,7 +536,7 @@ class RandomnessModal:
         self._busy = False
         if revision == self._revision:
             if error:
-                self.preview_status.configure(text=f"Podgląd niedostępny: {error}")
+                self._display_previews([dict(ok=False,message=error)]*4)
             elif len(results) == 4:
                 try:
                     self._display_previews(results)
@@ -514,10 +546,13 @@ class RandomnessModal:
 
     def _display_previews(self, results):
         from PIL import Image
-        self._preview_sources = [Image.fromarray(payload["augmented_rgb"]) for payload in results]
+        self._preview_payloads=results
+        self._preview_sources = [Image.fromarray(payload['augmented_rgb']) if payload.get('ok',True) and payload.get('augmented_rgb') is not None else None for payload in results]
         self._preview_render_keys = [None] * len(results)
-        self._preview_profiles = [payload["sample_profile"] for payload in results]
-        self.preview_status.configure(text="Aktualny podgląd · ten sam mechanizm odchyłek co przy generowaniu serii.")
+        self._preview_profiles = [payload.get("sample_profile",{}) for payload in results]
+        count=sum(source is not None for source in self._preview_sources)
+        self.preview_status.configure(text=f"{Path(getattr(self.owner,'_current_sample','') or '').name} · gotowe {count}/4. Ziarna podglądu nie zmieniają ziarna serii.")
+        self._show_recovery()
         self._show_sample_values()
         self._redraw_preview_images()
 
@@ -533,6 +568,10 @@ class RandomnessModal:
         comparison = self.preview_view.get() == "Porównanie 2×2"
         fallback_width = max(200, (self.window.winfo_width()-64)//(2 if comparison else 1))
         for index, (label, value, source) in enumerate(zip(self.preview_labels, self.preview_values, self._preview_sources)):
+            if source is None:
+                label.configure(image='',text='Wariant odrzucony.\n'+self._preview_payloads[index].get('message','Brak obrazu.'),wraplength=max(180,label.winfo_width()-12))
+                self._images[index]=None
+                continue
             width = label.winfo_width() if label.winfo_width() > 8 else fallback_width
             height = label.winfo_height() if label.winfo_height() > 8 else 240
             scale = min(max(1, width-8)/source.width, max(1, height-8)/source.height)
@@ -551,15 +590,87 @@ class RandomnessModal:
         spec = SPEC_BY_KEY.get(self._selected_field)
         if not spec:
             return
-        for label, profile in zip(self.preview_values, self._preview_profiles):
-            values = " – ".join(_fmt(float(profile[field]), spec) for field in spec.fields)
-            label.configure(text=f"{spec.label}: {values}")
+        for index,(label,profile) in enumerate(zip(self.preview_values,self._preview_profiles)):
+            payload=self._preview_payloads[index]
+            values=' / '.join('brak danych' if field not in profile else str(profile[field]) if spec.kind!='number' else f"{float(profile[field]):.3g}" for field in spec.fields)
+            trace=payload.get('sampling',{}).get('fields',{}).get(spec.key,{})
+            drawn=trace.get('sampled',{});effective=trace.get('effective',{})
+            if drawn and effective and drawn!=effective:
+                def display(items):return ' / '.join(f'{v:.3g}' if isinstance(v,(float,int)) else str(v) for v in items.values())
+                values=f'wylosowano {display(drawn)} → zastosowano {display(effective)}'
+            size=payload.get('full_output_size',payload.get('full_raster_size',[]))
+            label.configure(text=f"Ziarno {payload.get('seed','—')} · {'×'.join(map(str,size))} px\n{spec.label}: {values}")
+
+    def _change_profile(self,event=None):
+        if not self._commit_entries():return
+        mode=next(k for k,v in self._mode_labels.items() if v==self.mode_var.get())
+        if self.draft.changed or self.base.randomness_mode=='manual':self._saved_manual=self.draft.export()
+        self.base=replace(self.base,randomness_mode=mode,manual_randomness=self._saved_manual)
+        self.draft=RangeDraft(self.base,self.source_size)
+        self.intro.configure(text=PROFILE_DESCRIPTIONS[mode]+' Nawiasy: liczba losowanych pól.')
+        self._update_nav();self._render_group();self._schedule_preview()
+
+    def _add_probability(self,spec,frame,row):
+        current=self.draft.overrides.get(spec.key,{}).get('probability',100 if spec.kind!='bool' or bool(getattr(self.base,spec.key)) else 0)
+        line=ttk.Frame(frame);line.grid(row=row,column=0,sticky='w',pady=(4,0))
+        ttk.Label(line,text='Szansa efektu').pack(side='left')
+        value=tk.StringVar(self.window,str(current))
+        entry=ttk.Spinbox(line,textvariable=value,from_=0,to=100,increment=1,width=6)
+        entry.pack(side='left',padx=4)
+        ttk.Label(line,text='% obrazów · 0 = wyłączone, 100 = zawsze').pack(side='left')
+        def save(event=None):
+            try:self.draft.set_probability(spec,value.get())
+            except ValueError as exc:self.status.configure(text=str(exc));return False
+            self.rows[spec.key]['summary'].configure(text=self.draft.summary(spec))
+            self._update_nav();self._schedule_preview();return True
+        entry.configure(command=save)
+        entry.bind('<Return>',save);entry.bind('<FocusOut>',save)
+        self.rows[spec.key]['probability_entry']=(value,save)
+
+    def _render_typed_row(self,spec,frame,heading):
+        summary=ttk.Label(frame,text=self.draft.summary(spec),wraplength=550,justify='left')
+        summary.grid(row=2,column=0,sticky='ew',pady=(4,0))
+        self.rows[spec.key]=dict(spec=spec,summary=summary,dirty=False,typed=True)
+        if spec.fixed_reason:return
+        if spec.kind=='bool':self._add_probability(spec,frame,1);return
+        line=ttk.Frame(frame);line.grid(row=1,column=0,sticky='w')
+        from ..training.dataset_augmentation import relief_profile_preset_label
+        labels={'constant_black':'Czarny','constant_gray':'Szary 114','constant_background':'Tło źródła'}
+        choices=self.draft.overrides.get(spec.key,{}).get('choices',[getattr(self.base,spec.key)])
+        values={v:tk.BooleanVar(self.window,v in choices) for v in spec.choices}
+        def save():
+            try:self.draft.set_choices(spec,[v for v,var in values.items() if var.get()])
+            except ValueError as exc:self.status.configure(text=str(exc));return False
+            summary.configure(text=self.draft.summary(spec));self._update_nav();self._schedule_preview();return True
+        for index,(value,var) in enumerate(values.items()):
+            label=relief_profile_preset_label(value) if spec.key=='relief_profile_preset' else labels.get(value,value)
+            ttk.Checkbutton(line,text=label,variable=var,command=save).grid(row=index//3,column=index%3,sticky='w',padx=(0,12))
+        self.rows[spec.key]['enum_commit']=save
+        self.rows[spec.key]['enum_vars']=values
+
+    def _show_recovery(self):
+        self.fit_button.pack_forget();self.auto_button.pack_forget()
+        index=self._preview_titles.index(self.preview_view.get()) if self.preview_view.get() in self._preview_titles else 1
+        self._current_failure=self._preview_payloads[index].get('geometry_failure',{}) if index<len(self._preview_payloads) else {}
+        for action,button in [('fit',self.fit_button),('auto',self.auto_button)]:
+            if action in self._current_failure.get('actions',[]):button.pack(side='left',padx=(0,6))
+
+    def _recover_area(self,action):
+        failure=self._current_failure
+        if action not in failure.get('actions',[]):return
+        changes=dict(mz_work_area_mode='auto') if action=='auto' else dict(zip(('mz_work_area_width','mz_work_area_height'),failure['fitted_size']))
+        self.base=replace(self.base,**changes);self.draft.profile=replace(self.draft.profile,**changes)
+        self.status.configure(text='Zmieniono tylko obszar szkicu dla wybranej próbki. Seria zostanie sprawdzona osobno.')
+        self._schedule_preview()
 
     def apply(self):
         if self.closed or not self._commit_entries():
             return
-        self.owner._manual_randomness = self.draft.export()
-        self.owner.randomness_mode_var.set(self.owner._randomness_mode_to_label("manual"))
+        result=self.draft.render_profile()
+        self.owner._manual_randomness = result.manual_randomness
+        self.owner.randomness_mode_var.set(self.owner._randomness_mode_to_label(result.randomness_mode))
+        for field,variable in (('mz_work_area_mode','mz_work_area_mode_var'),('mz_work_area_width','mz_work_area_width_var'),('mz_work_area_height','mz_work_area_height_var')):
+            if hasattr(self.owner,variable):getattr(self.owner,variable).set(getattr(result,field))
         self.close()
         self.owner._refresh_preview(redraw_only=False)
 

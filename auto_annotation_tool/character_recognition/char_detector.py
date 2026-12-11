@@ -61,6 +61,11 @@ class CharacterDetection:
 
 
 class CharacterDetector:
+    def postprocessing_policy(self):
+        return dict(policy_id='alpr.desktop.character_geometry.v1',
+            overlap_threshold=float(self.yolo_overlap_threshold),center_tolerance=[.35,.45],
+            confidence_tie_order='x_then_y',sequence_filter='desktop_existing_v1',
+            scope='new_detection_only')
     def __init__(
         self,
         method: DetectionMethod = DetectionMethod.OCR,
@@ -553,6 +558,7 @@ class CharacterDetector:
             filtered = self._detect_with_yolo(plate_image)
             return {
                 "raw": list(self.last_yolo_raw_detections or []),
+                'postprocessing_policy':self.postprocessing_policy(),
                 "nms": list(self.last_yolo_nms_detections or []),
                 "filtered": list(filtered or []),
                 "requested_device": self.last_yolo_requested_device,

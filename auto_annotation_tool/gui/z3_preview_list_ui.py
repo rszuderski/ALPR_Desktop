@@ -218,7 +218,8 @@ def get_preview_sort_priority(host: "CharacterAnnotationTab", pid: str, data: di
 
 
 def get_sorted_preview_plate_ids(host: "CharacterAnnotationTab", ordered_pids):
-    base_order = list(ordered_pids or [])
+    from .resource_list_presentation import matches
+    base_order = [pid for pid in (ordered_pids or []) if matches(host,host.preview_metadata[pid],z3=True)]
     mode_key = host._get_preview_sort_mode_key()
 
     indexed = list(enumerate(base_order))
@@ -466,6 +467,18 @@ def get_plate_listbox_ordinal(host: "CharacterAnnotationTab", plate_id: str | No
 def format_preview_record_source_label(host: "CharacterAnnotationTab", data: dict | None, gold_source_labels: dict) -> tuple[str, str]:
     if not isinstance(data, dict):
         return "Źródło rekordu: brak zaznaczonej tablicy", "muted"
+    selection=data.get('annotation_selection') or {}
+    if selection.get('requires_version_selection'):
+        return 'Konkurencyjne AZ tego samego obiektu — wybierz wersję w menu listy.', 'warning'
+    if selection.get('active') is False:
+        return 'Zachowana alternatywna referencja AZ. Do datasetu trafia wybrana wersja tego obiektu.', 'muted'
+
+    if data.get('az_version_conflict'):
+        return 'Dwie wersje AZ tego samego rastra — wybierz wersję w menu listy (prawy przycisk).', 'warning'
+    from .z3_review_runtime import external_character_reference_is_current
+    if external_character_reference_is_current(data):
+        provider=(data['review_state'].get('character_reference') or {}).get('provider','')
+        return f'Zaakceptowana referencja zewnętrzna: {provider} · pełne GT OCR: {(data.get("ocr_reference") or {}).get("complete", False)}', 'success'
 
     bucket = host._get_plate_source_bucket(data, meta_path=host._loaded_meta_path)
     source_label = gold_source_labels.get(bucket, "Nieznane źródło")
@@ -532,6 +545,10 @@ def format_plate_listbox_label(host: "CharacterAnnotationTab", plate_id: str, da
 
     prefix = f"{ordinal}. " if ordinal is not None else ""
     flags = []
+    if data.get('az_version_conflict'):
+        flags.append('WYBÓR WERSJI AZ')
+    elif (data.get('review_state') or {}).get('source') == 'accepted_external_reference':
+        flags.append('REF ZEWN.')
     if excluded:
         # N overrides both ZATWIERDŹ and OK in the visible list state.
         flags.append("N")
@@ -634,6 +651,18 @@ def refresh_preview_import_focus_ui(host: "CharacterAnnotationTab") -> None:
                 export_button.grid_remove()
         except Exception:
             pass
+
+    compact=getattr(host,'preview_resource_actions_menu',None)
+    if compact is not None:
+        material_button.grid_remove();export_button.grid_remove()
+        compact.entryconfigure(0,state=tk.NORMAL if project_append_available else tk.DISABLED)
+        compact.entryconfigure(1,state=tk.NORMAL if export_available else tk.DISABLED)
+        if button is not None:
+            if known_count:button.grid(row=1,column=0,sticky='w')
+            else:button.grid_remove()
+        if hint is not None:
+            if known_count:hint.grid(row=1,column=1,sticky='ew')
+            else:hint.grid_remove()
 
     if frame is not None:
         try:

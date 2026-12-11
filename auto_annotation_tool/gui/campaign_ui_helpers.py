@@ -10,6 +10,48 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from tkinter import font as tkfont
 from pathlib import Path
+
+
+def canvas_box_text(canvas, bounds, *, text, font, **options):
+    """Keep wrapped canvas labels inside their box at any Tk display scale."""
+    x0,y0,x1,y1=bounds
+    width=max(1,x1-x0-8);height=max(1,y1-y0-6)
+    spec=list(font);full=str(text or '')
+    item=canvas.create_text((x0+x1)/2,(y0+y1)/2,text=full,font=tuple(spec),width=width,anchor=tk.CENTER,**options)
+    def fits():
+        box=canvas.bbox(item)
+        return not box or (box[2]-box[0]<=x1-x0-4 and box[3]-box[1]<=height)
+    while not fits() and spec[1]>6:
+        spec[1]-=1;canvas.itemconfigure(item,font=tuple(spec))
+    if not fits():
+        low,high=0,len(full)
+        while low<high:
+            mid=(low+high+1)//2;canvas.itemconfigure(item,text=full[:mid].rstrip()+'…')
+            if fits():low=mid
+            else:high=mid-1
+        canvas.itemconfigure(item,text=full[:low].rstrip()+'…' if low else '')
+    return item
+
+
+def fit_canvas_box_label(canvas, item, bounds, *, padding=7):
+    """Fit an existing label using Tk's DPI-aware glyph metrics after scaling."""
+    x0,y0,x1,y1=map(float,bounds)
+    width=max(1,x1-x0-2*padding);height=max(1,y1-y0-2*padding)
+    font=tkfont.Font(root=canvas,font=canvas.itemcget(item,'font'))
+    size=abs(int(font.cget('size')))
+    canvas.itemconfigure(item,width=width,anchor='center')
+    canvas.coords(item,(x0+x1)/2,(y0+y1)/2)
+    def fits():
+        box=canvas.bbox(item)
+        return box and box[2]-box[0]<=width+2 and box[3]-box[1]<=height
+    while not fits() and size>5:
+        size-=1;font.configure(size=size)
+        # Tk accepts named fonts or font tuples, not the actual() mapping.
+        canvas.itemconfigure(item,font=(font.actual('family'),size,font.actual('weight')))
+    if not fits():
+        text=canvas.itemcget(item,'text')
+        while text and not fits():
+            text=text[:-1];canvas.itemconfigure(item,text=text.rstrip()+'…')
 from textwrap import shorten
 from collections import Counter
 from dataclasses import dataclass

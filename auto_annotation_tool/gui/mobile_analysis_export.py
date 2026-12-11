@@ -13,6 +13,13 @@ DEFAULT_FIGURES=('mt_p50_ms','mt_p95_ms','mz_trace_p50_ms','mz_trace_p95_ms',
 def figure_plan(cohort,metrics=None):
     # Empty charts remain selectable in the UI as diagnostics, but are not
     # exported as decorative evidence of an unperformed experiment.
+    if cohort.question == 'F5A':
+        from .mobile_analysis_f5a import DEFAULT_FIGURES as f5a_defaults, aggregate
+        for scenario in sorted({s.metadata.get('scenario','NIEOKREŚLONY') for s in cohort.sessions}):
+            for key in metrics or f5a_defaults:
+                if any(r['value'] is not None for r in aggregate(cohort,key,scenario)):
+                    yield scenario,key
+        return
     for scenario in sorted({s.metadata.get('scenario','NIEOKREŚLONY') for s in cohort.sessions}):
         for key in metrics or DEFAULT_FIGURES:
             if any(s.metadata.get('scenario')==scenario and s.metrics[key].value is not None for s in cohort.sessions):
@@ -21,11 +28,17 @@ def figure_plan(cohort,metrics=None):
 def _sha(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 def _fingerprint(cohort):
-    return dict(protocol_files=cohort.protocol_files,sessions={s.input.session_id:s.fingerprint for s in cohort.sessions})
+    result = dict(protocol_files=cohort.protocol_files,sessions={s.input.session_id:s.fingerprint for s in cohort.sessions})
+    if cohort.question == 'F5A':result['performance']=cohort.performance
+    return result
 
 def export_analysis(cohort,results_root,*,metrics=None):
     """Quality may become N/A before rendering; changes during rendering abort."""
     fresh=analyze(cohort.inputs,cohort.question)
+    if fresh.question == 'F5A' and cohort.duplicates:
+        from .mobile_analysis_f5a import qualify
+        fresh.duplicates=list(cohort.duplicates)
+        fresh.performance=qualify(fresh.sessions,fresh.duplicates)
     old={s.input.session_id:s for s in cohort.sessions}
     for s in fresh.sessions:
         if old[s.input.session_id].source_status=='VERIFIED' and s.source_status!='VERIFIED':
@@ -47,6 +60,7 @@ def export_analysis(cohort,results_root,*,metrics=None):
                 'method_adopted_date','missing_reasons','explanation','evidence_paths','implementation_id']
             if any(s.metadata.get('input_mode') == 'TV_BBOX_CROP' for s in fresh.sessions):
                 columns += ['input_mode', 'tv_bbox_crop_digest_sha256', 'calibration_digest_sha256']
+            if fresh.question == 'F5A':columns += ['block', 'performance_status', 'material_sha256']
             writer=csv.DictWriter(stream,fieldnames=columns,delimiter=';');writer.writeheader()
             for s in fresh.sessions:
                 for m in s.metrics.values():
@@ -55,6 +69,11 @@ def export_analysis(cohort,results_root,*,metrics=None):
                         source_status=s.source_status,quality_state=s.quality_state,
                         **{k:s.metadata.get(k) for k in ('scenario','variant','repeat','variant_provenance','declared_android_variant')})
                     row['variant_registry_sha256']=(s.metadata.get('f4_variant') or {}).get('registry_sha256')
+                    if fresh.question == 'F5A':
+                        from .mobile_analysis_f5a import ALGORITHM_ID
+                        diag=s.metadata.get('f5a_performance') or {}
+                        row.update(block=s.metadata.get('block'),performance_status=diag.get('status'),
+                            material_sha256=diag.get('material_sha256'),implementation_id=ALGORITHM_ID)
                     if 'input_mode' in columns:
                         row['input_mode'] = s.metadata.get('input_mode', 'CAMERA_FULL_FRAME')
                     if s.metadata.get('input_mode') == 'TV_BBOX_CROP':
@@ -64,6 +83,18 @@ def export_analysis(cohort,results_root,*,metrics=None):
                     row['missing_reasons']=' | '.join(row['missing_reasons']);row['evidence_paths']=' | '.join(row['evidence_paths'])
                     writer.writerow({k:row.get(k) for k in columns})
         files.append(csv_path)
+        if fresh.question == 'F5A':
+            aggregates=payload['variant_metrics']
+            cp=stage/'variant_metrics.csv'
+            with cp.open('w',encoding='utf-8-sig',newline='') as stream:
+                from .mobile_analysis import metric_definition
+                columns=['scenario','variant','metric_id','unit','value','status','aggregation','n_sessions','n_sessions_selected',
+                    'n_source_observations','n_source_observations_total','missing_reasons','source_session_ids','source_sha256','session_values']
+                writer=csv.DictWriter(stream,fieldnames=columns,delimiter=';');writer.writeheader()
+                for row in aggregates:
+                    row=dict(row,unit=metric_definition(row['metric_id'])[1])
+                    writer.writerow({k:json.dumps(v,ensure_ascii=False) if isinstance(v,(list,dict)) else v for k,v in row.items()})
+            files.append(cp)
         import matplotlib.pyplot as plt
         for scenario,key in figure_plan(fresh,metrics):
             import re
@@ -95,6 +126,9 @@ def export_analysis(cohort,results_root,*,metrics=None):
         files.append(cp)
         report.write_text('\n'.join(lines),encoding='utf-8');files.append(report)
         final=analyze(fresh.inputs,fresh.question)
+        if fresh.question == 'F5A' and fresh.duplicates:
+            final.duplicates=list(fresh.duplicates)
+            final.performance=qualify(final.sessions,final.duplicates)
         if _fingerprint(final)!=_fingerprint(fresh):raise ValueError('Dane zmieniły się podczas eksportu. Nie opublikowano częściowego wyniku.')
         from ..ranking.mobile_mt_object_evaluation import POLICY_ID,POLICY_SHA256
         manifest=dict(schema='alpr.analysis.export.v2',analysis_protocol_id=PROTOCOL_ID,implementation_id=IMPLEMENTATION_ID,
@@ -108,6 +142,14 @@ def export_analysis(cohort,results_root,*,metrics=None):
             files=[dict(name=p.name,bytes=p.stat().st_size,sha256=_sha(p)) for p in files],
             algorithm_sha256={p.name:_sha(p) for p in (Path(__file__),Path(__file__).with_name('mobile_analysis.py'),
                 Path(__file__).with_name('mobile_analysis_figure.py'),Path(__file__).with_name('mobile_analysis_presentation.py'),DICTIONARY_PATH)})
+        if fresh.question == 'F5A':
+            from .mobile_analysis_f5a import ALGORITHM_ID
+            manifest.update(implementation_id=ALGORITHM_ID, quality_method=None, quality_method_adopted=None,
+                primary_matching_policy_id=None, primary_matching_policy_sha256=None,
+                gt_mode='NOT_APPLICABLE_TIMING', chronology='RETROSPECTIVE_DESCRIPTIVE_PERFORMANCE',
+                performance=fresh.performance, aggregation=payload['variant_metrics'], limitations=payload['limitations'])
+            f5a_path=Path(__file__).with_name('mobile_analysis_f5a.py')
+            manifest['algorithm_sha256'][f5a_path.name]=_sha(f5a_path)
         (stage/'analysis_manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2,default=str),encoding='utf-8')
         stem='analiza_'+fresh.question+'_'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
         for i in range(1,100000):

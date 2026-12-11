@@ -7,6 +7,8 @@ The owning class delegates to them, which physically reduces tab_annotation.py
 without changing the state model or the public method names used by callbacks.
 """
 
+from ..workflow_context import resolve_work_context
+
 import copy
 import csv
 import datetime
@@ -124,7 +126,7 @@ def _build_campaign_char_effective_source(self) -> dict:
     except Exception:
         return {}
 
-    if not CAMPAIGN.get_active_project_name():
+    if not resolve_work_context(self).project:
         return {}
 
     state_dir = CAMPAIGN.get_project_state_dir()
@@ -516,7 +518,7 @@ def _get_campaign_auto_annotation_bootstrap(self, iteration_target: str | None =
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return bootstrap
 
         target = str(iteration_target or CAMPAIGN.get_iteration_target() or "").strip().lower()
@@ -1009,7 +1011,6 @@ def _collect_campaign_auto_annotation_sources(
             source_key = self._build_campaign_source_image_key(image_path) if approved_source_keys else ""
             is_approved_match = bool(
                 (source_key and source_key in approved_source_keys)
-                or image_name in approved_filenames
             )
             if is_approved_match:
                 plan["approved_skip_count"] += 1
@@ -1081,7 +1082,6 @@ def _collect_campaign_auto_annotation_sources(
                         source_key = self._build_campaign_source_image_key(image_path) if approved_source_keys else ""
                         is_approved_match = bool(
                             (source_key and source_key in approved_source_keys)
-                            or image_name in approved_filenames
                         )
                         if is_approved_match:
                             plan["approved_skip_count"] += 1
@@ -1186,7 +1186,7 @@ def _schedule_deferred_campaign_route_cleanup(self, payload: dict | None) -> boo
         try:
             from ..campaign_manager import CAMPAIGN
 
-            current_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+            current_project = str(resolve_work_context(self).project or "").strip()
         except Exception:
             current_project = ""
         return bool(active_project and current_project != active_project)
@@ -1271,7 +1271,7 @@ def _schedule_deferred_campaign_route_cleanup(self, payload: dict | None) -> boo
                 try:
                     from ..campaign_manager import CAMPAIGN
 
-                    current_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+                    current_project = str(resolve_work_context(self).project or "").strip()
                     if not current_project:
                         return False
                     current_iter = int(CAMPAIGN.get_current_iteration_num() or 1)
@@ -1390,7 +1390,7 @@ def get_campaign_step2_source_state(self, *, iteration_target: str | None = None
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return result
 
         target = self._normalize_campaign_iteration_target_value(
@@ -1462,7 +1462,7 @@ def get_campaign_step2_source_state(self, *, iteration_target: str | None = None
             ).strip()
             result["input_source"] = "campaign_plate_approved_set"
             result["manual_template"] = False
-            min_char_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+            min_char_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
             result["ready"] = bool(project_char_plates >= int(min_char_plates))
             result["needs_more_tables"] = bool(not result["ready"])
             result["bootstrap"] = {
@@ -1512,7 +1512,7 @@ def get_campaign_step2_source_state(self, *, iteration_target: str | None = None
             result["manual_template"] = False
             result["images_with_plates"] = int(effective_source.get("images_with_plates", 0) or 0)
             result["total_plates"] = int(effective_source.get("total_plates", 0) or 0)
-            min_char_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+            min_char_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
             if int(result["total_plates"] or 0) >= int(min_char_plates):
                 result["ready"] = True
             elif int(result["total_plates"] or 0) > 0:
@@ -1544,7 +1544,7 @@ def get_campaign_step2_source_state(self, *, iteration_target: str | None = None
             ).strip()
             result["input_source"] = "campaign_plate_approved_set"
             result["manual_template"] = False
-            min_char_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+            min_char_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
             result["ready"] = bool(project_char_plates >= int(min_char_plates))
             result["needs_more_tables"] = bool(not result["ready"])
             result["bootstrap"] = {
@@ -1598,7 +1598,7 @@ def get_campaign_step2_source_state(self, *, iteration_target: str | None = None
         return result
 
     result["images_with_plates"] = int(approved_images_with_plates or 0)
-    min_char_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+    min_char_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
     if int(approved_total_plates or 0) >= int(min_char_plates):
         result["ready"] = True
     else:
@@ -1613,7 +1613,7 @@ def _get_campaign_step3_preview_source_context(self) -> dict:
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return {"filenames": set(), "preview_dir": None, "meta_path": None}
         if str(CAMPAIGN.get_iteration_target() or "").strip().lower() != "char":
             return {"filenames": set(), "preview_dir": None, "meta_path": None}
@@ -1739,13 +1739,7 @@ def _get_campaign_step3_preview_source_context(self) -> dict:
 
 
 def _resolve_campaign_project_name_from_run_dir(run_dir: Path | str | None) -> str:
-    try:
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
-    except Exception:
-        active_project = ""
-    if active_project:
-        return active_project
-
+    # Historical ownership follows the artifact path, never the active GUI project.
     try:
         safe_run_dir = Path(run_dir).resolve() if run_dir is not None else None
     except Exception:
@@ -1971,7 +1965,7 @@ def reset_campaign_iteration_route_state(
     try:
         from ..campaign_manager import CAMPAIGN
 
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
         if not active_project:
             return result
 
@@ -2113,7 +2107,7 @@ def _sync_campaign_iteration_artifact_registry(
     try:
         from ..campaign_manager import CAMPAIGN
 
-        if not CAMPAIGN.get_active_project_name():
+        if not resolve_work_context(self).project:
             return
         iteration_num = int(CAMPAIGN.get_current_iteration_num() or 1)
     except Exception:
@@ -2627,6 +2621,10 @@ def _prepare_approved_step3_source_from_z2_run(self, run_dir: Path, images_dir: 
             "approved_plates": int(approval_state.get("approved_plates", 0) or 0),
         }
     )
+    from ..ranking.scene_classification import inherit_z2
+    scene_binding=inherit_z2(derived_run_dir,safe_run_dir)
+    if not scene_binding and images_dir:scene_binding=inherit_z2(derived_run_dir,images_dir)
+    if scene_binding:manifest_payload['scene_classification']=scene_binding
     try:
         manifest_path = self._annotation_run_manifest_path(derived_run_dir)
         manifest_path.write_text(
@@ -2688,7 +2686,7 @@ def _promote_campaign_char_repair_ok_to_approved_pool_before_return(self) -> dic
     )
     is_char_repair = bool(current_step == 3 and iteration_target == "char")
 
-    if not CAMPAIGN.get_active_project_name() or not (is_char_repair or is_t07_plate_repair):
+    if not resolve_work_context(self).project or not (is_char_repair or is_t07_plate_repair):
         return {"ok": False, "reason": "not_repair_return"}
 
     approval_context = self._get_campaign_step2_approval_context()
@@ -2757,7 +2755,7 @@ def _promote_campaign_char_repair_ok_to_approved_pool_before_return(self) -> dic
         result = self._promote_run_to_campaign_plate_approved_set(
             run_dir,
             force_parse_xml=True,
-            project_name=str(CAMPAIGN.get_active_project_name() or "").strip() or None,
+            project_name=str(resolve_work_context(self).project or "").strip() or None,
         )
     except Exception as e:
         logger.debug(f"Nie udało się przenieść [OK] z trybu naprawczego E3 do puli zatwierdzonych: {e}")
@@ -2880,7 +2878,7 @@ def _promote_campaign_t05_ok_to_approved_pool_before_return(self) -> dict:
     try:
         current_step = int(CAMPAIGN.get_current_step() or 0)
         iteration_target = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
     except Exception:
         current_step = 0
         iteration_target = ""
@@ -3102,11 +3100,16 @@ def _sync_campaign_char_repair_approved_run_to_project_source(
     try:
         current_step = int(CAMPAIGN.get_current_step() or 0)
         iteration_target = str(CAMPAIGN.get_iteration_target() or "").strip().lower()
-        active_project = str(CAMPAIGN.get_active_project_name() or "").strip()
+        active_project = str(resolve_work_context(self).project or "").strip()
     except Exception:
         current_step = 0
         iteration_target = ""
         active_project = ""
+
+    # Z1 can instantiate Z2 just to capture its free-mode UI snapshot. Closing
+    # that shell must not promote a fallback/global run into the active project.
+    if reason == "shutdown" and str(getattr(self, "_campaign_context_project_name", "") or "").strip() != active_project:
+        return {"ok": False, "reason": "unopened_campaign_context"}
 
     graph_gate_id = ""
     repair_origin_gate_id = ""
@@ -3647,8 +3650,8 @@ def _build_campaign_z2_gate_overlay_state(self) -> dict:
         return {}
 
     min_images = 0
-    min_plate_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10)
-    min_char_plates = int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10)
+    min_plate_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_PLATE_ANNOTATIONS", 10) or 10))
+    min_char_plates = (1 if self._is_free_mode_session_context() else int(getattr(CONFIG, "CAMPAIGN_MIN_CHAR_PLATES", 10) or 10))
     gate_metric = "plates"
     approval_run_dir = approval_context.get("run_dir")
     approval_xml_exists = bool(approval_run_dir and (Path(approval_run_dir) / "annotations.xml").exists())
@@ -4022,7 +4025,7 @@ def _apply_campaign_plate_auto_model_choice(self, model_path: Path, *, adopt_to_
     if adopt_to_project:
         try:
             from ..campaign_manager import CAMPAIGN
-            if CAMPAIGN.get_active_project_name():
+            if resolve_work_context(self).project:
                 safe_path = self._adopt_campaign_plate_model_into_project(safe_path)
                 CAMPAIGN.set_global_model("plate", str(safe_path))
         except Exception as e:
