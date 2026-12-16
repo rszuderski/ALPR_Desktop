@@ -11,7 +11,8 @@ from auto_annotation_tool.training import pz1_procedural_plan as proc
 from auto_annotation_tool.training import pz1_effect_presets as presets
 from auto_annotation_tool.training.plate_scene_profile import current_scene, scene_record
 from auto_annotation_tool.training.pz1_material_recipe import effect_counts, materialize
-from auto_annotation_tool.synthetic_plates import batch
+from auto_annotation_tool.synthetic_plates import batch, render
+from auto_annotation_tool.gui.synthetic_plate_generator import default_plan_config
 from auto_annotation_tool.gui.z4_effect_picker import read_entries
 from auto_annotation_tool.gui import z4_image_counts as controls
 from test_pz1_procedural_stage3b2a import config
@@ -68,8 +69,25 @@ def test_validation_rejects_bad_names_and_mismatched_counts():
             presets.normalize(items)
 
 
+def test_refracting_rain_respects_saved_and_new_plan_policies():
+    # Replay an actual hit on the first glyph, without relying on the allocation UUID.
+    base=render.render_clean('NEL51F9','ordinary',quality={'supersampling':2})
+    rain=current_scene(air_rain=37,randomness_mode='fixed')
+    sample=render.with_effects(base,rain,1941908479)
+    legacy=render.evaluate_quality(sample)
+    assert legacy['status']=='rejected'
+    assert 'REFRACTION_UNVERIFIED' in {x['code'] for x in legacy['failures']}
+    plan=default_plan_config(SimpleNamespace(campaign_free_mode=True))
+    current=render.evaluate_quality(sample,render.qualification_policy_from_record(plan['qualification_policy']))
+    assert current['status']=='qualified'
+    assert 'REFRACTION_UNVERIFIED' in {x['code'] for x in current['observations']}
+
+
 def test_native_dataset_persists_assigned_effects_and_plain_slots(tmp_path):
     cfg=recipe()
+    # This is a new PZ1 dataset. The shared stage 3B2A helper models archived plans.
+    defaults=default_plan_config(SimpleNamespace(campaign_free_mode=True))
+    cfg['shared']['qualification_policy']=defaults['qualification_policy']
     bound=protocol.synthetic_binding(cfg['shared']['context'])
     jobs={r:materialize(cfg,r,n) for r,n in [('train',4),('val',2),('test',2)]}
     plan=unified.create_plan(proc.create_plan(jobs['train'],bound),bound,{},protocol=protocol.SYNTHETIC,
