@@ -138,7 +138,7 @@ class Scene:
         from ..training.plate_scene_profile import RUST_SITES
         p = frame.profile
         section = (p.dark_relief_strength,p.relief_profile_preset,p.relief_profile_curve)
-        shape = (p.scene_version,section,dent_seed(p,frame.seed), *(getattr(p,k) for k in _SHAPE_KEYS))
+        shape = (p.material_version,section,dent_seed(p,frame.seed), *(getattr(p,k) for k in _SHAPE_KEYS))
         if self.geometry != shape:
             self.geometry = shape
             self.stats["mesh"] += 1
@@ -157,7 +157,7 @@ class Scene:
             self.straps = [("band", obj) for _, obj in model.parts]
             self.layers = []
             self.stats["deposits"] += 1
-        finish = (p.scene_version,frame.seed,p.plate_ice,p.plate_frost,p.wet_plate,p.gloss,p.ink_gloss,p.scratches,p.wear,
+        finish = (p.material_version,frame.seed,p.plate_ice,p.plate_frost,p.wet_plate,p.gloss,p.ink_gloss,p.scratches,p.wear,
                   p.mud_mm,p.mud_cover,p.mud_water,p.plate_snow,p.slush,p.water_spots,p.plate_dust,
                   p.plate_insects,p.sand_impacts,p.corrosion,*(getattr(p,k) for k in RUST_SITES),
                   p.dent_count,p.dent_mm,p.dent_peeling,p.plate_seal,p.fold_mm,bool(p.rim_mm),p.rim_damage,

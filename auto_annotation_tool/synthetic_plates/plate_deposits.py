@@ -245,9 +245,9 @@ def deposits(shape, seed, location, insects, dust, density, *, legacy=False):
 
 
 def glass_layer(shape,p,seed,scale):
-    from ..training.plate_scene_profile import is_current
+    from ..training.plate_scene_profile import CURRENT
     opacity, height, tint = deposits(shape,seed,"glass",p.glass_insects,p.glass_dust,.64*scale,
-                                     legacy=not is_current(p))
+                                     legacy=p.material_version != CURRENT)
     sigma = .43*scale
     coverage = _blur(opacity,sigma)
     colour = _blur(tint*opacity[...,None],sigma)/np.maximum(1.e-6,coverage[...,None])

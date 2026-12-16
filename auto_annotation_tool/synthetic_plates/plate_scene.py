@@ -428,6 +428,11 @@ def render_scene(base, p, seed, requested, sampling, backend, cancel, include_de
         # A fresh receipt and independent masks prevent QC or Tk state from
         # mutating the cached pre-colour sample.
         ref = copy.deepcopy(result.reference)
+        if requested.get("v9_surface"):
+            # The frozen input uses a tuple, its JSON representation a list.
+            requested = dict(requested, v9_surface=list(requested["v9_surface"]))
+        if p.material_version != p.scene_version:
+            ref["scene"]["material_version"] = p.material_version
         ref["sampled_effects_delta"] = {k:v for k,v in scene_record(p).items() if v != requested.get(k)}
         ref["sampling_receipt"] = sampling
         pixels, working = result.image, result.working_image

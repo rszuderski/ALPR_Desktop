@@ -37,6 +37,7 @@ def setup(editor):
 
 def restore(editor, profile):
     defaults = PlateSceneProfile()
+    editor._v9_surface = getattr(profile, "v9_surface", ())
     for key, var in editor._scene_controls.items():
         var.set(getattr(profile, key, getattr(defaults, key)))
 
@@ -46,7 +47,8 @@ def profile(editor, legacy):
         return legacy
     # The source recipe was reviewed on import. The shared form also emits
     # defaults from hidden photograph controls (e.g. the old splash scale).
-    return current_scene(legacy, discard_conflicts=True, **{k:v.get() for k,v in editor._scene_controls.items()})
+    return current_scene(legacy, discard_conflicts=True, v9_surface=getattr(editor, "_v9_surface", ()),
+                         **{k:v.get() for k,v in editor._scene_controls.items()})
 
 
 

@@ -324,8 +324,8 @@ def build(base, dim, grid, p, seed):
     corner = np.hypot(np.maximum(0.,radius-dx),np.maximum(0.,radius-dy))
     edge_mm = np.where(edge_mm<radius,radius-corner,edge_mm)
     if p.rim_mm:
-        from ..training.plate_scene_profile import is_current
-        if is_current(p):
+        from ..training.plate_scene_profile import CURRENT
+        if p.material_version == CURRENT:
             from .plate_mesh import rim_coverage
             # The pigment on the crown wears through like the printed glyphs.
             ink = np.maximum(ink,rim_coverage(edge_mm,1./ppm))

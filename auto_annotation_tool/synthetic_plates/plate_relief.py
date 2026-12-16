@@ -12,7 +12,7 @@ import numpy as np
 from .plate_mesh import Mesh, triangles, _normalize, _SHAPE_KEYS, plate_mesh, strap_meshes, dent_seed
 from .plate_scene import _noise, _rng, _blur, _sample
 from .plate_optics import surface, _normal, _dot
-from ..training.plate_scene_profile import has_format_lighting, is_current, lamp_layout, RUST_SITES
+from ..training.plate_scene_profile import has_format_lighting, CURRENT, lamp_layout, RUST_SITES
 
 
 @dataclass(frozen=True)
@@ -216,7 +216,7 @@ def soil_layers(dim,p,seed):
         if has_format_lighting(p):
             from .plate_deposits import deposits
             opacity, height, tint = deposits(shape,seed,"plate",p.plate_insects,p.plate_dust,1./pitch,
-                                             legacy=not is_current(p))
+                                             legacy=p.material_version != CURRENT)
             yield "debris",height,opacity,tint
         else:
             opacity, height = contamination(shape,seed,"plate",p.plate_insects,p.plate_dust,w/256.)
@@ -278,9 +278,9 @@ class FormedPlate:
         from .plate_mesh import sheet_skylight
         self.sky_delta = (sheet_skylight(self.dim,self.grid,dent_seed(p,seed),p.dent_count,p.dent_mm,
                                          p.rim_mm,p.rim_damage)
-                          if is_current(p) and (p.rim_mm or p.dent_mm and p.dent_count) else None)
+                          if p.material_version == CURRENT and (p.rim_mm or p.dent_mm and p.dent_count) else None)
         self.rim = None
-        if is_current(p) and p.rim_mm:
+        if p.material_version == CURRENT and p.rim_mm:
             from .render import _vector_working_raster
             scale = base.reference['rasterization']['supersampling']
             self.rim = rim if rim is not None else _vector_working_raster(base,scale,rim_only=True)
@@ -522,10 +522,10 @@ def formed(base, p, seed, cache):
             "strap_height","strap_head","strap_tail","plate_frost","plate_ice",
             "mud_mm","mud_cover","mud_water","plate_snow","slush","water_spots",
             "plate_insects","plate_dust","scratches","wear","sand_impacts","corrosion","dent_peeling",*RUST_SITES)
-    key = (id(base),p.scene_version,seed, *(getattr(p,k) for k in keys))
+    key = (id(base),p.material_version,seed, *(getattr(p,k) for k in keys))
     if cache.get("die") != key:
         # A change in the coating cannot change the path of a stamped glyph.
-        die = (id(base),p.scene_version,dent_seed(p,seed),*(getattr(p,k) for k in shape))
+        die = (id(base),p.material_version,dent_seed(p,seed),*(getattr(p,k) for k in shape))
         old = cache.get("physical")
         same = old is not None and cache.get("stamp_key")==die
         same_base = old is not None and cache['die'][:2]==key[:2]
@@ -644,7 +644,7 @@ def on_glass(image,p,seed,scale,*,layer=None):
 def preview_soil(image, p, seed, scale, cache):
     """Keep the optical pattern fixed on the glass. Re-evaluate only its light."""
     h,w = image.shape[:2]
-    key = (p.scene_version,w,h,seed,p.glass_insects,p.glass_dust,scale)
+    key = (p.material_version,w,h,seed,p.glass_insects,p.glass_dust,scale)
     if cache.get('key') != key:
         cache.clear()
         amount, _, tint = glass_layer((h,w),p,seed,scale)

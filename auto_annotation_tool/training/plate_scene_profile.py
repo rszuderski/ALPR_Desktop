@@ -265,6 +265,18 @@ class PlateSceneProfile(AugmentationProfile):
     lamp2_damage: float = 0.
     dent_peeling: bool = False
     plate_seal: bool = False
+    # Only a migrated v9 preset carries its original material settings.
+    # A new scene may also have legacy lamps, so they cannot identify a replay.
+    v9_surface: tuple = ()
+
+    def surface_settings(self):
+        return (self.rim_mm, self.dent_mm, self.dent_count, self.plate_insects, self.glass_insects)
+
+    @property
+    def material_version(self):
+        if self.v9_surface and self.v9_surface == self.surface_settings() and not self.dent_peeling:
+            return SURFACE_V9
+        return self.scene_version
 
     def normalized(self):
         if self.scene_version not in (VERSION, *UNIFIED) or self.task_target != "char":
@@ -276,6 +288,13 @@ class PlateSceneProfile(AugmentationProfile):
         if not has_format_lighting(self) and (self.lamp_layout != "auto" or self.double_layout != "mini"):
             raise ValueError("Układ oświetlenia · ustawienie wymaga nowej wersji profilu.")
         values = dict(lamp_layout=self.lamp_layout, double_layout=self.double_layout)
+        if self.v9_surface not in ((), []):
+            if (not is_current(self) or not isinstance(self.v9_surface, (list, tuple))
+                    or len(self.v9_surface) != len(self.surface_settings())
+                    or not all(type(v) in (int, float) and math.isfinite(v) for v in self.v9_surface)):
+                raise ValueError("Nieprawidłowy zapis powierzchni profilu v9.")
+            if tuple(self.v9_surface) == self.surface_settings() and not self.dent_peeling:
+                values["v9_surface"] = self.surface_settings()
         for key in HOUSING_KEYS:
             value=getattr(self,key)
             if value not in HOUSINGS or (not is_current(self) and value!='legacy'):
@@ -535,6 +554,9 @@ def current_scene(base=None, *, discard_conflicts=False, **values):
         data["lamp_layout"] = "pair"
     ages = migrated_ages(base)
     data.update(ages)
+    if getattr(base, "scene_version", None) == SURFACE_V9 and (
+            base.rim_mm or (base.dent_mm and base.dent_count) or base.plate_insects or base.glass_insects):
+        data["v9_surface"] = base.surface_settings()
     overrides = data["manual_randomness"].get("overrides", {})
     old = overrides.get("corrosion", {})
     if ages and old.get("enabled"):
@@ -547,6 +569,10 @@ def current_scene(base=None, *, discard_conflicts=False, **values):
 
 def scene_record(profile):
     data = asdict(profile)
+    if data.get("v9_surface"):
+        data["v9_surface"] = list(data["v9_surface"])
+    else:
+        data.pop("v9_surface", None)
     if hasattr(profile, "frame_version"):
         data.pop("mt_presets",None)
         return data

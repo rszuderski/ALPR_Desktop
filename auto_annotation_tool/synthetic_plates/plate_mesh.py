@@ -281,7 +281,7 @@ def plate_mesh(dimensions, p, resolution=64, *, seed=0):
     # This cache is strictly for the untextured shape. No image, random
     # draw, projected mask, GL resource or evaluation can leak across jobs.
     parameters = tuple(getattr(p, key) for key in _SHAPE_KEYS)
-    return _shape(p.scene_version, tuple(dimensions), parameters, resolution, dent_seed(p,seed))
+    return _shape(p.material_version, tuple(dimensions), parameters, resolution, dent_seed(p,seed))
 
 
 @lru_cache(maxsize=3)

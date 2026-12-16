@@ -1,5 +1,7 @@
 """Physical cues in the two MZ cameras and the shared glass material."""
-from dataclasses import replace
+from dataclasses import asdict, replace
+import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -7,10 +9,40 @@ import pytest
 from auto_annotation_tool.synthetic_plates import plate_deposits, plate_mesh, plate_relief, render
 from auto_annotation_tool.synthetic_plates.backend import create_backend
 from auto_annotation_tool.synthetic_plates.scene_view import Frame, Scene
-from auto_annotation_tool.training.dataset_augmentation import preview_augmentation_image
-from auto_annotation_tool.training.plate_scene_profile import current_scene
+from auto_annotation_tool.gui import z4_plate_scene_ui as scene_ui
+from auto_annotation_tool.training.dataset_augmentation import augmentation_profile_from_mapping, preview_augmentation_image
+from auto_annotation_tool.training.plate_scene_profile import CURRENT, SURFACE_V9, current_scene, scene_record
 from auto_annotation_tool.training.procedural_preview_snapshot import editor_input
 from test_procedural_scene_view import camera, profile
+
+
+def test_v9_surface_replay_survives_editor_and_save_until_material_is_changed():
+    old = replace(profile(rim_mm=1.6, dent_mm=4., plate_insects=61, glass_insects=26),
+                  scene_version=SURFACE_V9)
+    assert 'v9_surface' not in scene_record(old)
+    assert augmentation_profile_from_mapping(json.loads(json.dumps(asdict(old)))) == old
+    upgraded = current_scene(old)
+    restored = augmentation_profile_from_mapping(json.loads(json.dumps(scene_record(upgraded))))
+    assert restored == upgraded and restored.material_version == SURFACE_V9
+    import tkinter as tk
+    editor = SimpleNamespace(target='char', window=tk.Tcl(), initial_profile=restored, _preview_renderer=object())
+    scene_ui.setup(editor)
+    replay = scene_ui.profile(editor, profile())
+    assert replay.material_version == SURFACE_V9
+    base = render.render_clean('TPI309UU', 'ordinary', quality={'supersampling':1})
+    before = render.with_effects(base, old, 77)
+    after = render.with_effects(base, replay, 77)
+    np.testing.assert_array_equal(before.image, after.image)
+    assert before.reference['scene']['layers'] == after.reference['scene']['layers']
+    assert after.reference['scene']['material_version'] == SURFACE_V9
+    assert 'v9_surface' not in after.reference['sampled_effects_delta']
+    editor._scene_controls['rim_mm'].set(1.8)
+    edited = scene_ui.profile(editor, profile())
+    assert edited.material_version == CURRENT and 'v9_surface' not in scene_record(edited)
+    cache = {}
+    assert plate_relief.formed(base, replay, 77, cache).rim is None
+    assert plate_relief.formed(base, replace(edited, rim_mm=1.6), 77, cache).rim is not None
+    assert plate_relief.formed(base, replay, 77, cache).rim is None
 
 
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
