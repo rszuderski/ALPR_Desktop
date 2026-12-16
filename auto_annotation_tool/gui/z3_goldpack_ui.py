@@ -883,6 +883,7 @@ def run_yolo_gold_export(
     char_class_alphabet: str,
     gold_source_buckets,
     gold_source_labels: dict,
+    prepared_scope: dict | None = None,
 ) -> None:
     operation_context = resolve_work_context(host)
     selected_buckets = host._get_selected_gold_export_strategy_buckets()
@@ -905,10 +906,21 @@ def run_yolo_gold_export(
         return
 
     try:
-        export_readiness = host._get_step3_yolo_export_readiness_snapshot(
-            selected_strategies=selected_buckets,
-            selected_sources=selected_sources,
-        )
+        if prepared_scope is not None:
+            from ..config import CONFIG
+            from ..training.mz_project_material import verify_scope
+            context=verify_scope(prepared_scope,CONFIG.WORKSPACE_DIR)
+            if context['name']!=operation_context.project or context['iteration']!=operation_context.iteration:
+                raise ValueError('Zakres eksportu nie należy do otwartego projektu i iteracji.')
+            contract=z3_dataset_provenance.build_gold_source_contract_fingerprint(prepared_scope['entries'])
+            export_readiness=dict(ok=bool(prepared_scope['entries']),selected_plate_count=len(prepared_scope['entries']),
+                selected_char_count=sum(len(r['data']['characters']) for r in prepared_scope['entries']),
+                min_exportable_plate_count=1,gold_source_contract_sha256=contract['sha256'])
+        else:
+            export_readiness = host._get_step3_yolo_export_readiness_snapshot(
+                selected_strategies=selected_buckets,
+                selected_sources=selected_sources,
+            )
     except Exception as exc:
         host._set_console_text(
             host.export_console,
@@ -953,13 +965,19 @@ def run_yolo_gold_export(
 
     try:
         char_map = {c: i for i, c in enumerate(char_class_alphabet)}
-        (
-            plate_entries,
-            total_strategy_counts,
-            copied_strategy_counts,
-            total_source_counts,
-            copied_source_counts,
-        ) = host._collect_gold_export_plate_candidates(selected_buckets, selected_sources)
+        if prepared_scope is not None:
+            plate_entries=prepared_scope['entries']
+            total_strategy_counts={key:sum(r['strategy_bucket']==key for r in plate_entries) for key in selected_buckets}
+            total_source_counts={key:sum(r['source_bucket']==key for r in plate_entries) for key in selected_sources}
+            copied_strategy_counts=dict(total_strategy_counts);copied_source_counts=dict(total_source_counts)
+        else:
+            (
+                plate_entries,
+                total_strategy_counts,
+                copied_strategy_counts,
+                total_source_counts,
+                copied_source_counts,
+            ) = host._collect_gold_export_plate_candidates(selected_buckets, selected_sources)
 
         prepared_source_contract = (
             z3_dataset_provenance.build_gold_source_contract_fingerprint(
@@ -982,7 +1000,7 @@ def run_yolo_gold_export(
                 "pomiędzy preflightem a przygotowaniem eksportu."
             )
             try:
-                if in_campaign_context(host):
+                if prepared_scope is None and in_campaign_context(host):
                     CAMPAIGN.set_step3_needs_rework()
             except Exception:
                 pass
@@ -1061,14 +1079,24 @@ def run_yolo_gold_export(
                     "provenance": provenance,
                     "layout": layout_meta,
                     "characters": exported_chars_meta,
+                    **{k:data[k] for k in ('dataset_group','ground_truth_text','ground_truth_completeness','ground_truth_original_reference',
+                        'ground_truth_source','ground_truth_masked_positions','mz_project_sample','image_preparation') if k in data},
+                    **({"image_sha256":data['mz_project_sample']['image_sha256']} if data.get('mz_project_sample') else {}),
                 }
             )
             benchmark_plate_records.append(data)
 
         from ..registry.source_purpose import require_records_allowed
         from ..dataset_split_assignment import apply_project_source_assignments
-        apply_project_source_assignments(export_entries)
-        require_records_allowed(export_entries)
+        if prepared_scope is not None:
+            for item in export_entries:item['split']=item['mz_project_sample']['source_split']
+            # The qualified scope has already checked crop SHA and its registry
+            # source binding. Do not require/reopen the original on another disk.
+            require_records_allowed([dict(split=item['split'],source_file_sha256=item['mz_project_sample']['source_sha256'],
+                image_sha256=item['image_sha256']) for item in export_entries])
+        else:
+            apply_project_source_assignments(export_entries)
+            require_records_allowed(export_entries)
         from ..ranking.scene_classification import carry_training, bind_source_groups, FILENAME
         scene_binding=carry_training(yolo_out, [Path(item['img_src']).parent for item in export_entries])
         if scene_binding:bind_source_groups(export_entries,yolo_out/FILENAME)
@@ -1091,7 +1119,7 @@ def run_yolo_gold_export(
             host._set_console_text(host.export_console, msg)
 
             try:
-                if in_campaign_context(host):
+                if prepared_scope is None and in_campaign_context(host):
                     CAMPAIGN.set_step3_needs_rework()
             except Exception:
                 pass
@@ -1158,6 +1186,8 @@ def run_yolo_gold_export(
                     "provenance": dict(item.get("provenance", {}) or {}),
                     "layout": layout_meta,
                     "characters": list(item.get("characters", []) or []),
+                    **{k:item[k] for k in ('ground_truth_text','ground_truth_completeness','ground_truth_original_reference',
+                        'ground_truth_source','ground_truth_masked_positions','mz_project_sample','image_preparation','image_sha256') if k in item},
                 }
             )
         exported_plate_count = int(len(manifest_items))
@@ -1249,6 +1279,17 @@ def run_yolo_gold_export(
             },
             "items": manifest_items,
         }
+        if prepared_scope is not None:
+            manifest_payload.update(mz_project_binding=prepared_scope['binding'],qualification_sha256=prepared_scope['qualification_sha256'])
+            from ..synthetic_plates.batch import sha
+            for item in manifest_items:item['label_sha256']=sha(yolo_out/item['label_path'])
+        elif operation_context.project:
+            from ..config import CONFIG
+            from ..training.mz_project_material import project,revision,BINDING
+            from ..training.dynamic_mz_data import sealed
+            context=project(CONFIG.WORKSPACE_DIR,name=operation_context.project)
+            manifest_payload['mz_project_binding']=sealed(dict(schema=BINDING,project_id=context['project_id'],project_name=context['name'],
+                iteration=context['iteration'],source_revision=revision(context),scope='native_gold_export',state='source',operator_approval_required=False))
         host._atomic_write_json(
             yolo_out / "metadata_manifest.json",
             manifest_payload,
@@ -1258,6 +1299,15 @@ def run_yolo_gold_export(
             yolo_out,
             export_readiness,
         )
+        if prepared_scope is not None:
+            if not artifact_validation.get('ok'):raise ValueError(artifact_validation.get('message'))
+            from ..training.mz_project_material import verify_scope
+            verify_scope(prepared_scope,CONFIG.WORKSPACE_DIR)
+            result=dict(path=str(yolo_out),validation=artifact_validation,readiness=export_readiness,
+                project_binding=prepared_scope['binding'],scope='working_export_no_gate_change')
+            host._atomic_write_json(yolo_out/'export_summary.json',result)
+            host._working_export_result=result
+            return result
         if not bool(artifact_validation.get("ok")):
             validation_message = str(
                 artifact_validation.get("message") or
@@ -1414,6 +1464,7 @@ def run_yolo_gold_export(
             pass
     except Exception as e:
         host._set_console_text(host.export_console, f"❌ BŁĄD EKSPORTU YOLO:\n{e}")
+        if prepared_scope is not None:raise
 
 
 

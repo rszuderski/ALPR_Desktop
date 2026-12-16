@@ -556,3 +556,5 @@ def apply_theme(self):
     except Exception:
         pass
     self._style_analysis_dialog()
+    from .z4_training_design import theme
+    theme(self)

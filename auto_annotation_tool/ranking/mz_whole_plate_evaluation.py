@@ -43,6 +43,9 @@ def aggregate_plate_metrics(records: list[dict]) -> dict:
 
 
 def approved_manifest_text(item: dict) -> str:
+    p=item.get('provenance') or {};attrs=dict(p,**item)
+    if attrs.get('ground_truth_completeness') in ('partial','ambiguous') or any(c in str(attrs.get('ground_truth_original_reference') or '') for c in '*?'):
+        raise ValueError('Partial reference cannot describe a complete plate')
     chars = normalize_registration("".join(str(row.get("character") or "") for row in item.get("characters") or []))
     text = normalize_registration((item.get("layout") or {}).get("plate_text_reading_order") or chars)
     if not text or text!=chars:

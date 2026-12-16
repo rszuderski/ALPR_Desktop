@@ -350,7 +350,7 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
     target_label = "tablic" if normalized_target == "plate" else "znaków"
 
     section_title = (
-        " 3. Syntetyczne uzupełnienie train "
+        " 3. Skład i uzupełnienie TRAIN MZ "
         if normalized_target == "char"
         else " 3. Augmentacja danych treningowych "
     )
@@ -373,9 +373,8 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
         frame,
         text=(
             (
-                "Opcjonalnie sprawdź niedoreprezentowane znaki MZ. Histogram może ustawić liczbę "
-                "syntetyków, ale ostatecznym przełącznikiem jest pole liczby syntetycznych obrazów train. "
-                "Val i test pozostają bez zmian."
+                "Wybierz metodę uzupełnienia TRAIN. Augmentacja wycinków korzysta z istniejących tablic, "
+                "a nowe tablice powstają proceduralnie. VAL i TEST po ustaleniu splitu pozostają bez zmian."
             )
             if normalized_target == "char"
             else (
@@ -496,11 +495,12 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
                 return
             from . import z4_character_balance
 
+            info=self._resolve_dataset_split_inputs()
+            if not info.get('ok'):
+                messagebox.showwarning('Histogram MZ',str(info.get('message')),parent=self.frame);return
+            root=Path(info['src']);root=root.parent if root.is_file() else root
             z4_character_balance.open_character_class_distribution_dialog(
-                self,
-                dataset_root=Path(source_raw),
-                read_only=False,
-                context="pz1",
+                self,dataset_root=root,read_only=False,context="pz1_shared",
             )
 
         tk.Label(
@@ -519,7 +519,7 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
         ).grid(row=0, column=0, columnspan=4, sticky=tk.EW, pady=(0, 6))
         tk.Label(
             plan_frame,
-            text="1. Doreprezentowanie znaków MZ (opcjonalne)",
+            text="Wspólny cel klas MZ (opcjonalnie)",
             bg=table_colors["panel"],
             fg=table_colors["accent"],
             font=("Segoe UI Semibold", 9),
@@ -527,19 +527,21 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
         ).grid(row=1, column=0, columnspan=4, sticky=tk.EW, pady=(2, 2))
         ttk.Button(
             plan_frame,
-            text="Sprawdź niedoreprezentowane znaki",
+            text="Histogram i cele klas…",
             command=_open_char_representation_plan,
         ).grid(row=2, column=0, sticky=tk.W, pady=(0, 6))
         ttk.Label(
             plan_frame,
-            text="Histogram może policzyć propozycję. Ten krok można pominąć.",
+            text="Dodatkowe wystąpienia znaków dla obu metod; nie zwiększa automatycznie budżetu obrazów.",
             foreground=table_colors["muted"],
             wraplength=520,
             justify=tk.LEFT,
-        ).grid(row=2, column=1, columnspan=3, sticky=tk.W, padx=(10, 0), pady=(0, 6))
+        ).grid(row=2, column=1, columnspan=2, sticky=tk.W, padx=(10, 0), pady=(0, 6))
+        from .z4_procedural_plan import clear_class_goals
+        ttk.Button(plan_frame,text='Wyczyść cele',command=lambda:clear_class_goals(self)).grid(row=2,column=3,sticky=tk.E)
         tk.Label(
             plan_frame,
-            text="2. Liczba syntetyków train",
+            text="Budżet augmentacji rzeczywistych wycinków",
             bg=table_colors["panel"],
             fg=table_colors["accent"],
             font=("Segoe UI Semibold", 9),
@@ -562,7 +564,7 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
         ).grid(row=4, column=3, sticky=tk.W, padx=(12, 0), pady=2)
         ttk.Label(
             plan_frame,
-            text="Tylko syntetyki: co najmniej 1 obraz. Zmiana liczby po histogramie jest ręczną korektą planu.",
+            text="0 wyłącza augmentację wycinków. Przy celach klas jest to górny budżet przyjętych obrazów, bez automatycznego zwiększania. Nowe tablice konfigurujesz poniżej.",
             foreground=table_colors["muted"],
             wraplength=620,
             justify=tk.LEFT,
@@ -675,7 +677,7 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
     if normalized_target == "char":
         tk.Label(
             plan_frame,
-            text="3. Efekty syntetyków",
+            text="Efekty augmentacji wycinków",
             bg=table_colors["panel"],
             fg=table_colors["accent"],
             font=("Segoe UI Semibold", 9),
@@ -689,7 +691,9 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
             wraplength=520,
             justify=tk.LEFT,
         ).grid(row=7, column=1, columnspan=3, sticky=tk.W, padx=(10, 0), pady=(0, 2))
-        configure_aug_button.configure(text="Edytuj efekty syntetyków")
+        configure_aug_button.configure(text="Edytuj efekty wycinków")
+        from .z4_procedural_plan import install_controls
+        install_controls(self,plan_frame)
     else:
         configure_aug_button.grid(row=0, column=3, sticky=tk.W, padx=(12, 0), pady=2)
         configure_aug_button.configure(text="Edytuj efekty bazowe")
@@ -712,6 +716,7 @@ def _build_step4_augmentation_controls(self, parent, *, target: str):
 
 
 def _build_creator_ui(self):
+    from .z4_mt_source_browser import open_browser
     _ensure_step4_pz1_section_styles(self)
     f = self.ds_creator_frame
     palette = getattr(self.app, "palette", {})
@@ -903,11 +908,7 @@ def _build_creator_ui(self):
     self.btn_pick_cvat_xml = ttk.Button(
         row1,
         text="Wybierz plik",
-        command=lambda: self._pick_file(
-            self.cvat_xml_var,
-            "*.xml",
-            initialdir=self._get_plate_xml_picker_dir(),
-        ),
+        command=lambda: open_browser(self,mode='xml'),
     )
     self.btn_pick_cvat_xml.pack(side=tk.LEFT)
 
@@ -929,10 +930,7 @@ def _build_creator_ui(self):
     self.btn_pick_cvat_images = ttk.Button(
         row2,
         text="Wybierz katalog",
-        command=lambda: self._pick_dir(
-            self.cvat_images_var,
-            initialdir=self._get_plate_images_picker_dir(),
-        ),
+        command=lambda: open_browser(self,mode='xml'),
     )
     self.btn_pick_cvat_images.pack(side=tk.LEFT)
 
@@ -1086,544 +1084,9 @@ def _build_creator_ui(self):
     HELP.bind_help(self.creator_source_summary_lbl, "tr_cvat_source_mode")
     HELP.bind_help(creator_ratios, "tr_split_ratios")
     HELP.bind_help(self.btn_step4_create, "tr_cvat_btn")
+    from .z4_pz1_mt_view import install
+    install(self)
 
 def _build_splitter_ui(self):
-    _ensure_step4_pz1_section_styles(self)
-    f = self.ds_split_frame
-    palette = getattr(self.app, "palette", {})
-    self.split_intro_lbl = ttk.Label(
-        f,
-        text=(
-            "Wskaż źródło, ustaw split i utwórz wariant do treningu modelu znaków."
-        ),
-        font=("Segoe UI", 9),
-        wraplength=720,
-        justify=tk.LEFT,
-    )
-    self.split_intro_lbl.pack(anchor=tk.W, pady=(0, 10))
-
-    self._step4_char_split_details_visible = False
-    self.btn_step4_split_toggle = ttk.Button(
-        f,
-        text="Dostosuj wariant",
-        command=self._toggle_step4_char_split_details,
-        style="WorkflowCard.TButton"
-    )
-
-    self.split_source_hint_lbl = ttk.Label(
-        f,
-        text="",
-        justify=tk.LEFT,
-        wraplength=720,
-    )
-
-    row1 = ttk.Frame(f); row1.pack(fill=tk.X, pady=2)
-    self.split_source_row = row1
-    ttk.Label(row1, text="Dataset znaków:").pack(side=tk.LEFT)
-    self.split_src_var = tk.StringVar()
-    self.split_src_entry = ttk.Entry(row1, textvariable=self.split_src_var)
-    self.split_src_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
-    from .path_entry import bind_path_entry
-    bind_path_entry(self.split_src_entry,self.split_src_var)
-    self.btn_pick_split_src = ttk.Button(
-        row1,
-        text="Wybierz katalog",
-        command=self._pick_char_split_source_dir,
-    )
-    self.btn_pick_split_src.pack(side=tk.LEFT)
-    self.btn_pick_split_yaml = ttk.Button(
-        row1,
-        text="Wybierz data.yaml",
-        command=self._pick_char_split_source_yaml,
-    )
-    self.btn_pick_split_yaml.pack(side=tk.LEFT, padx=(6, 0))
-    from .synthetic_plate_generator import open_plate_generator
-    self.btn_procedural_plates = ttk.Button(
-        row1, text="Generator tablic…", command=lambda: open_plate_generator(self))
-    self.btn_procedural_plates.pack(side=tk.LEFT, padx=(6, 0))
-
-    self.split_source_summary_lbl = ttk.Label(
-        f,
-        text="",
-        justify=tk.LEFT,
-        wraplength=720
-    )
-    summary_colors = _get_step4_table_colors(self)
-    self.split_campaign_summary_title = _make_step4_pz1_section_title(self, f, "1. Dane wejściowe do wariantu")
-    self.split_campaign_summary_frame = tk.Frame(
-        f,
-        bd=0,
-        padx=1,
-        pady=1,
-        bg=summary_colors["border"],
-        highlightthickness=0,
-    )
-    self.split_campaign_summary_grid = tk.Frame(
-        self.split_campaign_summary_frame,
-        bd=0,
-        highlightthickness=0,
-        bg=summary_colors["border"],
-    )
-    self.split_campaign_summary_grid.pack(fill=tk.X)
-    self.split_campaign_summary_grid.grid_columnconfigure(0, weight=0, minsize=190)
-    self.split_campaign_summary_grid.grid_columnconfigure(1, weight=1, minsize=220)
-    self.split_campaign_summary_grid.grid_columnconfigure(2, weight=3, minsize=460)
-    self._split_campaign_summary_header_widgets = []
-    self._split_campaign_summary_rows = {}
-    for column, text in enumerate(("Co sprawdzam", "Stan", "Wyjaśnienie")):
-        header_cell = tk.Label(
-            self.split_campaign_summary_grid,
-            text=text,
-            font=("Segoe UI Semibold", 8),
-            padx=9,
-            pady=5,
-            anchor="w",
-            bd=0,
-            highlightthickness=1,
-            bg=summary_colors["header"],
-            fg=summary_colors["accent"],
-            highlightbackground=summary_colors["border"],
-            highlightcolor=summary_colors["border"],
-        )
-        header_cell.grid(row=0, column=column, sticky="nsew")
-        self._split_campaign_summary_header_widgets.append(header_cell)
-    for row_index, (key, label_text) in enumerate(
-        (
-            ("source", "Dane wejściowe"),
-            ("identity", "Czy dane zmieniły się od poprzedniego eksportu?"),
-            ("variant", "Wariant do treningu"),
-        ),
-        start=1,
-    ):
-        row_bg = summary_colors["row"] if row_index % 2 else summary_colors["row_alt"]
-        label_cell = tk.Label(
-            self.split_campaign_summary_grid,
-            text=label_text,
-            font=("Segoe UI", 8),
-            padx=9,
-            pady=5,
-            anchor="w",
-            bd=0,
-            highlightthickness=1,
-            bg=row_bg,
-            fg=summary_colors["muted"],
-            highlightbackground=summary_colors["border"],
-            highlightcolor=summary_colors["border"],
-        )
-        label_cell.grid(row=row_index, column=0, sticky="nsew")
-        id_cell = tk.Label(
-            self.split_campaign_summary_grid,
-            text="-",
-            font=("Segoe UI", 8),
-            padx=9,
-            pady=5,
-            anchor="w",
-            justify=tk.LEFT,
-            bd=0,
-            highlightthickness=1,
-            bg=row_bg,
-            fg=summary_colors["fg"],
-            highlightbackground=summary_colors["border"],
-            highlightcolor=summary_colors["border"],
-        )
-        id_cell.grid(row=row_index, column=1, sticky="nsew")
-        details_cell = tk.Label(
-            self.split_campaign_summary_grid,
-            text="-",
-            font=("Segoe UI", 8),
-            padx=9,
-            pady=5,
-            anchor="w",
-            justify=tk.LEFT,
-            bd=0,
-            highlightthickness=1,
-            bg=row_bg,
-            fg=summary_colors["fg"],
-            highlightbackground=summary_colors["border"],
-            highlightcolor=summary_colors["border"],
-        )
-        details_cell.grid(row=row_index, column=2, sticky="nsew")
-        self._split_campaign_summary_rows[key] = (label_cell, id_cell, details_cell)
-
-    def _show_split_source_technical_details():
-        raw = str(
-            getattr(
-                self,
-                "_split_source_technical_text",
-                "Brak szczegółów technicznych dla bieżącego źródła.",
-            )
-            or "Brak szczegółów technicznych dla bieżącego źródła."
-        ).strip()
-
-        intro = ""
-        rows = []
-        for line in raw.splitlines():
-            cleaned = str(line or "").strip()
-            if not cleaned:
-                continue
-            if ":" not in cleaned:
-                if not intro:
-                    intro = cleaned
-                continue
-            key, value = cleaned.split(":", 1)
-            rows.append((key.strip(), value.strip()))
-
-        if not rows:
-            try:
-                self.app.themed_info(
-                    "Szczegóły techniczne źródła",
-                    raw,
-                    parent=f,
-                    tone="info",
-                )
-            except Exception:
-                messagebox.showinfo("Szczegóły techniczne źródła", raw, parent=f)
-            return
-
-        try:
-            palette = dict(getattr(self.app, "palette", {}) or {})
-            colors = _get_step4_table_colors(self)
-            panel = colors["panel"]
-            field = colors["row"]
-            row_alt = colors["row_alt"]
-            border = colors["border"]
-            fg = colors["fg"]
-            muted = colors["muted"]
-            success = colors["accent"]
-            warning = colors["warning"]
-            accent = palette.get("accent", success)
-            error = palette.get("error", "#b94a48")
-
-            values_by_key = {key: value for key, value in rows}
-            equivalent_text = str(values_by_key.get("Równoważne eksporty", "") or "").strip()
-            has_equivalent = bool(equivalent_text and equivalent_text.lower() != "brak")
-
-            dialog = tk.Toplevel(f)
-            dialog._campaign_graph_dialog = False
-            try:
-                self.app.style_dialog_window(
-                    dialog,
-                    title="Szczegóły techniczne źródła",
-                    geometry="930x680",
-                    parent=f,
-                )
-            except Exception:
-                dialog.title("Szczegóły techniczne źródła")
-                dialog.geometry("930x680")
-            try:
-                dialog.minsize(820, 560)
-                dialog.resizable(True, True)
-            except Exception:
-                pass
-
-            surface_builder = getattr(self.app, "_build_themed_dialog_surface", None)
-            if callable(surface_builder):
-                surface = surface_builder(dialog, tone="info")
-            else:
-                surface = tk.Frame(dialog, bg=panel, bd=0, highlightthickness=0)
-                surface.pack(fill=tk.BOTH, expand=True)
-            surface_bg = str(surface.cget("bg") or panel)
-
-            shell = tk.Frame(surface, bg=surface_bg, bd=0, highlightthickness=0)
-            shell.pack(fill=tk.BOTH, expand=True, padx=18, pady=16)
-
-            header = tk.Frame(shell, bg=surface_bg, bd=0, highlightthickness=0)
-            header.pack(fill=tk.X, pady=(0, 10))
-
-            badge_bg = blend_hex_colors(surface_bg, success if has_equivalent else accent, 0.20)
-            tk.Label(
-                header,
-                text="✓" if has_equivalent else "i",
-                bg=badge_bg,
-                fg=fg,
-                font=("Segoe UI Semibold", 12),
-                width=2,
-                pady=3,
-            ).pack(side=tk.LEFT, anchor=tk.N, padx=(0, 10))
-
-            header_text = tk.Frame(header, bg=surface_bg, bd=0, highlightthickness=0)
-            header_text.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-            tk.Label(
-                header_text,
-                text="Szczegóły techniczne źródła",
-                bg=surface_bg,
-                fg=fg,
-                font=("Segoe UI Semibold", 13),
-                anchor="w",
-            ).pack(fill=tk.X)
-
-            if has_equivalent:
-                lead = "Powtórny eksport — ten sam materiał logiczny."
-                lead_fg = success
-            else:
-                lead = "Identyfikatory i ślad techniczny źródła używanego przez PZ1."
-                lead_fg = accent
-
-            tk.Label(
-                header_text,
-                text=lead,
-                bg=surface_bg,
-                fg=lead_fg,
-                font=("Segoe UI", 10, "bold"),
-                anchor="w",
-                justify=tk.LEFT,
-                wraplength=780,
-            ).pack(fill=tk.X, pady=(4, 0))
-
-            if intro:
-                tk.Label(
-                    shell,
-                    text=intro,
-                    bg=surface_bg,
-                    fg=muted,
-                    font=("Segoe UI", 9),
-                    anchor="w",
-                    justify=tk.LEFT,
-                    wraplength=860,
-                ).pack(fill=tk.X, pady=(0, 10))
-
-            table = tk.Frame(
-                shell,
-                bg=border,
-                bd=0,
-                highlightthickness=1,
-                highlightbackground=border,
-                highlightcolor=border,
-            )
-            table.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
-            table.grid_columnconfigure(0, weight=0, minsize=225)
-            table.grid_columnconfigure(1, weight=1)
-
-            header_bg = blend_hex_colors(field, border, 0.18)
-            for col, text_value in enumerate(("Pole", "Wartość")):
-                tk.Label(
-                    table,
-                    text=text_value,
-                    bg=header_bg,
-                    fg=muted,
-                    font=("Segoe UI Semibold", 9),
-                    anchor="w",
-                    padx=10,
-                    pady=7,
-                    relief="solid",
-                    bd=1,
-                ).grid(row=0, column=col, sticky="nsew")
-
-            def _row_tone(key: str, value: str):
-                normalized = key.casefold()
-                if "pełna ścieżka" in normalized:
-                    return muted
-                if "równoważne eksporty" in normalized:
-                    return success if value and value.casefold() != "brak" else muted
-                if "materiału logicznego" in normalized or "liczba source_pid" in normalized:
-                    return success
-                if "kontrakt" in normalized or "fingerprint" in normalized:
-                    return accent
-                if "folder eksportu" in normalized:
-                    return success
-                if "projekt" in normalized or "iteracja" in normalized:
-                    return accent
-                if "artefaktu" in normalized:
-                    return warning
-                return fg
-
-            for row_index, (key, value) in enumerate(rows, start=1):
-                tone = _row_tone(key, value)
-                base_bg = field if row_index % 2 else row_alt
-                row_bg = (
-                    blend_hex_colors(base_bg, tone, 0.08)
-                    if tone not in {fg, muted}
-                    else base_bg
-                )
-                key_fg = tone if tone != fg else muted
-
-                tk.Label(
-                    table,
-                    text=key,
-                    bg=row_bg,
-                    fg=key_fg,
-                    font=("Segoe UI Semibold", 9),
-                    anchor="nw",
-                    justify=tk.LEFT,
-                    padx=10,
-                    pady=7,
-                    relief="solid",
-                    bd=1,
-                ).grid(row=row_index, column=0, sticky="nsew")
-
-                tk.Label(
-                    table,
-                    text=value or "-",
-                    bg=row_bg,
-                    fg=fg if tone != muted else muted,
-                    font=("Segoe UI", 9),
-                    anchor="nw",
-                    justify=tk.LEFT,
-                    wraplength=625,
-                    padx=10,
-                    pady=7,
-                    relief="solid",
-                    bd=1,
-                ).grid(row=row_index, column=1, sticky="nsew")
-
-            actions = tk.Frame(shell, bg=surface_bg, bd=0, highlightthickness=0)
-            actions.pack(fill=tk.X)
-            tk.Button(
-                actions,
-                text="OK",
-                command=dialog.destroy,
-                bg=blend_hex_colors(field, success if has_equivalent else accent, 0.18),
-                fg=fg,
-                activebackground=blend_hex_colors(field, success if has_equivalent else accent, 0.28),
-                activeforeground=fg,
-                relief=tk.FLAT,
-                font=("Segoe UI", 10),
-                padx=18,
-                pady=7,
-                cursor="hand2",
-            ).pack(side=tk.RIGHT)
-
-            try:
-                dialog.transient(f.winfo_toplevel())
-                dialog.grab_set()
-                dialog.focus_set()
-            except Exception:
-                pass
-        except Exception:
-            try:
-                self.app.themed_info(
-                    "Szczegóły techniczne źródła",
-                    raw,
-                    parent=f,
-                    tone="info",
-                )
-            except Exception:
-                messagebox.showinfo("Szczegóły techniczne źródła", raw, parent=f)
-
-    self.split_source_technical_row = ttk.Frame(f)
-    self.split_source_technical_row.pack(fill=tk.X, pady=(5, 3))
-    self.btn_split_source_technical_details = ttk.Button(
-        self.split_source_technical_row,
-        text="Szczegóły techniczne",
-        command=_show_split_source_technical_details,
-        style="WorkflowCard.TButton",
-    )
-    self.btn_split_source_technical_details.pack(side=tk.RIGHT)
-
-    row2 = ttk.Frame(f); row2.pack(fill=tk.X, pady=2)
-    self.split_output_row = row2
-    ttk.Label(row2, text="Folder wariantu:").pack(side=tk.LEFT)
-    # Ścieżka wariantu splitu jest wyliczana automatycznie i pozostaje tylko do odczytu.
-    self.split_out_var = tk.StringVar(value=str(self._get_datasets_base_dir() / "[NAZWA_ZRODLA]_Split_[DATA_I_CZAS]"))
-    ttk.Entry(row2, textvariable=self.split_out_var, state="readonly", foreground="gray").pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
-
-    ratios = ttk.LabelFrame(
-        f,
-        text=" 2. Podział wariantu train / val / test ",
-        padding=10,
-        style="Step4PZ1Section.TLabelframe",
-    )
-    ratios.pack(fill=tk.X, pady=(12, 8))
-    self.split_ratios_frame = ratios
-    ttk.Label(ratios, text="Train %").grid(row=0, column=0, sticky=tk.W)
-    ttk.Scale(ratios, length=280, from_=50, to=90, variable=self.train_pct, command=lambda e: self._update_ratio_labels()).grid(row=0, column=1, sticky=tk.W, padx=5)
-    self.train_lbl = ttk.Label(ratios, text="80%"); self.train_lbl.grid(row=0, column=2, sticky=tk.W)
-
-    ttk.Label(ratios, text="Val %").grid(row=1, column=0, sticky=tk.W)
-    ttk.Scale(ratios, length=280, from_=5, to=50, variable=self.val_pct, command=lambda e: self._update_ratio_labels()).grid(row=1, column=1, sticky=tk.W, padx=5)
-    self.val_lbl = ttk.Label(ratios, text="10%"); self.val_lbl.grid(row=1, column=2, sticky=tk.W)
-
-    ttk.Label(ratios, text="Test %").grid(row=2, column=0, sticky=tk.W)
-    ttk.Label(ratios, text="liczony automatycznie").grid(row=2, column=1, sticky=tk.W, padx=5)
-    self.test_lbl = ttk.Label(ratios, text="Test: 10%"); self.test_lbl.grid(row=2, column=2, sticky=tk.W)
-    ratios.columnconfigure(1, weight=0)
-    ratios.columnconfigure(3, weight=1)
-
-    self.split_preview_bar = tk.Canvas(
-        ratios, height=26, bd=0, highlightthickness=0,
-        bg=self.app.palette.get("panel", "#252526"),
-    )
-    self.split_preview_bar.grid(row=3, column=0, columnspan=4, sticky=tk.EW, pady=(11, 3))
-    self.split_preview_bar.bind("<Configure>", lambda _event: self._update_ratio_labels(), add="+")
-    self.split_ratios_notice = ttk.Label(
-        ratios, text="Podział zostanie zapisany w tworzonym wariancie datasetu.",
-        justify=tk.LEFT, wraplength=700,
-    )
-    self.split_ratios_notice.grid(row=4, column=0, columnspan=4, sticky=tk.W, pady=(1, 0))
-
-    self._build_step4_augmentation_controls(f, target="char")
-
-    split_shell, split_inner, split_bg = _make_step4_action_shell(
-        self,
-        f,
-        title="4. Utwórz wariant treningowy znaków",
-        description=(
-            "Zapisuje wariant train / val / test, który PZ2 wykorzysta do treningu modelu znaków."
-        ),
-    )
-    self.btn_step4_split_frame = split_shell
-    self.step4_split_action_inner = split_inner
-    self.btn_step4_split_frame.pack(fill=tk.X, pady=(12, 10))
-    _make_step4_decision_table(self, split_inner, prefix="split", bg=split_bg)
-    split_button_row = tk.Frame(split_inner, bg=split_bg, bd=0, highlightthickness=0)
-    split_button_row.pack(anchor=tk.W, fill=tk.X)
-
-    self.btn_step4_split = ttk.Button(
-        split_button_row,
-        text="Utwórz split treningowy",
-        command=self._split_dataset_thread,
-        style="Accent.TButton"
-    )
-    self.btn_step4_split.pack()
-
-    self.split_progress_var = tk.DoubleVar(value=0.0)
-    self.split_feedback_frame = tk.Frame(split_inner, bg=split_bg, bd=0, highlightthickness=0)
-    self.split_progress = TrainProgressBar(
-        self.split_feedback_frame,
-        variable=self.split_progress_var,
-        maximum=100,
-        thickness=6,
-        trough_color=palette.get("panel_alt", palette.get("panel", "#252526")),
-        fill_color=palette.get("success", "#2ecc71"),
-        bg=palette.get("panel", "#252526"),
-        height=10,
-    )
-    self.split_progress.pack(fill=tk.X, pady=2)
-    self.split_status = ttk.Label(self.split_feedback_frame, text="Gotowy")
-    self.split_status.pack(anchor=tk.W)
-    self._set_split_feedback_visibility(False)
-    def _on_split_source_change(*_args):
-        try:
-            self._refresh_dataset_split_cta_state()
-        except Exception:
-            pass
-        try:
-            self._refresh_step4_creator_decision_summary()
-        except Exception:
-            pass
-        try:
-            self._invalidate_pending_character_balance_plan(
-                "Źródło zmieniło się - przelicz reprezentację MZ."
-            )
-        except Exception:
-            pass
-
-    try:
-        self.split_src_var.trace_add("write", _on_split_source_change)
-    except Exception:
-        pass
-    self._refresh_dataset_split_cta_state()
-
-    # Powiązania pomocy dla splitu datasetu.
-    HELP.bind_help(row1, "tr_split_src")
-    HELP.bind_help(self.split_intro_lbl, "tr_split_src")
-    HELP.bind_help(self.split_source_hint_lbl, "tr_split_src")
-    HELP.bind_help(self.btn_pick_split_src, "tr_split_src")
-    HELP.bind_help(self.btn_pick_split_yaml, "tr_split_src")
-    HELP.bind_help(self.split_source_summary_lbl, "tr_split_src")
-    HELP.bind_help(ratios, "tr_split_ratios")
-    HELP.bind_help(self.btn_step4_split_toggle, "tr_split_ratios")
-    HELP.bind_help(self.btn_step4_split, "tr_split_btn")
-    self._update_ratio_labels()
-    self._configure_train_progress_styles()
+    from .z4_procedural_plan import build_ui
+    build_ui(self, self.ds_split_frame)

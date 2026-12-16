@@ -4449,6 +4449,12 @@ def _process_thread(
             pass
         success = False
     finally:
+        runtime = locals().get("annotator")
+        if runtime is not None:
+            try:
+                runtime.unload_models()
+            except Exception as exc:
+                logger.warning("Z2 · zwalnianie modelu: %s", exc)
         try:
             self._post_to_ui(lambda: self._finish(
                 success, message, run_dir=run_dir if success else None,

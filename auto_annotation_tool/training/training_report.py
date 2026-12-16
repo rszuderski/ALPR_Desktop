@@ -39,7 +39,7 @@ class TrainingReportGenerator:
     def capture_dataset_report_metadata(dataset_path: Path) -> Dict:
         """Freeze existing composition evidence; never enumerate photographs."""
         evidence = {}
-        for name in ('train_composition.json', 'augmentation_manifest.json', 'augmentation_scope.json'):
+        for name in ('train_composition.json', 'augmentation_manifest.json', 'augmentation_scope.json','procedural_composition.json','pz1_train_composition.json'):
             path = Path(dataset_path) / name
             if not path.is_file():
                 continue
@@ -52,7 +52,7 @@ class TrainingReportGenerator:
                 # the report freezes counts, policy and the exact source SHA.
                 item['data'] = {key:data[key] for key in ('schema','policy','counts','stats','train_composition',
                     'source_dataset_dir','source_dataset_id','dataset_id','profile','profile_path','seed',
-                    'original_train_classes','final_train_classes') if key in data}
+                    'original_train_classes','final_train_classes','before','after','added','actual','actual_counts','protocol') if key in data}
             except Exception as exc:
                 item['read_error'] = str(exc)
             evidence[name] = item
@@ -497,6 +497,11 @@ class TrainingReportGenerator:
                 except Exception as exc:
                     item['read_error'] = str(exc)
             result['sources'][key] = item
+        if ((run.get('training_protocol_requested') or {}).get('dynamic_mz') or {}).get('policy',{}).get('enabled'):
+            from .dynamic_mz_history import load,DYNAMIC_VIEW_VERSION
+            result['dynamic_mz_view_version']=DYNAMIC_VIEW_VERSION
+            try:result['dynamic_mz']=load(run)
+            except Exception as exc:result['dynamic_mz_read_error']=str(exc)
         return result
 
     @classmethod
@@ -544,12 +549,22 @@ class TrainingReportGenerator:
     def openable_report(cls, run_dict: Dict, cache_dir: Path) -> Path:
         """Reuse a saved full report, or derive a separate immutable report copy."""
         saved = str(run_dict.get('report_html') or '')
+        dynamic=((run_dict.get('training_protocol_requested') or {}).get('dynamic_mz') or {}).get('policy',{}).get('enabled')
+        if dynamic:
+            from .dynamic_mz_history import DYNAMIC_VIEW_VERSION
+        full_saved=False
         native = Path(saved) if saved else Path(run_dict['output_dir']) / 'training_report.html' if run_dict.get('output_dir') else None
         if native and native.is_file():
             with native.open('r', encoding='utf-8') as stream:
-                if 'data-alpr-report-schema="alpr.training_report.v2"' in stream.read(1024):
+                header=stream.read(1024)
+                full_saved='data-alpr-report-schema="alpr.training_report.v2"' in header
+                if full_saved and (not dynamic or f'data-alpr-dynamic-view="{DYNAMIC_VIEW_VERSION}"' in header):
                     return native
         payload = cls.report_payload(run_dict)
+        if full_saved and not payload.get('dynamic_mz'):
+            # Missing local evidence must not replace a complete saved report
+            # with a newly rendered, less complete version.
+            return native
         fingerprint = hashlib.sha256(cls._canonical_json(payload).encode('utf-8')).hexdigest()
         destination = Path(cache_dir) / fingerprint / 'training_report.html'
         if not destination.exists():
@@ -611,9 +626,12 @@ class TrainingReportGenerator:
             return '<table>' + ''.join('<tr><th>' + escape(str(k)) + '</th><td>' +
                 ('<pre>' + escape(cls._canonical_json(v)) + '</pre>' if isinstance(v, (dict, list)) else
                  'null (wartość zapisana)' if v is None else 'puste (wartość zapisana)' if v == '' else escape(str(v))) + '</td></tr>'
-                for k, v in value.items()) + '</table>'
+                for k, v in sorted(value.items(),key=lambda item:str(item[0]))) + '</table>'
 
         snapshot = run_dict.get('training_protocol_snapshot') or {}
+        from .dynamic_mz_history import html as dynamic_html
+        dynamic_section=dynamic_html(payload.get('dynamic_mz'))
+        if payload.get('dynamic_mz_read_error'):dynamic_section='<p class="missing">Nie można odczytać historii dodatków: '+escape(payload['dynamic_mz_read_error'])+'</p>'
         runtime = snapshot.get('augmentation_runtime') or {}
         requested = run_dict.get('training_protocol_requested') or {}
         parameter_rows = cls.parameter_rows(payload)
@@ -705,7 +723,7 @@ class TrainingReportGenerator:
             images_html = '<p class="missing">N/D — w zapisanych artefaktach tego treningu nie znaleziono wykresów.</p>'
 
         html = f"""<!doctype html>
-<html lang="pl" data-alpr-report-schema="alpr.training_report.v2">
+<html lang="pl" data-alpr-report-schema="alpr.training_report.v2" data-alpr-dynamic-view="{escape(str(payload.get('dynamic_mz_view_version','')))}">
 <head>
   <meta charset="utf-8"/>
   <title>Raport treningu — {escape(str(run_dict.get('name','run')))}</title>
@@ -750,6 +768,7 @@ class TrainingReportGenerator:
   {comparison}
   <h2>Materiał zapisany przy treningu</h2>
   {table(dataset_summary)}
+  {dynamic_section}
   <p>To dane zapisanego zbioru, bez ponownego skanowania. Brak rozdzielenia oryginałów i syntetyków w historycznym zapisie pozostaje N/D; sama nazwa datasetu go nie dowodzi.</p>
   {config_html}
   <h2>Potwierdzony pipeline transformacji</h2>

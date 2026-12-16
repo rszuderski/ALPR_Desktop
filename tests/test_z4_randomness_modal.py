@@ -30,6 +30,12 @@ def host():
     dialog = getattr(owner, "_manual_randomness_dialog", None)
     if dialog and not dialog.closed:
         dialog.close()
+    # This fixture's lambda closes over owner itself. Dispose its Tcl objects
+    # on the owning thread before a later case starts a background renderer.
+    owner._profile_from_vars = None
+    del dialog, owner
+    import gc
+    gc.collect()
     root.destroy()
 
 
@@ -56,7 +62,7 @@ def test_toggle_zero_can_be_reenabled_and_apply_persists(host):
     assert row["entry"].instate(["!disabled"])
     row["text"].set("0,10")
     assert dialog._commit_row(spec)
-    assert "0.5–0.7" in row["summary"].cget("text")
+    assert "0,5–0,7" in row["summary"].cget("text")
     dialog._slide(spec, "0")
     assert row["entry"].instate(["disabled"])
     row["toggle"].invoke()
@@ -78,8 +84,7 @@ def test_invalid_entry_blocks_apply_and_navigation(host):
     dialog.apply()
     assert not dialog.closed
     assert "Gęstość" in dialog.status.cget("text")
-    dialog.nav.selection_clear(0, "end")
-    dialog.nav.selection_set(dialog.groups.index("wind"))
+    dialog.nav.current(dialog.groups.index("wind"))
     dialog._select_group()
     assert dialog.active_group == "weather"
     dialog.rows[spec.key]["text"].set("0,15")
@@ -107,7 +112,7 @@ def test_legacy_row_requires_explicit_range_change(host):
     host._manual_randomness = config
     dialog = RandomnessModal(host, show=False)
     row = dialog.rows["rain_strength"]
-    assert "Realistyczny" in row["summary"].cget("text")  # GUI profile, not an inactive saved manual recipe
+    assert "Umiarkowana zmienność" in row["summary"].cget("text")  # GUI profile, not an inactive saved manual recipe
     assert row["entry"].instate(["disabled"])
     dialog.apply()
     assert host._manual_randomness == config

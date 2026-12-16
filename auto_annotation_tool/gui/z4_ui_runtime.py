@@ -395,7 +395,9 @@ def _step4_has_active_operation(self) -> bool:
 def _begin_step4_operation(self, owner: str, label: str) -> bool:
     app = getattr(self, "app", None)
     if app is not None and hasattr(app, "try_begin_exclusive_operation"):
-        ok, busy_message = app.try_begin_exclusive_operation(owner, label)
+        from .compute_stations import selected_node
+        remote = owner == "z4.training.run" and bool(selected_node(self))
+        ok, busy_message = app.try_begin_exclusive_operation(owner, label, **({"remote": True} if remote else {}))
         if not ok:
             messagebox.showinfo("Proces w toku", busy_message)
             return False

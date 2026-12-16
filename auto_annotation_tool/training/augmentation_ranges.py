@@ -6,9 +6,12 @@ from dataclasses import dataclass, replace
 import hashlib
 import math
 import random
+from .effect_names import headlight_name
 
 RANGE_SCHEMA = "augmentation_manual_ranges_v2"
 GROUP_LABELS = {
+    "atmosphere": "Atmosfera", "precipitation": "Opady", "glass": "Szyba", "optics": "Optyka",
+    "mounts": "Mocowanie i uszkodzenia",
     "geometry": "Geometria", "color": "Kolor i tonalność", "weather": "Pogoda",
     "wind": "Wiatr", "illumination": "Światło", "material": "Powierzchnia",
     "relief": "Relief i kontury", "dirt": "Błoto i zabrudzenia", "sensor": "Kamera i optyka",
@@ -59,7 +62,7 @@ SPECS = [
     _spec("rain_alpha", "Widoczność kropli", "weather", requires=("rain_strength",)),
     _spec("rain_edge_mist_strength", "Rozbryzg na konturach", "weather", requires=("rain_strength", "rain_edge_mist_strength")),
     _spec("rain_edge_mist_radius", "Zasięg rozbryzgu", "weather", requires=("rain_strength", "rain_edge_mist_strength")),
-    _spec("rain_lens_strength", "Soczewka kropli", "weather", requires=("rain_strength", "rain_lens_strength"), advanced=True),
+    _spec("rain_lens_strength", "Załamanie światła przez krople", "weather", requires=("rain_strength", "rain_lens_strength"), advanced=True),
     _spec("rain_vector_field_strength", "Pole deszczu", "weather", requires=("rain_strength", "rain_vector_field_strength"), advanced=True),
     _spec("rain_vortex_strength", "Wiry deszczu", "weather", requires=("rain_strength", "rain_vortex_strength"), advanced=True),
     _spec("tyndall_strength", "Efekt Tyndalla", "weather", targets=("char",), requires=("rain_strength", "tyndall_strength"), advanced=True),
@@ -99,7 +102,7 @@ SPECS = [
 for _index in (1, 2, 3):
     _prefix = "traffic_headlight" if _index == 1 else f"traffic_headlight_{_index}"
     _power = f"{_prefix}_strength"
-    SPECS.append(_spec(_power, f"Reflektor R{_index} · moc", "illumination", requires=(_power,), advanced=True))
+    SPECS.append(_spec(_power, f"{headlight_name(_index)} · moc", "illumination", requires=(_power,), advanced=True))
     for _axis in ("x", "y", "z"):
         SPECS.append(_spec(f"{_prefix}_source_world_{_axis}", f"R{_index} · położenie {_axis.upper()}", "illumination",
                            minimum=0 if _axis == "z" else -5, maximum=8 if _axis == "z" else 5,
@@ -171,8 +174,35 @@ def resolved_spec(spec, source_size=None):
     return spec
 
 
-def public_specs(target, source_size=None):
-    return [resolved_spec(s,source_size) for s in SPECS if target in s.targets]
+def _scene_specs():
+    from .plate_scene_profile import scene_specs
+    return scene_specs()
+
+
+def public_specs(target, source_size=None, *, spatial=None, source_layout=None):
+    items = [resolved_spec(s,source_size) for s in SPECS if target in s.targets]
+    if spatial in (None,"mt") and target == "plate":
+        from .mt_scene_profile import specs
+        items.extend(specs())
+    if spatial and target == "char":
+        from .plate_scene_profile import UNIFIED, supported, current_specs
+        items = [s for s in items if s.key != "plate_reflect_curve_strength"]
+        items.extend(s for s in _scene_specs() if supported(s.key, spatial))
+        if spatial in UNIFIED:
+            items = current_specs(items, spatial)
+    from .plate_scene_profile import CURRENT
+    if spatial==CURRENT and source_layout=='single_row':
+        items=[replace(s,step=2,note='Jednorzędowe: 0 lub 2 opaski.') if s.key=='strap_count' else s for s in items]
+    return items
+
+
+def _spec_by_key(key):
+    if isinstance(key,str) and key.startswith("mt_"):
+        from .mt_scene_profile import specs
+        return next((s for s in specs() if s.key == key),None)
+    if key in SPEC_BY_KEY:
+        return SPEC_BY_KEY[key]
+    return next((s for s in _scene_specs() if s.key == key), None)
 
 
 def is_range_config(value):
@@ -214,9 +244,14 @@ def unavailable_reason(spec, profile):
         return "Dostępne tylko dla " + ("wycinka tablicy (MZ)." if spec.targets == ("char",) else "pełnej sceny (MT).")
     if any(_number(getattr(profile, key, 0)) < spec.minimum for key in spec.fields):
         return "Położenie jest automatyczne. Najpierw ustaw je w profilu."
-    if any(_number(getattr(profile, key, 0)) <= .001 for key in spec.requires):
+    if any(abs(_number(getattr(profile, key, 0))) <= .001 for key in spec.requires):
         return "Efekt wyłączony w profilu. Włącz go w ustawieniach efektów."
     if spec.group in {"dirt", "wind"}:
+        from .plate_scene_profile import has_v8_effects
+        if spec.group=="wind" and has_v8_effects(profile):
+            if not (profile.air_fog or profile.air_dust or profile.air_smoke or profile.camera_snow or profile.air_rain):
+                return "Włącz mgłę, kurz w powietrzu, dym lub opady."
+            return "Wiatr jest wyłączony w profilu." if spec.angle and not profile.dirt_flow_wind_strength else ""
         dirt = target == "char" and (getattr(profile, "dirt_flow_points", 0) > 0 or getattr(profile, "dirt_flow_strength", 0) > .001)
         rain = getattr(profile, "rain_strength", 0) > .001
         if not dirt and (spec.group == "dirt" or not rain):
@@ -226,14 +261,16 @@ def unavailable_reason(spec, profile):
     if spec.key.startswith("traffic_headlight"):
         index = 2 if "headlight_2" in spec.key else 3 if "headlight_3" in spec.key else 1
         if int(getattr(profile, "traffic_headlight_count", 0)) < index:
-            return f"Reflektor R{index} jest wyłączony w profilu."
+            return f"{headlight_name(index)} jest wyłączony w profilu."
     return ""
 
 
-def range_bounds(spec, profile, delta):
+def range_bounds(spec, profile, delta, *, bounded=False):
     """Scalar bounds, or a common offset for a range pair / circular angle."""
     values = [_number(getattr(profile, key)) for key in spec.fields]
     if spec.angle:
+        if bounded:
+            return max(-delta,spec.minimum-values[0]),min(delta,spec.maximum-values[0])
         return -delta, delta
     if len(values) > 1:
         return max(-delta, spec.minimum - min(values)), min(delta, spec.maximum - max(values))
@@ -246,9 +283,9 @@ def range_bounds(spec, profile, delta):
     return low,high
 
 
-def sample_explicit_ranges(base, legacy_sample, config, seed, source_size=None, receipt=None):
+def sample_explicit_ranges(base, legacy_sample, config, seed, source_size=None, receipt=None,source_layout=None):
     if config.get('schema')==TYPED_RANGE_SCHEMA:
-        return sample_typed_ranges(base,legacy_sample,config,seed,source_size,receipt)
+        return sample_typed_ranges(base,legacy_sample,config,seed,source_size,receipt,source_layout)
     updates = {}
     for key, state in config.get("overrides", {}).items():
         spec = LEGACY_SPEC_BY_KEY[key]
@@ -344,7 +381,7 @@ def normalize_typed_ranges(value,target,normalize_legacy):
     if mode not in ('fixed','soft','realistic','wide','manual'):mode='fixed'
     overrides={}
     for key,raw in value.get('overrides',{}).items():
-        spec=SPEC_BY_KEY.get(key)
+        spec=_spec_by_key(key)
         if spec is None or target not in spec.targets or spec.fixed_reason or not isinstance(raw,dict):continue
         state={}
         if spec.kind=='bool':
@@ -353,10 +390,12 @@ def normalize_typed_ranges(value,target,normalize_legacy):
             state={'choices':[v for v in raw.get('choices',[]) if v in spec.choices]}
             if not state['choices']:continue
         else:
-            ceiling=180 if spec.angle else spec.maximum-spec.minimum
+            bounded=spec.angle and raw.get('bounded') is True
+            ceiling=180 if spec.angle and not bounded else spec.maximum-spec.minimum
             delta=max(0.,min(ceiling,_number(raw.get('delta'))))
             if spec.integer:delta=float(round(delta))
             state={'enabled':bool(raw.get('enabled')) and delta>0,'delta':delta}
+            if bounded:state['bounded']=True
             if raw.get('inherit_value'):state['inherit_value']=True
             if 'probability' in raw and spec.activation:
                 state['probability']=max(0.,min(100.,_number(raw['probability'])))
@@ -369,22 +408,26 @@ def dependency_note(spec,profile):
     if spec.fixed_reason:return spec.fixed_reason
     reasons=[]
     for field in spec.requires:
-        if _number(getattr(profile,field,0))<=.001:
-            label=FIELD_TO_SPEC.get(field)
+        if abs(_number(getattr(profile,field,0)))<=.001:
+            label=FIELD_TO_SPEC.get(field) or _spec_by_key(field)
             reasons.append((label.label if label else field)+' jest wyłączone')
     if spec.key.startswith('relief_bounce'):
         reasons.append('odbicia wymagają głębi większej niż 1; wpływ zależy od konturów i padającego światła. Sama siła przy głębi 1 nie zmienia obrazu')
     if spec.key in ('dirt_flow_wind_strength','dirt_flow_air_angle'):
-        reasons.append('wiatr działa na deszcz lub błoto')
-    if spec.group=='dirt' and spec.key not in ('dirt_flow_points','wet_mud_gloss_strength'):
+        from .plate_scene_profile import has_v8_effects
+        reasons.append('wiatr odchyla opady i kłęby mgły, kurzu i dymu oraz zmienia zawirowania'
+                       if has_v8_effects(profile) else 'wiatr działa na deszcz lub błoto')
+    if spec.group=='dirt' and spec.key in SPEC_BY_KEY and spec.key not in ('dirt_flow_points','wet_mud_gloss_strength'):
         reasons.append('wymaga grudek błota')
     return '; '.join(reasons)+('. Zakres nie włącza efektu nadrzędnego.' if reasons else '')
 
 
-def sample_typed_ranges(base,inherited,config,seed,source_size=None,receipt=None):
+def sample_typed_ranges(base,inherited,config,seed,source_size=None,receipt=None,source_layout=None):
     updates={};drawn={};gates={}
     for key,state in config.get('overrides',{}).items():
-        spec=resolved_spec(SPEC_BY_KEY[key],source_size)
+        spec=resolved_spec(_spec_by_key(key),source_size)
+        if not hasattr(base, spec.key) and spec.key not in SPEC_BY_KEY:
+            raise ValueError("Zakres wymaga proceduralnej sceny przestrzennej.")
         digest=hashlib.sha256(f'{seed}:{key}'.encode('ascii')).digest()
         rng=random.Random(int.from_bytes(digest[:8],'big'))
         if spec.kind=='bool':
@@ -398,16 +441,32 @@ def sample_typed_ranges(base,inherited,config,seed,source_size=None,receipt=None
             continue
         if not state.get('inherit_value'):updates.update({f:getattr(base,f) for f in spec.fields})
         if state.get('enabled'):
-            low,high=range_bounds(spec,base,state['delta'])
+            low,high=range_bounds(spec,base,state['delta'],bounded=state.get('bounded',False))
             center=0 if spec.angle or len(spec.fields)>1 else float(getattr(base,key))
             value=low if high<=low else rng.triangular(low,high,max(low,min(high,center)))
+            unrounded=value
             # New v3 samples respect the public control's step. v2 is unchanged.
             value=round(value/spec.step)*spec.step
             value=max(low,min(high,value))
+            from .plate_scene_profile import is_current
+            if key=='strap_count' and source_layout=='single_row' and is_current(base):
+                allowed=[n for n in (0,2) if low<=n<=high]
+                # Imported fractional/narrow ranges may contain no valid count.
+                # Keep the physical domain authoritative; a tie uses the pair.
+                if not allowed:allowed=[min((2,0),key=lambda n:abs(n-unrounded))]
+                value=min(allowed,key=lambda n:abs(n-unrounded))
+                if receipt is not None:receipt.setdefault('domains',{})[key]=allowed
             for field in spec.fields:
                 v=float(getattr(base,field))+value if spec.angle or len(spec.fields)>1 else value
-                if spec.angle:v=(v+180)%360-180
+                if spec.angle:
+                    # The canonical wind direction is [-180,180). Do not wrap
+                    # the upper endpoint of a clamped, non-circular interval.
+                    v=min(v,180.-1e-7) if state.get('bounded') else (v+180)%360-180
                 updates[field]=int(round(v)) if spec.integer else v
+        if key=='strap_count' and source_layout=='single_row' and 'probability' in state:
+            from .plate_scene_profile import is_current
+            if is_current(base) and updates.get(key,getattr(inherited,key))==1:
+                updates[key]=2
         drawn.update({field:updates.get(field,getattr(inherited,field)) for field in spec.fields})
         probability=state.get('probability',100)
         if spec.activation:
@@ -448,9 +507,9 @@ def native_profile_bounds(profile):
         result=native_profile_bounds(inherited)
         registry=SPEC_BY_KEY if typed else LEGACY_SPEC_BY_KEY
         for key,state in config['overrides'].items():
-            spec=registry[key]
+            spec=_spec_by_key(key) if typed else registry[key]
             if spec.kind!='number':continue
-            lo,hi=range_bounds(spec,profile,state.get('delta',0)) if state.get('enabled') else (0.,0.)
+            lo,hi=range_bounds(spec,profile,state.get('delta',0),bounded=state.get('bounded',False)) if state.get('enabled') else (0.,0.)
             for field in spec.fields:
                 base=float(getattr(profile,field))
                 if state.get('inherit_value'):bounds=result.get(field,(base,base))
@@ -464,7 +523,7 @@ def native_profile_bounds(profile):
     samples=[_jitter_augmentation_profile(profile,_BoundaryRandom(sign,width))
              for sign in (-1,1) for width in (-1,1)]
     result={}
-    for spec in public_specs(profile.task_target):
+    for spec in public_specs(profile.task_target, spatial="mt" if hasattr(profile,"frame_version") else getattr(profile, "scene_version", False)):
         if spec.kind!='number':continue
         for field in spec.fields:
             values=[float(getattr(sample,field)) for sample in samples]
@@ -485,7 +544,7 @@ def sampling_receipt(base, sampled, source_size=None, decisions=None):
                           sampled={f:decisions.get('drawn',{}).get(f,getattr(sampled,f)) for f in s.fields},
                           passed_to_renderer={f:getattr(sampled,f) for f in s.fields},
                           effective={f:getattr(effective,f) for f in s.fields},
-                          dependency=dependency_note(s,effective)) for s in public_specs(base.task_target,source_size)},
+                          dependency=dependency_note(s,effective)) for s in public_specs(base.task_target,source_size,spatial="mt" if hasattr(base,"frame_version") else getattr(base, "scene_version", False))},
         effective_components=components,decisions=deepcopy(decisions),
         qualification='Recipe activation is not proof of changed pixels or optical realism.')
 
@@ -522,17 +581,18 @@ class RangeDraft(LegacyRangeDraft):
         if spec.kind!='number':return 0.
         return super().default_delta(spec)
 
-    def set(self,spec,enabled,delta):
+    def set(self,spec,enabled,delta,*,bounded=False):
         if spec.fixed_reason:raise ValueError(spec.fixed_reason)
         if spec.kind!='number':raise ValueError('Ten parametr wymaga prawdopodobieństwa lub wariantów.')
         try:value=float(str(delta).replace(',','.'))
         except (ValueError,TypeError):raise ValueError('Podaj poprawną liczbę.') from None
-        ceiling=180 if spec.angle else spec.maximum-spec.minimum
+        ceiling=180 if spec.angle and not bounded else spec.maximum-spec.minimum
         if not math.isfinite(value) or not 0<=value<=ceiling:raise ValueError(f'Odchylenie musi należeć do 0–{ceiling:g}.')
         if spec.integer and value!=round(value):raise ValueError('Wymagana liczba całkowita.')
         old=self.overrides.get(spec.key,{})
         self.overrides[spec.key]=dict(enabled=bool(enabled) and value>0,delta=value,
             **({'probability':old['probability']} if 'probability' in old else {}))
+        if spec.angle and bounded:self.overrides[spec.key]['bounded']=True
 
     def set_probability(self,spec,probability):
         if not(spec.kind=='bool' or spec.activation):raise ValueError('Parametr nie jest włącznikiem efektu.')

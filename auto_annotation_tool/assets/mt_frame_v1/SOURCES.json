@@ -1,0 +1,1262 @@
+{
+  "source": "pz1_examples/mt_original.png",
+  "credit": {
+    "source": "https://commons.wikimedia.org/wiki/File:Polski_126p-el_yellow_F.jpg",
+    "source_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/90/Polski_126p-el_yellow_F.jpg/960px-Polski_126p-el_yellow_F.jpg",
+    "source_sha256": "a41005c216e499be0510c52468d8a42b1443b036152194ea1df4cfe440292761",
+    "author": "Christopher Ziemnowicz (CZmarlin)",
+    "date": "2009-05-20",
+    "license": "Public domain (PD-self, Wikimedia Commons)",
+    "purpose": "Offline UI illustration only. Do not include in datasets.",
+    "preview": "ALPR preview_augmentation_image. Full frame, original_rgb and augmented_rgb, unchanged_mt_scene.",
+    "source_size": [
+      960,
+      720
+    ],
+    "preview_size": [
+      931,
+      698
+    ],
+    "profile": {
+      "task_target": "plate",
+      "enabled": true,
+      "extra_count": 1,
+      "brightness_limit": 0.19,
+      "dark_relief_strength": 0,
+      "night_light_strength": 0,
+      "randomness_mode": "fixed",
+      "seed": 42
+    },
+    "hashes": {
+      "mt_original.png": "0cb499befd8dddc24c06c722a57650700908c84fead1d616ed34691e368d7211",
+      "mt_brightness.png": "7d41b2e998462af6a0bc2ba9100c193f32ae42f9d8c4cbfc10d0fe6f5a7657a7"
+    },
+    "control_example": "Manually marked plate outline on mt_original.png for help only. The invalid case swaps corners 3 and 4.",
+    "outline_xy": [
+      [
+        109,
+        470
+      ],
+      [
+        261,
+        523
+      ],
+      [
+        268,
+        574
+      ],
+      [
+        116,
+        518
+      ]
+    ],
+    "detail_box": [
+      73,
+      438,
+      304,
+      610
+    ]
+  },
+  "renderer": "ALPR _apply_mt_scene_postprocess_cuda, CPU, BGR",
+  "seed": 7105,
+  "profiles": {
+    "base": {
+      "kwargs": {},
+      "sha256": "205f1e40e2c5859aca74c57843008c390f0c06f25aabfd57ab1f3afef74b97b3"
+    },
+    "fog": {
+      "kwargs": {
+        "mt_air_fog": 62
+      },
+      "sha256": "e74914199ee54648292ddfc943badb0f76bbaea2c879a4494a8dd4b0dccf6e71"
+    },
+    "depth": {
+      "kwargs": {
+        "mt_air_fog": 62,
+        "mt_depth": "estimated"
+      },
+      "sha256": "a86e0bccb9091fcd59fec888b422d902ac22c5d9f3e369623bf536b617b7b9a5"
+    },
+    "smoke": {
+      "kwargs": {
+        "mt_air_smoke": 77
+      },
+      "sha256": "a486d2dce2a238dc51dbf5af306f4f62e952394f21767ab4d6d11632e3fa5af4"
+    },
+    "dust": {
+      "kwargs": {
+        "mt_air_dust": 80,
+        "mt_air_tint": 44
+      },
+      "sha256": "ac9d3271a78528b9ff776b4adedca7f5bcbc0775a414e63cb5168dfb86160613"
+    },
+    "wind": {
+      "kwargs": {
+        "mt_air_smoke": 77,
+        "mt_wind_force": 0.89,
+        "mt_wind_angle": 18
+      },
+      "sha256": "677e574fe46089d29441e05179cb038df77e3a4d4206ee0a309289dd7781a125"
+    },
+    "rain": {
+      "kwargs": {
+        "mt_air_rain": 92,
+        "mt_motion_ms": 1
+      },
+      "sha256": "d0822920d4543302a1bb2ab74ab71c028b93e6fd7c926209b6be7d40f94edbf9"
+    },
+    "long": {
+      "kwargs": {
+        "mt_air_rain": 92,
+        "mt_motion_ms": 8
+      },
+      "sha256": "e403f37cd6f5e0641ff3d706f59206ef2c69dd53278d8bca21a22f401bc96cc2"
+    },
+    "snow": {
+      "kwargs": {
+        "mt_camera_snow": 97,
+        "mt_motion_ms": 3
+      },
+      "sha256": "14a4c0bc78ad9723b8089943cc7ff6fb9f7a6971b8c9cc5042758fca5e75060e"
+    },
+    "no_beam": {
+      "kwargs": {
+        "mt_air_fog": 50,
+        "mt_air_scatter": 0,
+        "night_strength": 0.73,
+        "traffic_headlight_strength": 0.84,
+        "traffic_headlight_1_cone": 0.32,
+        "traffic_headlight_target_y": 0.58
+      },
+      "sha256": "33f9b86b9f85eaea090ed6e7222e0cc83e5d2fef6c76ff5910a4d34863267558"
+    },
+    "beam": {
+      "kwargs": {
+        "mt_air_fog": 50,
+        "mt_air_scatter": 90,
+        "night_strength": 0.73,
+        "traffic_headlight_strength": 0.84,
+        "traffic_headlight_1_cone": 0.32,
+        "traffic_headlight_target_y": 0.58
+      },
+      "sha256": "c14690844bdf919b141599482d410900d5e627a95ba1740a6c8870052e0eadaa"
+    },
+    "street": {
+      "kwargs": {
+        "mt_air_fog": 50,
+        "mt_light_1": "street",
+        "mt_air_scatter": 90,
+        "night_strength": 0.73,
+        "traffic_headlight_strength": 0.84,
+        "traffic_headlight_1_cone": 0.32,
+        "traffic_headlight_target_y": 0.58
+      },
+      "sha256": "7373de80c390b51286908f9539d98cadb3ffc14283c54f86e2a30447878ee4b5"
+    },
+    "drops": {
+      "kwargs": {
+        "mt_camera_drops": 88
+      },
+      "sha256": "461f49bb652d25b24f6cc5429520d63c6bdfbfaa0b7197ac51def00777b5e12a"
+    },
+    "bugs": {
+      "kwargs": {
+        "mt_glass_insects": 81
+      },
+      "sha256": "55a364b2c6c363df50560094d38d9255bf63b224d2b0de155d3e2658c2f462f2"
+    },
+    "soil": {
+      "kwargs": {
+        "mt_glass_dust": 94
+      },
+      "sha256": "d1bac382bb5fc6ebb38786363ac12b50e048cbff37de8bba1f559640049b7303"
+    },
+    "travel": {
+      "kwargs": {
+        "mt_travel": 15,
+        "mt_heading": 16
+      },
+      "sha256": "2fc7bcc462188e0603323ba0cda0dc752ac9dd3f94f90890f6ebe7e1bdad263e"
+    },
+    "prism": {
+      "kwargs": {
+        "mt_prism": 98
+      },
+      "sha256": "1265c615a0830f90589957d06025132f9a60fc9266ff3c8c05662dec35295a96"
+    },
+    "source": {
+      "kwargs": {
+        "night_strength": 0.73,
+        "traffic_headlight_strength": 0.84,
+        "traffic_headlight_1_cone": 0.32,
+        "traffic_headlight_target_y": 0.58
+      },
+      "sha256": "f22f5bae82bd1ea331400af7ecc99093cc0e96288693d6a7eb45e49fb72d6916"
+    },
+    "lens_flare": {
+      "kwargs": {
+        "night_strength": 0.73,
+        "traffic_headlight_strength": 0.84,
+        "traffic_headlight_1_cone": 0.32,
+        "traffic_headlight_target_y": 0.58,
+        "mt_lens_flare": 94
+      },
+      "sha256": "8b21c1801d0470fdb469600861a75666b978c0b00df6e8621e6665c528094e2b"
+    },
+    "starburst": {
+      "kwargs": {
+        "night_strength": 0.73,
+        "traffic_headlight_strength": 0.84,
+        "traffic_headlight_1_cone": 0.32,
+        "traffic_headlight_target_y": 0.58,
+        "mt_starburst": 94
+      },
+      "sha256": "5fae3a21e2da6161f678e43e2ecf35677c438f60986e43d1affef9da2faf04b6"
+    },
+    "interference": {
+      "kwargs": {
+        "night_strength": 0.73,
+        "traffic_headlight_strength": 0.84,
+        "traffic_headlight_1_cone": 0.32,
+        "traffic_headlight_target_y": 0.58,
+        "mt_interference": 94
+      },
+      "sha256": "2b3671dc925bddca3efd35b6599707fada2045e2d11e6bd40ebc96e2793015b9"
+    },
+    "crepuscular": {
+      "kwargs": {
+        "night_strength": 0.73,
+        "traffic_headlight_strength": 0.84,
+        "traffic_headlight_1_cone": 0.32,
+        "traffic_headlight_target_y": 0.58,
+        "mt_crepuscular": 94
+      },
+      "sha256": "988ce935111a1d9cc70338bca755416872677a3bec0acbdf0c2c4c7eac5078bf"
+    },
+    "bokeh": {
+      "kwargs": {
+        "night_strength": 0.73,
+        "traffic_headlight_strength": 0.84,
+        "traffic_headlight_1_cone": 0.32,
+        "traffic_headlight_target_y": 0.58,
+        "mt_bokeh": 94
+      },
+      "sha256": "cd464c7cf6dbaa5ae99c9d4ff42069ecbf99c77c2e8947a882af59f532dd2c6d"
+    }
+  },
+  "input_size": [
+    424,
+    318
+  ],
+  "defaults": {
+    "randomness_mode": "fixed",
+    "dark_relief_strength": 0.0,
+    "night_light_strength": 0.0
+  },
+  "windshield_v2": {
+    "source": "pz1_examples/mt_original.png",
+    "source_sha256": "0cb499befd8dddc24c06c722a57650700908c84fead1d616ed34691e368d7211",
+    "credit": {
+      "source": "https://commons.wikimedia.org/wiki/File:Polski_126p-el_yellow_F.jpg",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/90/Polski_126p-el_yellow_F.jpg/960px-Polski_126p-el_yellow_F.jpg",
+      "source_sha256": "a41005c216e499be0510c52468d8a42b1443b036152194ea1df4cfe440292761",
+      "author": "Christopher Ziemnowicz (CZmarlin)",
+      "date": "2009-05-20",
+      "license": "Public domain (PD-self, Wikimedia Commons)",
+      "purpose": "Offline UI illustration only. Do not include in datasets.",
+      "preview": "ALPR preview_augmentation_image. Full frame, original_rgb and augmented_rgb, unchanged_mt_scene.",
+      "source_size": [
+        960,
+        720
+      ],
+      "preview_size": [
+        931,
+        698
+      ],
+      "profile": {
+        "task_target": "plate",
+        "enabled": true,
+        "extra_count": 1,
+        "brightness_limit": 0.19,
+        "dark_relief_strength": 0,
+        "night_light_strength": 0,
+        "randomness_mode": "fixed",
+        "seed": 42
+      },
+      "hashes": {
+        "mt_original.png": "0cb499befd8dddc24c06c722a57650700908c84fead1d616ed34691e368d7211",
+        "mt_brightness.png": "7d41b2e998462af6a0bc2ba9100c193f32ae42f9d8c4cbfc10d0fe6f5a7657a7"
+      },
+      "control_example": "Manually marked plate outline on mt_original.png for help only. The invalid case swaps corners 3 and 4.",
+      "outline_xy": [
+        [
+          109,
+          470
+        ],
+        [
+          261,
+          523
+        ],
+        [
+          268,
+          574
+        ],
+        [
+          116,
+          518
+        ]
+      ],
+      "detail_box": [
+        73,
+        438,
+        304,
+        610
+      ]
+    },
+    "purpose": "Offline UI illustration only. Do not include in datasets.",
+    "renderer": "Native MT pipeline, shared MZ water model, CPU reference",
+    "seed": 900,
+    "images": {
+      "glass_flat_v2.jpg": {
+        "sha256": "2dc5c771cf7f494fb285f36ff1c30d801b31735fffa7c13b5e4c5a17f92443ec",
+        "profile": {
+          "enabled": false,
+          "sample_size": 32,
+          "extra_count": 0,
+          "train_composition": "mixed",
+          "rotation_limit": 0.0,
+          "translate_limit": 0.0,
+          "scale_limit": 0.0,
+          "geometry_scale": 1.0,
+          "geometry_translate_x": 0.0,
+          "geometry_translate_y": 0.0,
+          "geometry_border": "constant_black",
+          "mz_work_area_mode": "auto",
+          "mz_work_area_policy": "auto_margin_v2",
+          "mz_work_area_margin_px": 0,
+          "mz_work_area_width": 256,
+          "mz_work_area_height": 128,
+          "perspective_horizontal": 0.0,
+          "perspective_vertical": 0.0,
+          "detail_scale": 1.0,
+          "mz_geometry_on_crop": false,
+          "brightness_limit": 0.0,
+          "contrast_limit": 0.0,
+          "saturation_limit": 1.0,
+          "noise_strength": 0.0,
+          "noise_grain_size": 1,
+          "rain_strength": 0.0,
+          "rain_drop_size": 0.07,
+          "rain_drop_size_min": 0.01,
+          "rain_drop_size_max": 0.13,
+          "rain_vector_field_strength": 0.0,
+          "rain_vortex_strength": 0.0,
+          "rain_alpha": 0.22,
+          "rain_lens_strength": 0.0,
+          "rain_edge_mist_strength": 0.0,
+          "rain_edge_mist_radius": 0.45,
+          "tyndall_strength": 0.55,
+          "wet_reflection_strength": 0.0,
+          "vehicle_speed": 0.0,
+          "night_strength": 0.0,
+          "night_luma_min": 0.56,
+          "night_luma_max": 0.92,
+          "night_light_strength": 0,
+          "night_bloom_strength": 0.0,
+          "night_iso_noise_strength": 0.0,
+          "night_light_warmth": 0.35,
+          "scene_plate_width": 1.0,
+          "scene_plate_height": 0.24,
+          "scene_camera_x": 0.0,
+          "scene_camera_y": 0.0,
+          "scene_camera_z": 1.65,
+          "scene_camera_target_x": 0.0,
+          "scene_camera_target_y": 0.0,
+          "scene_camera_target_z": 0.0,
+          "scene_view_yaw": 35.0,
+          "scene_view_pitch": -24.0,
+          "scene_view_roll": 0.0,
+          "scene_plate_texture_enabled": true,
+          "traffic_headlight_strength": 0.0,
+          "traffic_headlight_count": 1,
+          "traffic_headlight_source_x": -1.0,
+          "traffic_headlight_source_y": -1.0,
+          "traffic_headlight_target_x": -1.0,
+          "traffic_headlight_target_y": -1.0,
+          "traffic_headlight_source_world_x": -999.0,
+          "traffic_headlight_source_world_y": -999.0,
+          "traffic_headlight_source_world_z": 0.95,
+          "traffic_headlight_target_world_x": -999.0,
+          "traffic_headlight_target_world_y": -999.0,
+          "traffic_headlight_target_world_z": 0.0,
+          "traffic_headlight_1_warmth": -1.0,
+          "traffic_headlight_1_r": -1.0,
+          "traffic_headlight_1_g": -1.0,
+          "traffic_headlight_1_b": -1.0,
+          "traffic_headlight_1_cone": 0.45,
+          "traffic_headlight_1_source_radius": 0.08,
+          "traffic_headlight_2_strength": 0.0,
+          "traffic_headlight_2_warmth": 0.35,
+          "traffic_headlight_2_r": -1.0,
+          "traffic_headlight_2_g": -1.0,
+          "traffic_headlight_2_b": -1.0,
+          "traffic_headlight_2_cone": 0.45,
+          "traffic_headlight_2_source_radius": 0.08,
+          "traffic_headlight_2_source_x": -1.0,
+          "traffic_headlight_2_source_y": -1.0,
+          "traffic_headlight_2_target_x": -1.0,
+          "traffic_headlight_2_target_y": -1.0,
+          "traffic_headlight_2_source_world_x": -999.0,
+          "traffic_headlight_2_source_world_y": -999.0,
+          "traffic_headlight_2_source_world_z": 0.95,
+          "traffic_headlight_2_target_world_x": -999.0,
+          "traffic_headlight_2_target_world_y": -999.0,
+          "traffic_headlight_2_target_world_z": 0.0,
+          "traffic_headlight_3_strength": 0.0,
+          "traffic_headlight_3_warmth": 0.35,
+          "traffic_headlight_3_r": -1.0,
+          "traffic_headlight_3_g": -1.0,
+          "traffic_headlight_3_b": -1.0,
+          "traffic_headlight_3_cone": 0.45,
+          "traffic_headlight_3_source_radius": 0.08,
+          "traffic_headlight_3_source_x": -1.0,
+          "traffic_headlight_3_source_y": -1.0,
+          "traffic_headlight_3_target_x": -1.0,
+          "traffic_headlight_3_target_y": -1.0,
+          "traffic_headlight_3_source_world_x": -999.0,
+          "traffic_headlight_3_source_world_y": -999.0,
+          "traffic_headlight_3_source_world_z": 0.95,
+          "traffic_headlight_3_target_world_x": -999.0,
+          "traffic_headlight_3_target_world_y": -999.0,
+          "traffic_headlight_3_target_world_z": 0.0,
+          "wet_mud_gloss_strength": 0.0,
+          "water_film_strength": 0.0,
+          "water_film_unevenness": 0.35,
+          "water_film_lens_strength": 0.0,
+          "water_film_contour_response": 0.55,
+          "water_film_gloss_strength": 0.45,
+          "flare_strength": 0.0,
+          "overexposure_strength": 0.0,
+          "dirt_streak_strength": 0.0,
+          "dirt_flow_strength": 0.0,
+          "dirt_flow_points": 0,
+          "dirt_flow_mass_min": 0.18,
+          "dirt_flow_mass_max": 1.0,
+          "dirt_flow_splash_scale": 0.45,
+          "dirt_flow_trail_length": 0.55,
+          "dirt_flow_humidity": 0.45,
+          "dirt_flow_stickiness": 0.45,
+          "dirt_flow_stickiness_min": 0.3,
+          "dirt_flow_stickiness_max": 0.7,
+          "dirt_flow_air_angle": 0.0,
+          "dirt_flow_wind_strength": 0.45,
+          "dirt_flow_gravity_angle": 90.0,
+          "dirt_flow_gravity_strength": 1.0,
+          "dirt_flow_opacity_min": 0.25,
+          "dirt_flow_opacity_max": 0.8,
+          "dirt_flow_stop_on_dark_contour": false,
+          "contour_detection_sensitivity": 0.55,
+          "dark_relief_strength": 0,
+          "dark_relief_light_angle": 135.0,
+          "relief_profile_preset": "rounded",
+          "relief_profile_curve": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.018,
+              0.02
+            ],
+            [
+              0.046,
+              0.96
+            ],
+            [
+              0.145,
+              0.98
+            ],
+            [
+              0.33,
+              1.0
+            ],
+            [
+              0.67,
+              1.0
+            ],
+            [
+              0.855,
+              0.98
+            ],
+            [
+              0.954,
+              0.96
+            ],
+            [
+              0.982,
+              0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "relief_bounce_depth": 1,
+          "relief_bounce_strength": 0.28,
+          "light_normal_strength": 0.0,
+          "overhang_shadow_strength": 0.0,
+          "overhang_shadow_depth": 0.6,
+          "overhang_shadow_skew": 0.0,
+          "plate_reflect_gradient_strength": 0.0,
+          "plate_reflect_glare_strength": 0.0,
+          "plate_reflect_curve_strength": 0.0,
+          "blur_strength": 0.0,
+          "blur_enabled": false,
+          "randomness_mode": "fixed",
+          "seed": 42,
+          "class_name": "",
+          "task_target": "plate",
+          "manual_randomness": {},
+          "frame_version": "mt_frame_v2",
+          "mt_depth": "basic",
+          "mt_light_1": "spot",
+          "mt_light_2": "spot",
+          "mt_light_3": "spot",
+          "mt_air_fog": 0.0,
+          "mt_air_dust": 0.0,
+          "mt_air_smoke": 0.0,
+          "mt_air_phase": 38.0,
+          "mt_air_direction": 90.0,
+          "mt_air_tint": 0.0,
+          "mt_air_scatter": 65.0,
+          "mt_air_rain": 0.0,
+          "mt_camera_snow": 0.0,
+          "mt_glass_dust": 0.0,
+          "mt_glass_insects": 0.0,
+          "mt_camera_drops": 65,
+          "mt_glass_enabled": true,
+          "mt_glass_shape": "flat",
+          "mt_glass_tilt": 35.0,
+          "mt_glass_curve": 40.0,
+          "mt_lens_flare": 0.0,
+          "mt_prism": 0.0,
+          "mt_interference": 0.0,
+          "mt_bokeh": 0.0,
+          "mt_starburst": 0.0,
+          "mt_crepuscular": 0.0,
+          "mt_motion_ms": 1.0,
+          "mt_travel": 0.0,
+          "mt_heading": 0.0,
+          "mt_wind_angle": 0.0,
+          "mt_wind_force": 0.0,
+          "mt_presets": []
+        }
+      },
+      "glass_car_v2.jpg": {
+        "sha256": "a16049fe6ab3ac64924200509b2b8a3865ec4c47319972029a95146f0580c2c6",
+        "profile": {
+          "enabled": false,
+          "sample_size": 32,
+          "extra_count": 0,
+          "train_composition": "mixed",
+          "rotation_limit": 0.0,
+          "translate_limit": 0.0,
+          "scale_limit": 0.0,
+          "geometry_scale": 1.0,
+          "geometry_translate_x": 0.0,
+          "geometry_translate_y": 0.0,
+          "geometry_border": "constant_black",
+          "mz_work_area_mode": "auto",
+          "mz_work_area_policy": "auto_margin_v2",
+          "mz_work_area_margin_px": 0,
+          "mz_work_area_width": 256,
+          "mz_work_area_height": 128,
+          "perspective_horizontal": 0.0,
+          "perspective_vertical": 0.0,
+          "detail_scale": 1.0,
+          "mz_geometry_on_crop": false,
+          "brightness_limit": 0.0,
+          "contrast_limit": 0.0,
+          "saturation_limit": 1.0,
+          "noise_strength": 0.0,
+          "noise_grain_size": 1,
+          "rain_strength": 0.0,
+          "rain_drop_size": 0.07,
+          "rain_drop_size_min": 0.01,
+          "rain_drop_size_max": 0.13,
+          "rain_vector_field_strength": 0.0,
+          "rain_vortex_strength": 0.0,
+          "rain_alpha": 0.22,
+          "rain_lens_strength": 0.0,
+          "rain_edge_mist_strength": 0.0,
+          "rain_edge_mist_radius": 0.45,
+          "tyndall_strength": 0.55,
+          "wet_reflection_strength": 0.0,
+          "vehicle_speed": 0.0,
+          "night_strength": 0.0,
+          "night_luma_min": 0.56,
+          "night_luma_max": 0.92,
+          "night_light_strength": 0,
+          "night_bloom_strength": 0.0,
+          "night_iso_noise_strength": 0.0,
+          "night_light_warmth": 0.35,
+          "scene_plate_width": 1.0,
+          "scene_plate_height": 0.24,
+          "scene_camera_x": 0.0,
+          "scene_camera_y": 0.0,
+          "scene_camera_z": 1.65,
+          "scene_camera_target_x": 0.0,
+          "scene_camera_target_y": 0.0,
+          "scene_camera_target_z": 0.0,
+          "scene_view_yaw": 35.0,
+          "scene_view_pitch": -24.0,
+          "scene_view_roll": 0.0,
+          "scene_plate_texture_enabled": true,
+          "traffic_headlight_strength": 0.0,
+          "traffic_headlight_count": 1,
+          "traffic_headlight_source_x": -1.0,
+          "traffic_headlight_source_y": -1.0,
+          "traffic_headlight_target_x": -1.0,
+          "traffic_headlight_target_y": -1.0,
+          "traffic_headlight_source_world_x": -999.0,
+          "traffic_headlight_source_world_y": -999.0,
+          "traffic_headlight_source_world_z": 0.95,
+          "traffic_headlight_target_world_x": -999.0,
+          "traffic_headlight_target_world_y": -999.0,
+          "traffic_headlight_target_world_z": 0.0,
+          "traffic_headlight_1_warmth": -1.0,
+          "traffic_headlight_1_r": -1.0,
+          "traffic_headlight_1_g": -1.0,
+          "traffic_headlight_1_b": -1.0,
+          "traffic_headlight_1_cone": 0.45,
+          "traffic_headlight_1_source_radius": 0.08,
+          "traffic_headlight_2_strength": 0.0,
+          "traffic_headlight_2_warmth": 0.35,
+          "traffic_headlight_2_r": -1.0,
+          "traffic_headlight_2_g": -1.0,
+          "traffic_headlight_2_b": -1.0,
+          "traffic_headlight_2_cone": 0.45,
+          "traffic_headlight_2_source_radius": 0.08,
+          "traffic_headlight_2_source_x": -1.0,
+          "traffic_headlight_2_source_y": -1.0,
+          "traffic_headlight_2_target_x": -1.0,
+          "traffic_headlight_2_target_y": -1.0,
+          "traffic_headlight_2_source_world_x": -999.0,
+          "traffic_headlight_2_source_world_y": -999.0,
+          "traffic_headlight_2_source_world_z": 0.95,
+          "traffic_headlight_2_target_world_x": -999.0,
+          "traffic_headlight_2_target_world_y": -999.0,
+          "traffic_headlight_2_target_world_z": 0.0,
+          "traffic_headlight_3_strength": 0.0,
+          "traffic_headlight_3_warmth": 0.35,
+          "traffic_headlight_3_r": -1.0,
+          "traffic_headlight_3_g": -1.0,
+          "traffic_headlight_3_b": -1.0,
+          "traffic_headlight_3_cone": 0.45,
+          "traffic_headlight_3_source_radius": 0.08,
+          "traffic_headlight_3_source_x": -1.0,
+          "traffic_headlight_3_source_y": -1.0,
+          "traffic_headlight_3_target_x": -1.0,
+          "traffic_headlight_3_target_y": -1.0,
+          "traffic_headlight_3_source_world_x": -999.0,
+          "traffic_headlight_3_source_world_y": -999.0,
+          "traffic_headlight_3_source_world_z": 0.95,
+          "traffic_headlight_3_target_world_x": -999.0,
+          "traffic_headlight_3_target_world_y": -999.0,
+          "traffic_headlight_3_target_world_z": 0.0,
+          "wet_mud_gloss_strength": 0.0,
+          "water_film_strength": 0.0,
+          "water_film_unevenness": 0.35,
+          "water_film_lens_strength": 0.0,
+          "water_film_contour_response": 0.55,
+          "water_film_gloss_strength": 0.45,
+          "flare_strength": 0.0,
+          "overexposure_strength": 0.0,
+          "dirt_streak_strength": 0.0,
+          "dirt_flow_strength": 0.0,
+          "dirt_flow_points": 0,
+          "dirt_flow_mass_min": 0.18,
+          "dirt_flow_mass_max": 1.0,
+          "dirt_flow_splash_scale": 0.45,
+          "dirt_flow_trail_length": 0.55,
+          "dirt_flow_humidity": 0.45,
+          "dirt_flow_stickiness": 0.45,
+          "dirt_flow_stickiness_min": 0.3,
+          "dirt_flow_stickiness_max": 0.7,
+          "dirt_flow_air_angle": 0.0,
+          "dirt_flow_wind_strength": 0.45,
+          "dirt_flow_gravity_angle": 90.0,
+          "dirt_flow_gravity_strength": 1.0,
+          "dirt_flow_opacity_min": 0.25,
+          "dirt_flow_opacity_max": 0.8,
+          "dirt_flow_stop_on_dark_contour": false,
+          "contour_detection_sensitivity": 0.55,
+          "dark_relief_strength": 0,
+          "dark_relief_light_angle": 135.0,
+          "relief_profile_preset": "rounded",
+          "relief_profile_curve": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.018,
+              0.02
+            ],
+            [
+              0.046,
+              0.96
+            ],
+            [
+              0.145,
+              0.98
+            ],
+            [
+              0.33,
+              1.0
+            ],
+            [
+              0.67,
+              1.0
+            ],
+            [
+              0.855,
+              0.98
+            ],
+            [
+              0.954,
+              0.96
+            ],
+            [
+              0.982,
+              0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "relief_bounce_depth": 1,
+          "relief_bounce_strength": 0.28,
+          "light_normal_strength": 0.0,
+          "overhang_shadow_strength": 0.0,
+          "overhang_shadow_depth": 0.6,
+          "overhang_shadow_skew": 0.0,
+          "plate_reflect_gradient_strength": 0.0,
+          "plate_reflect_glare_strength": 0.0,
+          "plate_reflect_curve_strength": 0.0,
+          "blur_strength": 0.0,
+          "blur_enabled": false,
+          "randomness_mode": "fixed",
+          "seed": 42,
+          "class_name": "",
+          "task_target": "plate",
+          "manual_randomness": {},
+          "frame_version": "mt_frame_v2",
+          "mt_depth": "basic",
+          "mt_light_1": "spot",
+          "mt_light_2": "spot",
+          "mt_light_3": "spot",
+          "mt_air_fog": 0.0,
+          "mt_air_dust": 0.0,
+          "mt_air_smoke": 0.0,
+          "mt_air_phase": 38.0,
+          "mt_air_direction": 90.0,
+          "mt_air_tint": 0.0,
+          "mt_air_scatter": 65.0,
+          "mt_air_rain": 0.0,
+          "mt_camera_snow": 0.0,
+          "mt_glass_dust": 0.0,
+          "mt_glass_insects": 0.0,
+          "mt_camera_drops": 65,
+          "mt_glass_enabled": true,
+          "mt_glass_shape": "car",
+          "mt_glass_tilt": 35.0,
+          "mt_glass_curve": 40.0,
+          "mt_lens_flare": 0.0,
+          "mt_prism": 0.0,
+          "mt_interference": 0.0,
+          "mt_bokeh": 0.0,
+          "mt_starburst": 0.0,
+          "mt_crepuscular": 0.0,
+          "mt_motion_ms": 1.0,
+          "mt_travel": 0.0,
+          "mt_heading": 0.0,
+          "mt_wind_angle": 0.0,
+          "mt_wind_force": 0.0,
+          "mt_presets": []
+        }
+      },
+      "glass_tilt0_v2.jpg": {
+        "sha256": "874a95480dd988c4875d4c5960a0a6a19bc50f1ed128fa877bd86fb84e17e375",
+        "profile": {
+          "enabled": false,
+          "sample_size": 32,
+          "extra_count": 0,
+          "train_composition": "mixed",
+          "rotation_limit": 0.0,
+          "translate_limit": 0.0,
+          "scale_limit": 0.0,
+          "geometry_scale": 1.0,
+          "geometry_translate_x": 0.0,
+          "geometry_translate_y": 0.0,
+          "geometry_border": "constant_black",
+          "mz_work_area_mode": "auto",
+          "mz_work_area_policy": "auto_margin_v2",
+          "mz_work_area_margin_px": 0,
+          "mz_work_area_width": 256,
+          "mz_work_area_height": 128,
+          "perspective_horizontal": 0.0,
+          "perspective_vertical": 0.0,
+          "detail_scale": 1.0,
+          "mz_geometry_on_crop": false,
+          "brightness_limit": 0.0,
+          "contrast_limit": 0.0,
+          "saturation_limit": 1.0,
+          "noise_strength": 0.0,
+          "noise_grain_size": 1,
+          "rain_strength": 0.0,
+          "rain_drop_size": 0.07,
+          "rain_drop_size_min": 0.01,
+          "rain_drop_size_max": 0.13,
+          "rain_vector_field_strength": 0.0,
+          "rain_vortex_strength": 0.0,
+          "rain_alpha": 0.22,
+          "rain_lens_strength": 0.0,
+          "rain_edge_mist_strength": 0.0,
+          "rain_edge_mist_radius": 0.45,
+          "tyndall_strength": 0.55,
+          "wet_reflection_strength": 0.0,
+          "vehicle_speed": 0.0,
+          "night_strength": 0.0,
+          "night_luma_min": 0.56,
+          "night_luma_max": 0.92,
+          "night_light_strength": 0,
+          "night_bloom_strength": 0.0,
+          "night_iso_noise_strength": 0.0,
+          "night_light_warmth": 0.35,
+          "scene_plate_width": 1.0,
+          "scene_plate_height": 0.24,
+          "scene_camera_x": 0.0,
+          "scene_camera_y": 0.0,
+          "scene_camera_z": 1.65,
+          "scene_camera_target_x": 0.0,
+          "scene_camera_target_y": 0.0,
+          "scene_camera_target_z": 0.0,
+          "scene_view_yaw": 35.0,
+          "scene_view_pitch": -24.0,
+          "scene_view_roll": 0.0,
+          "scene_plate_texture_enabled": true,
+          "traffic_headlight_strength": 0.0,
+          "traffic_headlight_count": 1,
+          "traffic_headlight_source_x": -1.0,
+          "traffic_headlight_source_y": -1.0,
+          "traffic_headlight_target_x": -1.0,
+          "traffic_headlight_target_y": -1.0,
+          "traffic_headlight_source_world_x": -999.0,
+          "traffic_headlight_source_world_y": -999.0,
+          "traffic_headlight_source_world_z": 0.95,
+          "traffic_headlight_target_world_x": -999.0,
+          "traffic_headlight_target_world_y": -999.0,
+          "traffic_headlight_target_world_z": 0.0,
+          "traffic_headlight_1_warmth": -1.0,
+          "traffic_headlight_1_r": -1.0,
+          "traffic_headlight_1_g": -1.0,
+          "traffic_headlight_1_b": -1.0,
+          "traffic_headlight_1_cone": 0.45,
+          "traffic_headlight_1_source_radius": 0.08,
+          "traffic_headlight_2_strength": 0.0,
+          "traffic_headlight_2_warmth": 0.35,
+          "traffic_headlight_2_r": -1.0,
+          "traffic_headlight_2_g": -1.0,
+          "traffic_headlight_2_b": -1.0,
+          "traffic_headlight_2_cone": 0.45,
+          "traffic_headlight_2_source_radius": 0.08,
+          "traffic_headlight_2_source_x": -1.0,
+          "traffic_headlight_2_source_y": -1.0,
+          "traffic_headlight_2_target_x": -1.0,
+          "traffic_headlight_2_target_y": -1.0,
+          "traffic_headlight_2_source_world_x": -999.0,
+          "traffic_headlight_2_source_world_y": -999.0,
+          "traffic_headlight_2_source_world_z": 0.95,
+          "traffic_headlight_2_target_world_x": -999.0,
+          "traffic_headlight_2_target_world_y": -999.0,
+          "traffic_headlight_2_target_world_z": 0.0,
+          "traffic_headlight_3_strength": 0.0,
+          "traffic_headlight_3_warmth": 0.35,
+          "traffic_headlight_3_r": -1.0,
+          "traffic_headlight_3_g": -1.0,
+          "traffic_headlight_3_b": -1.0,
+          "traffic_headlight_3_cone": 0.45,
+          "traffic_headlight_3_source_radius": 0.08,
+          "traffic_headlight_3_source_x": -1.0,
+          "traffic_headlight_3_source_y": -1.0,
+          "traffic_headlight_3_target_x": -1.0,
+          "traffic_headlight_3_target_y": -1.0,
+          "traffic_headlight_3_source_world_x": -999.0,
+          "traffic_headlight_3_source_world_y": -999.0,
+          "traffic_headlight_3_source_world_z": 0.95,
+          "traffic_headlight_3_target_world_x": -999.0,
+          "traffic_headlight_3_target_world_y": -999.0,
+          "traffic_headlight_3_target_world_z": 0.0,
+          "wet_mud_gloss_strength": 0.0,
+          "water_film_strength": 0.0,
+          "water_film_unevenness": 0.35,
+          "water_film_lens_strength": 0.0,
+          "water_film_contour_response": 0.55,
+          "water_film_gloss_strength": 0.45,
+          "flare_strength": 0.0,
+          "overexposure_strength": 0.0,
+          "dirt_streak_strength": 0.0,
+          "dirt_flow_strength": 0.0,
+          "dirt_flow_points": 0,
+          "dirt_flow_mass_min": 0.18,
+          "dirt_flow_mass_max": 1.0,
+          "dirt_flow_splash_scale": 0.45,
+          "dirt_flow_trail_length": 0.55,
+          "dirt_flow_humidity": 0.45,
+          "dirt_flow_stickiness": 0.45,
+          "dirt_flow_stickiness_min": 0.3,
+          "dirt_flow_stickiness_max": 0.7,
+          "dirt_flow_air_angle": 0.0,
+          "dirt_flow_wind_strength": 0.45,
+          "dirt_flow_gravity_angle": 90.0,
+          "dirt_flow_gravity_strength": 1.0,
+          "dirt_flow_opacity_min": 0.25,
+          "dirt_flow_opacity_max": 0.8,
+          "dirt_flow_stop_on_dark_contour": false,
+          "contour_detection_sensitivity": 0.55,
+          "dark_relief_strength": 0,
+          "dark_relief_light_angle": 135.0,
+          "relief_profile_preset": "rounded",
+          "relief_profile_curve": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.018,
+              0.02
+            ],
+            [
+              0.046,
+              0.96
+            ],
+            [
+              0.145,
+              0.98
+            ],
+            [
+              0.33,
+              1.0
+            ],
+            [
+              0.67,
+              1.0
+            ],
+            [
+              0.855,
+              0.98
+            ],
+            [
+              0.954,
+              0.96
+            ],
+            [
+              0.982,
+              0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "relief_bounce_depth": 1,
+          "relief_bounce_strength": 0.28,
+          "light_normal_strength": 0.0,
+          "overhang_shadow_strength": 0.0,
+          "overhang_shadow_depth": 0.6,
+          "overhang_shadow_skew": 0.0,
+          "plate_reflect_gradient_strength": 0.0,
+          "plate_reflect_glare_strength": 0.0,
+          "plate_reflect_curve_strength": 0.0,
+          "blur_strength": 0.0,
+          "blur_enabled": false,
+          "randomness_mode": "fixed",
+          "seed": 42,
+          "class_name": "",
+          "task_target": "plate",
+          "manual_randomness": {},
+          "frame_version": "mt_frame_v2",
+          "mt_depth": "basic",
+          "mt_light_1": "spot",
+          "mt_light_2": "spot",
+          "mt_light_3": "spot",
+          "mt_air_fog": 0.0,
+          "mt_air_dust": 0.0,
+          "mt_air_smoke": 0.0,
+          "mt_air_phase": 38.0,
+          "mt_air_direction": 90.0,
+          "mt_air_tint": 0.0,
+          "mt_air_scatter": 65.0,
+          "mt_air_rain": 0.0,
+          "mt_camera_snow": 0.0,
+          "mt_glass_dust": 0.0,
+          "mt_glass_insects": 0.0,
+          "mt_camera_drops": 65,
+          "mt_glass_enabled": true,
+          "mt_glass_shape": "car",
+          "mt_glass_tilt": 0,
+          "mt_glass_curve": 40.0,
+          "mt_lens_flare": 0.0,
+          "mt_prism": 0.0,
+          "mt_interference": 0.0,
+          "mt_bokeh": 0.0,
+          "mt_starburst": 0.0,
+          "mt_crepuscular": 0.0,
+          "mt_motion_ms": 1.0,
+          "mt_travel": 0.0,
+          "mt_heading": 0.0,
+          "mt_wind_angle": 0.0,
+          "mt_wind_force": 0.0,
+          "mt_presets": []
+        }
+      },
+      "glass_curve0_v2.jpg": {
+        "sha256": "4270d3bb7195449cce72166fdd75da981c457b1870e4cd33ddea53cf63a1e10a",
+        "profile": {
+          "enabled": false,
+          "sample_size": 32,
+          "extra_count": 0,
+          "train_composition": "mixed",
+          "rotation_limit": 0.0,
+          "translate_limit": 0.0,
+          "scale_limit": 0.0,
+          "geometry_scale": 1.0,
+          "geometry_translate_x": 0.0,
+          "geometry_translate_y": 0.0,
+          "geometry_border": "constant_black",
+          "mz_work_area_mode": "auto",
+          "mz_work_area_policy": "auto_margin_v2",
+          "mz_work_area_margin_px": 0,
+          "mz_work_area_width": 256,
+          "mz_work_area_height": 128,
+          "perspective_horizontal": 0.0,
+          "perspective_vertical": 0.0,
+          "detail_scale": 1.0,
+          "mz_geometry_on_crop": false,
+          "brightness_limit": 0.0,
+          "contrast_limit": 0.0,
+          "saturation_limit": 1.0,
+          "noise_strength": 0.0,
+          "noise_grain_size": 1,
+          "rain_strength": 0.0,
+          "rain_drop_size": 0.07,
+          "rain_drop_size_min": 0.01,
+          "rain_drop_size_max": 0.13,
+          "rain_vector_field_strength": 0.0,
+          "rain_vortex_strength": 0.0,
+          "rain_alpha": 0.22,
+          "rain_lens_strength": 0.0,
+          "rain_edge_mist_strength": 0.0,
+          "rain_edge_mist_radius": 0.45,
+          "tyndall_strength": 0.55,
+          "wet_reflection_strength": 0.0,
+          "vehicle_speed": 0.0,
+          "night_strength": 0.0,
+          "night_luma_min": 0.56,
+          "night_luma_max": 0.92,
+          "night_light_strength": 0,
+          "night_bloom_strength": 0.0,
+          "night_iso_noise_strength": 0.0,
+          "night_light_warmth": 0.35,
+          "scene_plate_width": 1.0,
+          "scene_plate_height": 0.24,
+          "scene_camera_x": 0.0,
+          "scene_camera_y": 0.0,
+          "scene_camera_z": 1.65,
+          "scene_camera_target_x": 0.0,
+          "scene_camera_target_y": 0.0,
+          "scene_camera_target_z": 0.0,
+          "scene_view_yaw": 35.0,
+          "scene_view_pitch": -24.0,
+          "scene_view_roll": 0.0,
+          "scene_plate_texture_enabled": true,
+          "traffic_headlight_strength": 0.0,
+          "traffic_headlight_count": 1,
+          "traffic_headlight_source_x": -1.0,
+          "traffic_headlight_source_y": -1.0,
+          "traffic_headlight_target_x": -1.0,
+          "traffic_headlight_target_y": -1.0,
+          "traffic_headlight_source_world_x": -999.0,
+          "traffic_headlight_source_world_y": -999.0,
+          "traffic_headlight_source_world_z": 0.95,
+          "traffic_headlight_target_world_x": -999.0,
+          "traffic_headlight_target_world_y": -999.0,
+          "traffic_headlight_target_world_z": 0.0,
+          "traffic_headlight_1_warmth": -1.0,
+          "traffic_headlight_1_r": -1.0,
+          "traffic_headlight_1_g": -1.0,
+          "traffic_headlight_1_b": -1.0,
+          "traffic_headlight_1_cone": 0.45,
+          "traffic_headlight_1_source_radius": 0.08,
+          "traffic_headlight_2_strength": 0.0,
+          "traffic_headlight_2_warmth": 0.35,
+          "traffic_headlight_2_r": -1.0,
+          "traffic_headlight_2_g": -1.0,
+          "traffic_headlight_2_b": -1.0,
+          "traffic_headlight_2_cone": 0.45,
+          "traffic_headlight_2_source_radius": 0.08,
+          "traffic_headlight_2_source_x": -1.0,
+          "traffic_headlight_2_source_y": -1.0,
+          "traffic_headlight_2_target_x": -1.0,
+          "traffic_headlight_2_target_y": -1.0,
+          "traffic_headlight_2_source_world_x": -999.0,
+          "traffic_headlight_2_source_world_y": -999.0,
+          "traffic_headlight_2_source_world_z": 0.95,
+          "traffic_headlight_2_target_world_x": -999.0,
+          "traffic_headlight_2_target_world_y": -999.0,
+          "traffic_headlight_2_target_world_z": 0.0,
+          "traffic_headlight_3_strength": 0.0,
+          "traffic_headlight_3_warmth": 0.35,
+          "traffic_headlight_3_r": -1.0,
+          "traffic_headlight_3_g": -1.0,
+          "traffic_headlight_3_b": -1.0,
+          "traffic_headlight_3_cone": 0.45,
+          "traffic_headlight_3_source_radius": 0.08,
+          "traffic_headlight_3_source_x": -1.0,
+          "traffic_headlight_3_source_y": -1.0,
+          "traffic_headlight_3_target_x": -1.0,
+          "traffic_headlight_3_target_y": -1.0,
+          "traffic_headlight_3_source_world_x": -999.0,
+          "traffic_headlight_3_source_world_y": -999.0,
+          "traffic_headlight_3_source_world_z": 0.95,
+          "traffic_headlight_3_target_world_x": -999.0,
+          "traffic_headlight_3_target_world_y": -999.0,
+          "traffic_headlight_3_target_world_z": 0.0,
+          "wet_mud_gloss_strength": 0.0,
+          "water_film_strength": 0.0,
+          "water_film_unevenness": 0.35,
+          "water_film_lens_strength": 0.0,
+          "water_film_contour_response": 0.55,
+          "water_film_gloss_strength": 0.45,
+          "flare_strength": 0.0,
+          "overexposure_strength": 0.0,
+          "dirt_streak_strength": 0.0,
+          "dirt_flow_strength": 0.0,
+          "dirt_flow_points": 0,
+          "dirt_flow_mass_min": 0.18,
+          "dirt_flow_mass_max": 1.0,
+          "dirt_flow_splash_scale": 0.45,
+          "dirt_flow_trail_length": 0.55,
+          "dirt_flow_humidity": 0.45,
+          "dirt_flow_stickiness": 0.45,
+          "dirt_flow_stickiness_min": 0.3,
+          "dirt_flow_stickiness_max": 0.7,
+          "dirt_flow_air_angle": 0.0,
+          "dirt_flow_wind_strength": 0.45,
+          "dirt_flow_gravity_angle": 90.0,
+          "dirt_flow_gravity_strength": 1.0,
+          "dirt_flow_opacity_min": 0.25,
+          "dirt_flow_opacity_max": 0.8,
+          "dirt_flow_stop_on_dark_contour": false,
+          "contour_detection_sensitivity": 0.55,
+          "dark_relief_strength": 0,
+          "dark_relief_light_angle": 135.0,
+          "relief_profile_preset": "rounded",
+          "relief_profile_curve": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.018,
+              0.02
+            ],
+            [
+              0.046,
+              0.96
+            ],
+            [
+              0.145,
+              0.98
+            ],
+            [
+              0.33,
+              1.0
+            ],
+            [
+              0.67,
+              1.0
+            ],
+            [
+              0.855,
+              0.98
+            ],
+            [
+              0.954,
+              0.96
+            ],
+            [
+              0.982,
+              0.02
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "relief_bounce_depth": 1,
+          "relief_bounce_strength": 0.28,
+          "light_normal_strength": 0.0,
+          "overhang_shadow_strength": 0.0,
+          "overhang_shadow_depth": 0.6,
+          "overhang_shadow_skew": 0.0,
+          "plate_reflect_gradient_strength": 0.0,
+          "plate_reflect_glare_strength": 0.0,
+          "plate_reflect_curve_strength": 0.0,
+          "blur_strength": 0.0,
+          "blur_enabled": false,
+          "randomness_mode": "fixed",
+          "seed": 42,
+          "class_name": "",
+          "task_target": "plate",
+          "manual_randomness": {},
+          "frame_version": "mt_frame_v2",
+          "mt_depth": "basic",
+          "mt_light_1": "spot",
+          "mt_light_2": "spot",
+          "mt_light_3": "spot",
+          "mt_air_fog": 0.0,
+          "mt_air_dust": 0.0,
+          "mt_air_smoke": 0.0,
+          "mt_air_phase": 38.0,
+          "mt_air_direction": 90.0,
+          "mt_air_tint": 0.0,
+          "mt_air_scatter": 65.0,
+          "mt_air_rain": 0.0,
+          "mt_camera_snow": 0.0,
+          "mt_glass_dust": 0.0,
+          "mt_glass_insects": 0.0,
+          "mt_camera_drops": 65,
+          "mt_glass_enabled": true,
+          "mt_glass_shape": "car",
+          "mt_glass_tilt": 35.0,
+          "mt_glass_curve": 0,
+          "mt_lens_flare": 0.0,
+          "mt_prism": 0.0,
+          "mt_interference": 0.0,
+          "mt_bokeh": 0.0,
+          "mt_starburst": 0.0,
+          "mt_crepuscular": 0.0,
+          "mt_motion_ms": 1.0,
+          "mt_travel": 0.0,
+          "mt_heading": 0.0,
+          "mt_wind_angle": 0.0,
+          "mt_wind_force": 0.0,
+          "mt_presets": []
+        }
+      }
+    }
+  }
+}

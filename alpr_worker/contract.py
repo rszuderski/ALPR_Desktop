@@ -21,13 +21,14 @@ RUN_FIELDS = (
 )
 
 
-def build(run, native_job, dataset, model, *, context=None, job_id=None, resume=None, transport=True):
+def build(run, native_job, dataset, model, *, context=None, job_id=None, resume=None, transport=True,dynamic_mz=None):
     payload = dict(schema=JOB_SCHEMA, job_id=job_id or uuid.uuid4().hex,
         kind="train_pose" if run["training_target"] == "plate" else "train_detect",
         context=copy.deepcopy(context or {}), run={key: copy.deepcopy(run[key]) for key in RUN_FIELDS if key in run},
         parameters={key: native_job[key] for key in EXECUTION_FIELDS}, dataset=dataset,
         model=model, resume=resume, requirements=dict(versions=versions(), runtime=runtime_signature()),
         checkpoint_policy=dict(save=True, save_period=10, best=True, last=True))
+    if dynamic_mz:payload['dynamic_mz']=copy.deepcopy(dynamic_mz)
     payload["contract_sha256"] = digest(payload)
     if transport:
         validate(payload)
@@ -61,6 +62,12 @@ def validate(job):
         if job["run"].get(key) != params[key]:
             raise ValueError("Rozbieżność parametrów zadania i historii: " + key)
     dataset = job["dataset"]
+    from . import dynamic_mz
+    dynamic=job.get('dynamic_mz')
+    if dynamic_mz.enabled(job['run'])!=bool(dynamic):raise ValueError('Dynamiczny MZ wymaga pełnego kontraktu wykonawczego; nie przełączono na tryb statyczny.')
+    if dynamic:
+        if job['kind']!='train_detect':raise ValueError('Dynamiczny trening dotyczy tylko MZ Detect.')
+        dynamic_mz.validate(dynamic,dataset,job['run'],job.get('resume'))
     if digest({k: v for k, v in dataset.items() if k != "sha256"}) != dataset.get("sha256"):
         raise ValueError("Nieprawidłowy manifest datasetu.")
     seen = set()
@@ -92,7 +99,8 @@ def validate(job):
         if row.get("source_kind") == "procedural" or row.get("procedural_root"):
             from auto_annotation_tool.synthetic_plates.provenance import validate_root
             root = validate_root(row.get("procedural_root"))
-            if row["split"] != "train" or root["sha256"] != row["source_sha256"]:
+            synthetic_val=bool(dynamic and dynamic['source_proof']['evaluation_domain']=='synthetic' and row['split']=='val')
+            if (row["split"] != "train" and not synthetic_val) or root["sha256"] != row["source_sha256"]:
                 raise ValueError("Korzeń proceduralny wymaga zgodnego SHA i roli TRAIN.")
         denied = protected | set(protection.get("blocked_" + row["split"], []))
         if not row.get("source_sha256") or denied.intersection(row.get("ancestry", []) + [row["sha256"], row["source_sha256"]]):
@@ -128,7 +136,8 @@ def validate_dataset_configuration(root, job):
 
 def resources(job):
     result = {}
-    for row in [*job["dataset"]["files"], job["model"], *([job["resume"]] if job.get("resume") else [])]:
+    dynamic=job.get('dynamic_mz') or {}
+    for row in [*job["dataset"]["files"], job["model"], *([job["resume"]] if job.get("resume") else []),*dynamic.get('assets',[]),*dynamic.get('resume_files',[])]:
         sha = valid_sha(row["sha256"])
         if sha in result and result[sha] != row["size"]:
             raise ValueError("Sprzeczne rozmiary zasobu SHA.")

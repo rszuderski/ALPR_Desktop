@@ -35,6 +35,8 @@ _SIDE_CAR_NAMES = (
     "metadata.json",
 )
 _DATASET_MANIFEST_NAMES = (
+    "pz1_experiment.json",
+    "procedural_allocation.json",
     "split_assignment_manifest.json",
     "training_variant_manifest.json",
     "mz_training_variant_manifest.json",
@@ -306,6 +308,7 @@ def build_dataset_training_provenance(
             "offline_augmentation_train_added": int(augmentation_meta.get("offline_augmentation_train_added", 0) or 0),
             "split_seed": augmentation_meta.get("split_seed"),
             "manifests": manifests,
+            **({key:semantic_manifest[key] for key in ('experiment_protocol','evaluation_domain') if semantic_manifest.get(key)}),
             **({'scene_classification': scene_classification} if scene_classification is not None else {}),
             "source_manifest_name": str(
                 semantic_manifest.get("source_manifest_name") or ""
@@ -1333,6 +1336,7 @@ def _dataset_semantic_manifest_summary(root: Path) -> dict[str, Any]:
             not provenance_schema
             and not isinstance(provenance_counts, Mapping)
             and not isinstance(raw_benchmark, Mapping)
+            and not payload.get('protocol')
         ):
             continue
 
@@ -1365,6 +1369,8 @@ def _dataset_semantic_manifest_summary(root: Path) -> dict[str, Any]:
 
         return {
             "source_manifest_name": name,
+            'experiment_protocol':str(payload.get('protocol') or ''),
+            'evaluation_domain':str(payload.get('evaluation_domain') or ''),
             **({"source_external_reference": dict(payload["external_reference"])}
                if isinstance(payload.get("external_reference"), Mapping) else {}),
             "source_sample_provenance_schema": provenance_schema,

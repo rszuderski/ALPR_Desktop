@@ -55,6 +55,7 @@ def run_job(job_path: Path) -> int:
 
     history = TrainingHistory(history_dir=history_dir)
     trainer = YOLOPoseTrainer(history=history)
+    trainer._dynamic_source_proof=payload.get('dynamic_mz_source_proof')
     trainer.current_run = history.get_run(run_id)
     if trainer.current_run is None:
         _append_event(
@@ -70,6 +71,11 @@ def run_job(job_path: Path) -> int:
     trainer.is_training = True
     trainer.should_pause = False
     trainer.should_stop = False
+    if ((trainer.current_run.training_protocol_requested or {}).get('dynamic_mz') or {}).get('policy',{}).get('enabled'):
+        # Finish the required runtime import before the resource observer starts.
+        # Cached model metadata can otherwise leave torch halfway through import
+        # when the existing cleanup/resource code inspects sys.modules.
+        import torch
 
     trainer.on_batch_progress = lambda epoch, batch_idx, total_batches, batch_pct: _append_event(
         event_path,

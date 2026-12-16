@@ -37,6 +37,16 @@ def main(path):
         if runtime_signature() != contract["requirements"]["runtime"]:
             raise ValueError("Kod Workera zmienił się po wysłaniu zadania. Trening nie został uruchomiony.")
         native = read_json(directory / "native.json")
+        if contract.get('dynamic_mz'):
+            from .dynamic_mz import validate_capability,validate_proof
+            from .capabilities import software
+            validate_capability(contract,software())
+            validate_proof(contract['dynamic_mz']['source_proof'],contract['dataset'])
+            if native.get('dynamic_mz_source_proof')!=contract['dynamic_mz']['source_proof']:
+                raise ValueError('Zmieniono dowód danych PZ1 w zadaniu wykonawczym.')
+            if native.get('resume_from'):
+                from .dynamic_mz import relocate_series
+                relocate_series(Path(native['history_dir'])/native['run_id'],native['dataset_path'],native['model_file'])
         from auto_annotation_tool.training.training_history import TrainingHistory, TrainingRun
         from auto_annotation_tool.training.trainer import YOLOPoseTrainer
         history = TrainingHistory(Path(native["history_dir"]), reconcile_on_load=False)
@@ -46,7 +56,7 @@ def main(path):
         trainer = YOLOPoseTrainer(history)
         from auto_annotation_tool.training.online_augmentation import validate_recipe
         validate_recipe(run.training_protocol_requested, target=run.training_target)
-        ok, message, _ = trainer.validate_dataset(Path(native["dataset_path"]))
+        ok, message, _ = trainer.validate_dataset(Path(native["dataset_path"]),source_proof=native.get('dynamic_mz_source_proof'))
         if not ok:
             raise ValueError(message)
         # Native validation is necessary but does not replace the transferred

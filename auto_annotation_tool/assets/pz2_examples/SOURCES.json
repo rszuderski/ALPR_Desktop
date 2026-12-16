@@ -1,0 +1,48 @@
+{
+  "purpose": "offline_help_example_not_training_input",
+  "source_image_sha256": "647644c28d29711971aaa33e9abb3639ee22623b96ca2f398a1ed4e838a401d4",
+  "text": "WB9801V",
+  "renderer": {
+    "recipe": {
+      "assets_sha256": "cf404d01ff9e8aeded871ac58d9aa8ddd863a29f489152ae2331e9fe0d611d1e",
+      "backend": {
+        "effects": "CPU/OpenCV/NumPy",
+        "kind": "cpu",
+        "name": "Intel64 Family 6 Model 165 Stepping 2, GenuineIntel",
+        "version": "pl_procedural_ss_v2"
+      },
+      "category": "ordinary",
+      "eu_symbol": {
+        "annotation_scope": "decoration_only",
+        "asset_sha256": "64fef5b8cfedb12e2fe8e913458580872bda558ebbc11222258760f9afc54e7c",
+        "rasterization": "pixel_area",
+        "version": "pl_eu_fig8_v2"
+      },
+      "geometry_id": "car_single",
+      "glyph_version": "pl_official_digitisation_v3",
+      "palette": "standard",
+      "population_assignment": {
+        "experiment_id": "pz2-dynamic-isolated-C-20261215",
+        "group_id": "53af93a723545543cd77c2dc33bdb697b00c698819e81fa723025386fd159162",
+        "job_id": "fcb82df896829e70eb58fa7c64a24de8e1cccc3f19a1737a334a936b9aa973aa",
+        "number_key": "WB9801V",
+        "role": "train"
+      },
+      "profile_version": "pl_20261210",
+      "render_quality": {
+        "downsample": "area",
+        "supersampling": 2
+      },
+      "renderer_version": "pl_procedural_ss_v2",
+      "seed": 570482600,
+      "text": "WB9801V"
+    },
+    "schema": "alpr.procedural_plate_root.v2",
+    "sha256": "cde7a6a3d4f20f1d51a07fb74d941e075f3bcf54a0e79e1b68e1a00a48cc5a8d"
+  },
+  "example_counts": {
+    "before_B": 20,
+    "added_B": 1,
+    "after_B": 21
+  }
+}

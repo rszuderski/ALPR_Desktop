@@ -58,6 +58,28 @@ def get_training_dataset_readiness(dataset_path: str | Path | None, *, target: s
     if normalized_target not in {"char", "znaki", "mz"}:
         return {"ok": True, "message": "", "manifest": {}}
 
+    root = normalize_dataset_variant_root(dataset_path)
+    if root and (root/'metadata_manifest.json').is_file():
+        from ..training.mz_project_material import _dataset_header,dataset_status
+        from ..config import CONFIG
+        path=root/'metadata_manifest.json'
+        try:
+            stat=path.stat();header=_dataset_header(str(path.resolve()),stat.st_size,stat.st_mtime_ns)
+        except (ValueError,OSError,AttributeError):
+            return dict(ok=False,message='Nie można odczytać manifestu eksportu Z3/PZ3.',manifest={})
+        if header.get('binding'):
+            state=dataset_status(root,CONFIG.WORKSPACE_DIR)
+            if not state['current'] or state['working']:
+                return dict(ok=False,message=state['message'],manifest=header,
+                            selectable_working_copy=state['current'] and state['working'])
+    from ..training.pz1_protocol import EXPERIMENT_FILE,ALLOCATION_FILE,read_experiment
+    if root and ((root/EXPERIMENT_FILE).exists() or (root/ALLOCATION_FILE).exists()):
+        try:
+            record=read_experiment(root)
+            return dict(ok=True,message='Ocena syntetyczna; niezależne, zamrożone VAL i TEST.',manifest=record)
+        except (ValueError,OSError,KeyError,TypeError) as exc:
+            return dict(ok=False,message='Eksperyment syntetyczny niegotowy: '+str(exc),manifest={})
+
     manifest = load_mz_training_variant_manifest(dataset_path)
     if not manifest:
         # Backward compatible: older character datasets did not yet have this manifest.

@@ -42,6 +42,7 @@ from ..training import YOLOPoseTrainer, TrainingHistory, TrainingStatus, Dataset
 from ..ranking import ModelRanking
 from ..utils import cleanup_gpu_memory, safe_load_yaml, get_image_files
 from .help_manager import HELP
+from .z4_pz1_copy import MT_DESCRIPTION, MZ_DESCRIPTION
 from .inertial_scroll import InertialScrollController
 from .section_header_label import SectionHeaderLabel
 from .web_slim_scrollbar import WebSlimScrollbar, blend_hex_colors
@@ -188,7 +189,7 @@ def _build_dataset_tab(self):
     self.step4_plate_route_badge_lbl.pack(side=tk.RIGHT, padx=(6, 0))
     self.step4_plate_route_desc_lbl = tk.Label(
         self.step4_plate_route_card,
-        text="YOLO Pose. Źródłem jest XML z anotacjami tablic i zgodny katalog zdjęć albo gotowy dataset tablic.",
+        text=MT_DESCRIPTION,
         wraplength=195,
         justify=tk.LEFT,
         anchor="w",
@@ -232,7 +233,7 @@ def _build_dataset_tab(self):
     self.step4_char_route_badge_lbl.pack(side=tk.RIGHT, padx=(6, 0))
     self.step4_char_route_desc_lbl = tk.Label(
         self.step4_char_route_card,
-        text="YOLO Detect. Źródłem jest gotowy dataset znaków, z którego PZ1 utworzy wariant treningowy.",
+        text=MZ_DESCRIPTION,
         wraplength=195,
         justify=tk.LEFT,
         anchor="w",
@@ -306,6 +307,12 @@ def _build_dataset_tab(self):
             except Exception:
                 return
             for child in children:
+                if child in (getattr(self, 'ds_split_frame', None),
+                             getattr(self, '_pz1_mt_actions', None),
+                             getattr(self, 'btn_step4_split_frame', None)):
+                    # The action bars wrap inside the space left by their buttons.
+                    # Using the whole panel width here clips the end of the status.
+                    continue
                 try:
                     current = int(float(child.cget("wraplength") or 0))
                 except Exception:
@@ -317,7 +324,8 @@ def _build_dataset_tab(self):
                         pass
                 _visit(child)
 
-        _visit(right)
+        if not (getattr(self,'_pz1_compact_ui',False) and getattr(self,'_step4_dataset_mode','')=='char'):
+            _visit(right)
         try:
             self._sync_dataset_mode_scrollregion()
         except Exception:
@@ -338,8 +346,7 @@ def _build_dataset_tab(self):
 
     right.bind("<Configure>", _schedule_step4_dataset_right_wraps, add="+")
 
-    header = ttk.LabelFrame(right, text=" Aktywny typ datasetu ", padding=(0, 0, 0, 10),
-                            style="Step4RouteHeader.TLabelframe")
+    header = ttk.Frame(right, padding=(0, 0, 0, 6))
     header.pack(fill=tk.X)
     self.ds_mode_header_frame = header
 
@@ -352,12 +359,13 @@ def _build_dataset_tab(self):
         font=("Segoe UI", 11, "bold")
     ).pack(anchor=tk.W)
 
-    ttk.Label(
+    self.ds_mode_description = ttk.Label(
         header,
         textvariable=self.ds_mode_desc_var,
         wraplength=700,
         justify=tk.LEFT
-    ).pack(anchor=tk.W, pady=(6, 0))
+    )
+    self.ds_mode_description.pack(anchor=tk.W, pady=(6, 0))
 
     summary_palette = getattr(self.app, "palette", {})
     summary_panel = summary_palette.get("panel", "#252526")
@@ -477,7 +485,7 @@ def _build_dataset_tab(self):
     self.ds_mode_scrollbar = WebSlimScrollbar(
         self.ds_mode_scroll_host,
         command=self.ds_mode_canvas.yview,
-        auto_hide=False,
+        auto_hide=True,
     )
     self.ds_mode_scrollbar.grid(row=0, column=1, sticky="ns")
     self.ds_mode_canvas.configure(yscrollcommand=self.ds_mode_scrollbar.set)
@@ -507,15 +515,13 @@ def _build_dataset_tab(self):
         wraplength=520
     ).pack(anchor=tk.W)
 
-    self.ds_creator_frame = ttk.LabelFrame(
+    self.ds_creator_frame = ttk.Frame(
         self.ds_mode_host,
-        text=" Wariant treningowy tablic (YOLO Pose) ",
-        padding=10
+        padding=0
     )
-    self.ds_split_frame = ttk.LabelFrame(
+    self.ds_split_frame = ttk.Frame(
         self.ds_mode_host,
-        text=" Wariant treningowy znaków (YOLO Detect) ",
-        padding=10
+        padding=0
     )
 
     self.train_pct = tk.DoubleVar(value=80.0)
@@ -627,7 +633,7 @@ def _build_dataset_tab(self):
         style="Accent.TButton"
     )
     self.btn_step4_next.pack()
-    self.btn_step4_next.configure(text="Dalej do treningu", padding=(8, 2), width=NAV_BUTTON_WIDTH)
+    self.btn_step4_next.configure(text="Dalej do treningu", width=NAV_BUTTON_WIDTH)
 
     HELP.bind_help(self.step4_route_panel_frame, "tr_route_panel")
     HELP.bind_help(self.step4_plate_route_card, "tr_route_plate")

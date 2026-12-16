@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 SCHEMA = "alpr.training_source_hashes.v1"
+POPULATION_SCHEMA = "alpr.training_source_hashes.v2"
 FILENAME = "training_source_hashes.json"
 SNAPSHOT_KEY = "training_source_hash_inventory"
 SPLITS = ("train", "val", "test")
@@ -99,6 +100,10 @@ def build_source_inventory(dataset_path, *, role, dataset_id=""):
     if root.is_file():
         root = root.parent
     cfg = _safe_yaml(root / "data.yaml")
+    from .pz1_protocol import EXPERIMENT_FILE, read_experiment,allocation_index
+    experiment=read_experiment(root) if (root/EXPERIMENT_FILE).exists() else None
+    allocation=experiment['allocation'] if experiment else None
+    allocation_lookup=allocation_index(allocation)
     data_root = _yaml_root(root, cfg)
     rows = {}
     errors = 0
@@ -159,11 +164,13 @@ def build_source_inventory(dataset_path, *, role, dataset_id=""):
             procedural_root = resolve_procedural(path, root=root, rows=rows)
             source_hash = _resolve_scene(path, root=root, rows=rows, role=role)
             if procedural_root:
-                if split != "train":
-                    raise ValueError("Nowe tablice proceduralne i ich warianty należą wyłącznie do TRAIN.")
+                from ..synthetic_plates.provenance import require_train
+                require_train(dict(procedural_root=procedural_root),split,allocation=allocation,allocation_lookup=allocation_lookup)
                 if source_hash:
                     raise ValueError("Obraz ma jednocześnie korzeń proceduralny i fotograficzny.")
-                procedural[procedural_root["sha256"]] = dict(procedural_root, splits=["train"])
+                previous=procedural.get(procedural_root['sha256'])
+                if previous and previous['splits']!=[split]:raise ValueError('Wspólny korzeń w różnych rolach.')
+                procedural[procedural_root["sha256"]] = dict(procedural_root, splits=[split])
             elif source_hash:
                 scenes.setdefault(source_hash, set()).add(split)
             else:
@@ -174,6 +181,8 @@ def build_source_inventory(dataset_path, *, role, dataset_id=""):
                   unresolved_source_count=unresolved, enumeration_error_count=errors,
                   procedural_root_hashes=list(procedural.values()),
                   status="complete" if samples and not unresolved and not errors else ("partial" if scenes or procedural else "unavailable"))
+    if experiment:
+        result.update(schema=POPULATION_SCHEMA,synthetic_experiment=experiment,evaluation_domain='synthetic')
     return result
 
 
@@ -250,7 +259,7 @@ def strip_embedded_inventory(value):
 
 
 def validate_inventory(payload, *, role):
-    if not isinstance(payload, dict) or payload.get("schema") != SCHEMA or payload.get("role") != role:
+    if not isinstance(payload, dict) or payload.get("schema") not in (SCHEMA,POPULATION_SCHEMA) or payload.get("role") != role:
         raise ValueError("Invalid training source inventory schema/role")
     if payload.get("status") not in {"complete", "partial", "unavailable"}:
         raise ValueError("Invalid training source inventory status")
@@ -267,10 +276,34 @@ def validate_inventory(payload, *, role):
         if not _sha(row.get("sha256")) or _sha(row.get("sha256")) != row.get("sha256") or row.get("split") not in SPLITS or row.get("kind") not in {"image", "crop"}:
             raise ValueError("Invalid artifact hash/split/kind")
     from ..synthetic_plates.provenance import validate_root
+    from .pz1_protocol import require_seal,EXPERIMENT_SCHEMA,validate_allocation,require_assignment,ROLES,allocation_index
+    experiment=payload.get('synthetic_experiment')
+    allocation=None
+    if payload['schema']==POPULATION_SCHEMA:
+        require_seal(experiment,EXPERIMENT_SCHEMA);allocation=validate_allocation(experiment['allocation'])
+        if (role!='character' or experiment.get('state')!='complete' or payload['source_scene_hashes']
+                or any(experiment['counts'].get(s,0)<=0 for s in ROLES)):
+            raise ValueError('Niekompletna populacja eksperymentu syntetycznego.')
+        from collections import Counter
+        if Counter(r['split'] for r in payload['artifact_hashes'])!=Counter(experiment['counts']):
+            raise ValueError('Inwentarz nie odpowiada populacjom eksperymentu.')
+        if payload['sample_count']!=sum(experiment['counts'].values()):raise ValueError('Niezgodna liczba próbek.')
+        expected=Counter((r['image_sha256'],r['split']) for r in experiment['evaluation_files'])
+        actual=Counter((r['sha256'],r['split']) for r in payload['artifact_hashes'] if r['split']!='train')
+        if actual!=expected:raise ValueError('Inwentarz zmienił zamrożoną ocenę.')
+    elif experiment:
+        raise ValueError('Protokół C wymaga wersjonowanego inwentarza.')
+    allocation_lookup=allocation_index(allocation)
     procedural_seen=set()
     for row in payload.get("procedural_root_hashes", []):
         validate_root(row)
-        if row.get("splits") != ["train"] or row["sha256"] in procedural_seen:
+        splits=row.get('splits')
+        if allocation:
+            if not isinstance(splits,list) or len(splits)!=1:raise ValueError('Niejednoznaczna rola korzenia.')
+            require_assignment(row,splits[0],allocation,index=allocation_lookup)
+        elif row['schema']!='alpr.procedural_plate_root.v1':
+            raise ValueError('Korzeń populacji wymaga pełnego manifestu eksperymentu C.')
+        if (not allocation and splits != ["train"]) or row["sha256"] in procedural_seen:
             raise ValueError("Invalid procedural root split or duplicate")
         procedural_seen.add(row["sha256"])
     if payload["status"] == "complete" and (not (seen or procedural_seen) or payload["unresolved_source_count"] or payload["unresolved_dataset_count"] or payload.get("enumeration_error_count", 0)):
@@ -285,7 +318,7 @@ def write_inventory(package_root, inventory):
     validate_inventory(inventory, role=inventory["role"])
     data = (json.dumps(inventory, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
     (Path(package_root) / FILENAME).write_bytes(data)
-    return {"schema": SCHEMA, "file": FILENAME, "sha256": hashlib.sha256(data).hexdigest(),
+    return {"schema": inventory['schema'], "file": FILENAME, "sha256": hashlib.sha256(data).hexdigest(),
             "source_scene_hash_count": len(inventory["source_scene_hashes"]),
             "artifact_hash_count": len(inventory["artifact_hashes"])}
 
@@ -294,12 +327,13 @@ def validate_archive_inventory(archive, manifest):
     ref = manifest.get("training_source_inventory")
     if ref is None:  # legacy package
         return
-    if not isinstance(ref, dict) or ref.get("schema") != SCHEMA or ref.get("file") != FILENAME:
+    if not isinstance(ref, dict) or ref.get("schema") not in (SCHEMA,POPULATION_SCHEMA) or ref.get("file") != FILENAME:
         raise ValueError("Invalid training_source_inventory reference")
     data = archive.read(FILENAME)
     if hashlib.sha256(data).hexdigest() != ref.get("sha256"):
         raise ValueError("Training source inventory SHA-256 mismatch")
     payload = json.loads(data)
+    if payload.get('schema')!=ref.get('schema'):raise ValueError('Training source inventory version mismatch')
     validate_inventory(payload, role=manifest["role"])
     training = manifest.get("training") or {}
     dataset_id = training.get("dataset_id") or (training.get("dataset") or {}).get("dataset_id")

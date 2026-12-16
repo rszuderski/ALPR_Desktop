@@ -1,7 +1,7 @@
 """Raster and references from the same shapes; native MZ preparation/effects."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 import json
 import math
@@ -15,6 +15,7 @@ from .eu_symbol import VERSION as EU_VERSION,paint_symbol,coverage_mask,blend,re
 
 RENDERER_VERSION="pl_procedural_ss_v2"
 QC_VERSION="synthetic_mz_conservative_v1"
+GEOMETRY_VERSION="synthetic_mz_geometry_v2"
 SUPERSAMPLING=(1,2,4,8)
 
 
@@ -45,7 +46,7 @@ def _check_sampling_memory(input_size,output_size,scale,mask_count):
     from ..training.resource_monitor import sample_system_memory
     available=sample_system_memory().get("ram_available_mib")
     if available is not None and required>available*1024**2*.65:
-        raise ValueError(f"Za mało wolnego RAM: potrzeba około {math.ceil(required/1024**2)} MiB z rezerwą. Zmniejsz supersampling lub zwolnij pamięć.")
+        raise MemoryError(f"Za mało wolnego RAM: potrzeba około {math.ceil(required/1024**2)} MiB z rezerwą. Wolne {available:.0f} MiB. Zwolnij RAM.")
 
 
 @lru_cache(maxsize=1)
@@ -79,6 +80,11 @@ class Sample:
     working_image: np.ndarray | None = None
     working_masks: list | None = None
     debug: dict | None = None
+    visibility: dict | None = None
+    # Owned by this one exact base/snapshot. No cache in serialized provenance.
+    scene_cache: dict = field(default_factory=dict, repr=False, compare=False)
+    # Projected perimeter of a deformed sheet, before camera-space effects.
+    plate_extent: tuple | None = None
 
 
 def _render_clean_diagnostic(text,category,*,seed=0,eu_symbol_version=EU_VERSION,reference_only=False):
@@ -326,10 +332,19 @@ def with_effects(sample, profile, seed, *, cancel=None, sample_variation=True, i
     h,w=sample.image.shape[:2]
     sampling={}
     if sample_variation:
-        p=_jitter_augmentation_profile(p,random.Random(int(seed)),source_size=(w,h),receipt=sampling)
+        p=_jitter_augmentation_profile(p,random.Random(int(seed)),source_size=(w,h),receipt=sampling,
+                                      source_layout=sample.reference.get('plate_layout_gt'))
+    from ..training.plate_scene_profile import unified
+    if hasattr(p, "scene_version") and (unified(p) or p.active()):
+        from .plate_scene import render_scene
+        return render_scene(sample, p, seed, requested, sampling, backend, cancel, include_debug)
+    if hasattr(p, "scene_version"):
+        from ..training.dataset_augmentation import AugmentationProfile
+        p = AugmentationProfile(**{k:v for k,v in asdict(p).items() if k in AugmentationProfile.__dataclass_fields__})
     objects=[YoloObject(g["class_id"],yolo_box(g["bbox"],(w,h)),[]) for g in sample.reference["glyphs"]]
     q=render_quality(sample.reference.get("rasterization",{"supersampling":1}))
     scale=q["supersampling"]
+    optics = backend if backend is not None and backend.kind == 'gpu' and p.rain_strength > .001 and p.rain_lens_strength > .001 else None
     def warp(array,geometry,output_size,**kwargs):
         if backend is not None and backend.kind=='gpu' and scale>1 and float(geometry.get('deferred_curve_strength',0))>.001:
             return backend.warp(array,geometry,output_size,scale=kwargs.get('source_sample_scale',1),border=kwargs.get('border_value',0))
@@ -337,7 +352,7 @@ def with_effects(sample, profile, seed, *, cancel=None, sample_variation=True, i
     with _PREVIEW_RENDER_LOCK:
         _seed_transform(None,seed)
         if scale==1:
-            result=_render_mz_sample(sample.image,objects,p,seed,include_debug=include_debug,
+            result=_render_mz_sample(sample.image,objects,p,seed,include_debug=include_debug,optics=optics,
                 source_item=dict(plate_layout_gt=sample.reference['plate_layout_gt'],origin="SYNTH_GENERATED"))
             working=None
         else:
@@ -349,7 +364,7 @@ def with_effects(sample, profile, seed, *, cancel=None, sample_variation=True, i
             geometry=result["geometry"];geometry["deferred_curve_strength"]=float(p.plate_reflect_curve_strength)
             size=tuple(geometry["output_size"])
             _check_sampling_memory((w,h),size,scale,len(objects))
-            processed=_render_mz_material_phases(sample.working_image,p,seed,scale,cancel=cancel,include_debug=include_debug)
+            processed=_render_mz_material_phases(sample.working_image,p,seed,scale,cancel=cancel,include_debug=include_debug,optics=optics)
             material,debug=processed if include_debug else (processed,{})
             working=warp(material,geometry,tuple(v*scale for v in size),
                 source_sample_scale=scale,center_aligned=True,border_value=tuple(geometry["border_color_bgr"]))
@@ -384,7 +399,7 @@ def with_effects(sample, profile, seed, *, cancel=None, sample_variation=True, i
         sampled_effects_base="procedural_manifest.config.effects",sampling_receipt=sampling,
         effect_stage="native_rectified_crop_residual_distortion",
         plate_quad=_map_mz_geometry_points(np.array(ref["plate_quad"]),geometry).tolist())
-    ref['effect_execution']=dict(material='existing CPU material phases',
+    ref['effect_execution']=dict(material='CPU + OpenGL (optyka kropli)' if optics else 'existing CPU material phases',
         geometry='OpenGL homography + cylindrical sampling' if backend is not None and backend.kind=='gpu' and scale>1 and float(geometry.get('deferred_curve_strength',0))>.001 else 'CPU/OpenCV',
         reduction='CPU/OpenCV INTER_AREA' if q['downsample']=='area' else 'CPU/OpenCV LANCZOS4',detail='existing CPU native MZ degradation')
     ref["rasterization"].update(working_size=[v*scale for v in size],output_size=list(size),
@@ -396,38 +411,304 @@ def with_effects(sample, profile, seed, *, cancel=None, sample_variation=True, i
     return Sample(result["image"],cm,ref,sample.raw_image,working,debug=result.get("debug"))
 
 
-def qualify(sample):
-    """Conservative whole-sample gate; latent references are never deleted.
+@dataclass(frozen=True)
+class QualificationPolicy:
+    """Explicit v1 visibility proxy on the native MZ raster, not an OCR test.
 
-    Contrast is a local numeric proxy, NOT a claim of OCR readability. Strong
-    occlusion/blur may fail even when a human could still read the number.
+    Sampling method constants remain fixed; thresholds are expressed explicitly.
+    Batch policy selection/persistence is introduced separately. No silent bypass.
     """
-    ref=sample.reference;validate(ref["text"],ref["category"],geometry=ref.get('geometry_id',DEFAULT_GEOMETRY))
-    image=sample.image
-    if image.ndim!=3 or image.shape[2]!=3 or image.dtype!=np.uint8:raise ValueError("Nieprawidłowy raster RGB.")
-    if len(ref["text"])!=len(sample.masks):raise ValueError("Brak maski znaku.")
+    min_width: int = 2
+    min_height: int = 8
+    min_core_pixels: int = 6
+    min_ring_pixels: int = 6
+    min_median_contrast: float = 18.0
+    pixel_contrast: float = 12.0
+    min_contrasting_fraction: float = .65
+
+    def __post_init__(self):
+        for name in ('min_width','min_height','min_core_pixels','min_ring_pixels'):
+            value=getattr(self,name)
+            if type(value) is not int or value<1:raise ValueError(f'Nieprawidłowy próg: {name}')
+        for name,maximum in (('min_median_contrast',255),('pixel_contrast',255),('min_contrasting_fraction',1)):
+            value=getattr(self,name)
+            if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or not 0<=value<=maximum:
+                raise ValueError(f'Nieprawidłowy próg: {name}')
+
+    def thresholds(self):
+        from dataclasses import asdict
+        return dict(asdict(self),core_mask_threshold=160,ring_mask_threshold=64,
+                    other_ink_exclusion_threshold=32,dilation_kernel=[5,5])
+
+
+@dataclass(frozen=True)
+class GeometryPolicy(QualificationPolicy):
+    """Keep the original visibility measurements as diagnostics only."""
+
+
+# Records without a policy predate the geometry-only rule.
+DEFAULT_QUALIFICATION_POLICY=QualificationPolicy()
+GEOMETRY_POLICY=GeometryPolicy()
+
+
+QUALIFICATION_POLICY_SCHEMA='alpr.synthetic_qualification_policy.v1'
+
+
+def qualification_policy_record(policy=None):
+    """Full immutable-by-value recipe; canonical numeric representation."""
+    policy=DEFAULT_QUALIFICATION_POLICY if policy is None else policy
+    if not isinstance(policy,QualificationPolicy):raise TypeError('Expected QualificationPolicy')
+    thresholds=policy.thresholds()
+    for key in ('min_median_contrast','pixel_contrast','min_contrasting_fraction'):
+        thresholds[key]=float(thresholds[key])
+    geometry = isinstance(policy, GeometryPolicy)
+    return dict(schema=QUALIFICATION_POLICY_SCHEMA,version=GEOMETRY_VERSION if geometry else QC_VERSION,
+        scope='native_mz_procedural',enforcement='geometry' if geometry else 'reject',thresholds=thresholds)
+
+
+def qualification_policy_from_record(record):
+    """None means legacy/default settings, not a bypass of quality checks."""
+    if record is None:return DEFAULT_QUALIFICATION_POLICY
+    geometry=isinstance(record,dict) and record.get('version')==GEOMETRY_VERSION
+    template=qualification_policy_record(GEOMETRY_POLICY if geometry else None)
+    if not isinstance(record,dict) or set(record)!=set(template):
+        raise ValueError('Nieprawidłowy zapis polityki kwalifikacji.')
+    for key in ('schema','version','scope','enforcement'):
+        if record[key]!=template[key]:raise ValueError(f'Nieobsługiwana polityka kwalifikacji: {key}')
+    values=record['thresholds']
+    if not isinstance(values,dict) or set(values)!=set(template['thresholds']):
+        raise ValueError('Niekompletne progi kwalifikacji.')
+    keys=tuple(QualificationPolicy.__dataclass_fields__)
+    for key in set(values)-set(keys):
+        if type(values[key]) is not type(template['thresholds'][key]) or values[key]!=template['thresholds'][key]:
+            raise ValueError(f'Nie można zmienić metody pomiaru: {key}')
+    policy=(GeometryPolicy if geometry else QualificationPolicy)(**{key:values[key] for key in keys})
+    return policy
+
+
+def qualification_policy_sha256(policy=None):
+    return canonical_hash(qualification_policy_record(policy))
+
+
+class SampleIntegrityError(ValueError):
+    """Invalid raster/references; cannot be presented as a valid variant."""
+
+
+class QualityRejected(ValueError):
+    """Valid raster/references but failed TRAIN qualification."""
+
+
+def evaluate_quality(sample, policy=None, *, measurement_sink=None):
+    """Measure every safely measurable glyph without mutating sample or raster.
+
+    Result is JSON serializable, with None for unavailable measurements. Keep
+    legacy thresholds/decision for valid samples; separately detect corruption.
+    The border rule remains mandatory. All threshold failures are explicit.
+    """
+    policy=DEFAULT_QUALIFICATION_POLICY if policy is None else policy
+    if not isinstance(policy,QualificationPolicy):raise TypeError('Expected QualificationPolicy')
+    limits=policy.thresholds()
+    report=dict(policy=QC_VERSION,measurement_schema='alpr.synthetic_quality.v2',
+        scope='native_mz_procedural',thresholds=limits,status='qualified',checks=[],
+        enforcement='reject',qualification_policy_sha256=qualification_policy_sha256(policy),
+        failures=[],geometric_clipping=False,minimum_dark_ink_contrast=policy.min_median_contrast,
+        minimum_contrasting_fraction=policy.min_contrasting_fraction,
+        interpretation='visibility/contrast proxy, not independent human reading verification')
+    geometry_only = isinstance(policy,GeometryPolicy)
+    if geometry_only:
+        report.update(policy=GEOMETRY_VERSION, enforcement='geometry', observations=[],
+                      interpretation='geometry and label integrity; visibility measurements are advisory')
+    def failure(code,message,actual=None,required=None,integrity=False,index=None,character=None):
+        item=dict(code=code,message=message,actual=actual,required=required,kind='integrity' if integrity else 'quality')
+        if index is not None:item.update(index=index,character=character)
+        report['failures'].append(item)
+        return item
+    def finish():
+        failures=report['failures']
+        report['status']='integrity_error' if any(f['kind']=='integrity' for f in failures) else 'rejected' if failures else 'qualified'
+        report['reason']=next((f['message'] for f in failures if f['kind']=='integrity'),failures[0]['message'] if failures else '')
+        return report
+    ref=sample.reference;image=sample.image
+    try:validate(ref['text'],ref['category'],geometry=ref.get('geometry_id',DEFAULT_GEOMETRY))
+    except (ValueError,TypeError,KeyError) as exc:
+        failure('INVALID_RECIPE',str(exc),integrity=True);return finish()
+    if not isinstance(image,np.ndarray) or image.ndim!=3 or image.shape[2]!=3 or image.dtype!=np.uint8 or not image.size:
+        failure('INVALID_RASTER','Nieprawidłowy raster BGR uint8.',integrity=True);return finish()
+    text=ref['text'];glyphs=ref.get('glyphs',[]);masks=sample.masks
+    if len(text)!=len(masks) or len(text)!=len(glyphs) or not text:
+        failure('MISSING_GLYPHS','Brak kompletu masek lub referencji znaków.',actual=[len(text),len(masks),len(glyphs)],required=len(text),integrity=True);return finish()
     gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY);h,w=gray.shape
-    all_ink=np.maximum.reduce(sample.masks)
-    checks=[]
-    for ch,g,m in zip(ref["text"],ref["glyphs"],sample.masks):
-        if m.shape!=gray.shape:raise ValueError("Maska znaku ma inny rozmiar niż raster.")
-        if ch!=g["character"] or ALPHABET.index(ch)!=g["class_id"]:raise ValueError("Klasa znaku nie odpowiada tekstowi.")
-        x1,y1,x2,y2=tight_box(m)
-        if x1<=0 or y1<=0 or x2>=w or y2>=h:raise ValueError("Znak dotyka brzegu obrazu; możliwe obcięcie.")
-        core=m>=160
-        ring=(cv2.dilate((m>=64).astype("uint8"),np.ones((5,5),np.uint8))>0)&(all_ink<32)
-        if core.sum()<6 or x2-x1<2 or y2-y1<8:raise ValueError("Za mało pikseli do zachowania referencji znaku.")
-        if ring.sum()<6:raise ValueError("Brak widocznego otoczenia znaku.")
-        background=float(np.median(gray[ring]))
-        # All P0 profiles have dark ink. Absolute contrast would incorrectly
-        # accept unrelated bright/noisy pixels as surviving dark characters.
-        contrast=background-gray[core].astype(float)
-        fraction=float(np.mean(contrast>=12))
-        if np.median(contrast)<18 or fraction<.65:
-            raise ValueError(f"Znak {g['index']+1}: zbyt mały kontrast lub silne zasłonięcie. Odrzucono całą próbkę.")
-        checks.append(dict(index=g["index"],ink_pixels=int(core.sum()),contrast_median=float(np.median(contrast)),
-                           contrasting_fraction=fraction))
-    ref["quality"]=dict(policy=QC_VERSION,status="qualified",checks=checks,
-        geometric_clipping=False,minimum_dark_ink_contrast=18,minimum_contrasting_fraction=.65,
-        interpretation="visibility/contrast proxy, not independent human reading verification")
+    if any(not isinstance(m,np.ndarray) or m.shape!=gray.shape or m.dtype!=np.uint8 for m in masks):
+        failure('INVALID_MASK','Maska znaku ma nieprawidłowy rozmiar lub typ.',integrity=True);return finish()
+    scene=ref.get("scene")
+    layers=getattr(sample,"visibility",None)
+    if scene is not None or layers is not None or ref.get("geometry",{}).get("scene_version"):
+        from ..training.plate_scene_profile import VERSION, UNIFIED
+        if not (isinstance(scene,dict) and scene.get("version") in (VERSION, *UNIFIED)
+                and scene["version"] == ref.get("geometry", {}).get("scene_version") and isinstance(scene.get("layers"),dict) and isinstance(layers,dict)
+                and all(isinstance(layers.get(k),np.ndarray) and layers[k].shape==gray.shape
+                        and layers[k].dtype==np.float32 and np.isfinite(layers[k]).all()
+                        and hashlib.sha256(layers[k].tobytes()).hexdigest()==scene["layers"].get(k)
+                        for k in ("opaque","attenuation","refraction"))):
+            failure("INVALID_VISIBILITY", "Brak zgodnych masek widoczności sceny.", integrity=True)
+            return finish()
+    if geometry_only:
+        try:
+            quad=np.asarray(ref.get('plate_quad'),dtype='d')
+            motion=np.asarray(((scene or {}).get('exposure') or {}).get('delta_pixels',[0.,0.]),dtype='d')
+            if quad.shape!=(4,2) or motion.shape!=(2,) or not np.isfinite(quad).all() or not np.isfinite(motion).all():
+                raise ValueError
+            edge=np.roll(quad,-1,axis=0)-quad
+            turns=edge[:,0]*np.roll(edge[:,1],-1)-edge[:,1]*np.roll(edge[:,0],-1)
+            if (turns<=1.e-8).any():
+                raise ValueError
+            bounds=np.vstack((quad.min(axis=0),quad.max(axis=0)))
+            if sample.plate_extent is not None:
+                outline=np.asarray(sample.plate_extent,dtype='d')
+                if outline.shape!=(2,2) or not np.isfinite(outline).all():
+                    raise ValueError
+                bounds[0]=np.minimum(bounds[0],outline[0])
+                bounds[1]=np.maximum(bounds[1],outline[1])
+            bounds[0]-=np.abs(motion)*.5
+            bounds[1]+=np.abs(motion)*.5
+        except (ValueError,TypeError):
+            failure('INVALID_PLATE_QUAD','Nieprawidłowy obrys tablicy.',integrity=True)
+            return finish()
+        report['plate_bounds']=bounds.tolist()
+        # Quad coordinates refer to pixel centres. The edge of the first pixel is -0.5.
+        if (bounds[0]<-.5000001).any() or (bounds[1]>np.array([w,h])-.4999999).any():
+            report['geometric_clipping']=True
+            failure('PLATE_CLIPPING','Część tablicy wychodzi poza obraz.',bounds.tolist(),[w,h])
+    all_ink=np.maximum.reduce(masks)
+    for index,(ch,g,m) in enumerate(zip(text,glyphs,masks)):
+        row=dict(index=index,character=ch,class_id=ALPHABET.index(ch),row=g.get('reading_row',g.get('row_index')),
+            bbox=None,width=None,height=None,ink_pixels=None,ring_pixels=None,background_median=None,
+            contrast_median=None,contrasting_fraction=None,measurement_status='NOT_MEASURABLE',status='PASS',failures=[])
+        report['checks'].append(row)
+        def fail(code,message,actual=None,required=None,integrity=False):
+            if geometry_only and not integrity and code in {
+                    'OCCLUSION_UNVERIFIED','REFRACTION_UNVERIFIED','CORE_PIXELS','RING_PIXELS',
+                    'BBOX_WIDTH','BBOX_HEIGHT','MEDIAN_CONTRAST','CONTRAST_FRACTION'}:
+                item=dict(code=code,actual=actual,required=required,kind='information',index=index,character=ch)
+                report['observations'].append(item)
+                row.setdefault('observations',[]).append(item)
+                return
+            row['failures'].append(failure(code,message,actual,required,integrity,index,ch))
+            row['status']='FAIL'
+        if ch!=g.get('character') or ALPHABET.index(ch)!=g.get('class_id') or index!=g.get('index'):
+            fail('CLASS_REFERENCE_MISMATCH','Klasa lub indeks znaku nie odpowiada tekstowi.',integrity=True)
+        try:box=tight_box(m)
+        except ValueError as exc:
+            fail('EMPTY_MASK',str(exc),integrity=True);continue
+        row['bbox']=box;x1,y1,x2,y2=box
+        row['width']=x2-x1;row['height']=y2-y1
+        if list(g.get('bbox',[]))!=box or g.get('mask_sha256')!=hashlib.sha256(m.tobytes()).hexdigest():
+            fail('MASK_REFERENCE_MISMATCH','Maska nie odpowiada zapisanej referencji znaku.',integrity=True)
+        if x1<=0 or y1<=0 or x2>=w or y2>=h:
+            report['geometric_clipping']=True
+            fail('BORDER_CONTACT','Znak dotyka brzegu obrazu; możliwe obcięcie.',actual=box,required='inside raster',integrity=not geometry_only)
+        core=m>=limits['core_mask_threshold']
+        ring=(cv2.dilate((m>=limits['ring_mask_threshold']).astype('uint8'),np.ones((5,5),np.uint8))>0)&(all_ink<limits['other_ink_exclusion_threshold'])
+        if layers is not None:
+            # Occlusion changes visible support, never the physical annotation.
+            ink = m > 0
+            occulted = layers["opaque"] > 0
+            bending = layers["refraction"] > 0
+            row.update(physical_pixels=int(ink.sum()), visible_pixels=int((ink & ~occulted).sum()),
+                       mean_transmission=float(1.-layers["attenuation"][ink].mean()),
+                       refracted_pixels=int((ink & bending).sum()))
+            core = core & ~occulted
+            ring = ring & ~occulted
+            if (ink & occulted).any():
+                fail("OCCLUSION_UNVERIFIED", f"Znak {index+1} ({ch}) · zasłonięcie. Tylko podgląd.",
+                     row["visible_pixels"],row["physical_pixels"])
+            if row["refracted_pixels"]:
+                fail("REFRACTION_UNVERIFIED", f"Znak {index+1} ({ch}) · załamanie światła. Tylko podgląd.",
+                     row["refracted_pixels"],0)
+        row['ink_pixels']=int(core.sum());row['ring_pixels']=int(ring.sum())
+        for code,key,threshold in (('CORE_PIXELS','ink_pixels',policy.min_core_pixels),('BBOX_WIDTH','width',policy.min_width),('BBOX_HEIGHT','height',policy.min_height)):
+            if row[key]<threshold:fail(code,'Za mało pikseli do zachowania referencji znaku.',row[key],threshold)
+        if row['ring_pixels']<policy.min_ring_pixels:
+            fail('RING_PIXELS','Brak widocznego otoczenia znaku.',row['ring_pixels'],policy.min_ring_pixels)
+        if row['ring_pixels']:
+            row['background_median']=float(np.median(gray[ring]))
+        if row['ink_pixels'] and row['ring_pixels']:
+            contrast=row['background_median']-gray[core].astype(float)
+            row['contrast_median']=float(np.median(contrast))
+            row['contrasting_fraction']=float(np.mean(contrast>=policy.pixel_contrast))
+            row['measurement_status']='MEASURED'
+            msg=f'Znak {index+1} ({ch}): zbyt mały kontrast lub silne zasłonięcie. Odrzucono całą próbkę.'
+            if row['contrast_median']<policy.min_median_contrast:
+                fail('MEDIAN_CONTRAST',msg,row['contrast_median'],policy.min_median_contrast)
+            if row['contrasting_fraction']<policy.min_contrasting_fraction:
+                fail('CONTRAST_FRACTION',msg,row['contrasting_fraction'],policy.min_contrasting_fraction)
+        else:
+            row['measurement_status']='NOT_MEASURABLE'
+        if measurement_sink is not None:
+            # The UI consumes the exact production selections, never a parallel
+            # implementation of mask dilation, thresholding or contrast.
+            def frozen(a):
+                return np.frombuffer(a.tobytes(),dtype=a.dtype).reshape(a.shape)
+            measured=row['measurement_status']=='MEASURED'
+            measurement_sink(index,dict(core=frozen(core),ring=frozen(ring),
+                gray=frozen(gray),contrast=frozen(contrast) if measured else None,
+                clear=frozen(contrast>=policy.pixel_contrast) if measured else None))
+        if row['status']=='PASS' and row['measurement_status']=='NOT_MEASURABLE':row['status']='NOT_MEASURABLE'
+    return finish()
+
+
+def inspect_quality(sample, policy=None):
+    """Attach current receipt; permit a quality-rejected preview, not corruption."""
+    sample.reference.pop('quality',None)
+    result=evaluate_quality(sample,policy)
+    if isinstance(sample.reference.get("scene"),dict):
+        sample.reference["scene"]["optical_labels"]=(
+            "physical pre-refraction support; optical effects recorded as observations"
+            if result.get("enforcement")=="geometry" else "physical pre-refraction support; uncertain overlaps rejected")
+    sample.reference['quality']=result
+    if result['status']=='integrity_error':raise SampleIntegrityError(result['reason'])
+    return result
+
+
+def qualify(sample, policy=None):
+    """Production gate: preserve all measured results, reject failed samples."""
+    report=inspect_quality(sample,policy)
+    if report['status']!='qualified':raise QualityRejected(report['reason'])
     return sample
+
+
+def quality_status_text(report):
+    if not report:return 'Brak pomiaru kwalifikacji.'
+    status=report.get('status')
+    if report.get("enforcement")=="geometry":
+        return "Geometria poprawna" if status=="qualified" else report.get("reason") or "Nieprawidłowa geometria lub oznaczenia."
+    if status=='qualified':return 'Kwalifikacja TRAIN: PASS (heurystyka jakości).'
+    if status=='rejected':
+        codes=', '.join(f"{row['character']} ({row['index']+1})" for row in report['checks'] if row['failures'])
+        return 'Odrzucony do TRAIN — jakość obrazu. '+codes
+    return 'Niespójność integralności — wariant niedopuszczalny.'
+
+
+def format_quality_report(report):
+    """Compact human-readable view of actual measurements, not fake values."""
+    if not report:return 'Brak aktualnego pomiaru. Poczekaj na podgląd MZ.'
+    p=report['thresholds']
+    def fmt(v):return 'n/d' if v is None else f'{v:.2f}'
+    lines=[quality_status_text(report),f"Polityka: {report['policy']} · raster MZ",'Kontrast: mediana tła minus jasność rdzenia (0–255).',
+        f"Progi: bbox {p['min_width']}×{p['min_height']} px; rdzeń/tło {p['min_core_pixels']}/{p['min_ring_pixels']} px.",
+        f"Maski: rdzeń ≥{p['core_mask_threshold']}, dylatacja ≥{p['ring_mask_threshold']} (5×5), tło <{p['other_ink_exclusion_threshold']}.",
+        f"Mediana ≥{p['min_median_contrast']:g}; udział ≥{100*p['min_contrasting_fraction']:g}% pikseli o kontraście ≥{p['pixel_contrast']:g}.",'']
+    for r in report['checks']:
+        fraction=r['contrasting_fraction'];fraction='n/d' if fraction is None else f'{100*fraction:.2f}%'
+        lines.append(f"{r['index']+1}. {r['character']} | {r['status']} | {r['width']}×{r['height']} px | rdzeń/tło {r['ink_pixels']}/{r['ring_pixels']} | mediana {fmt(r['contrast_median'])} | udział {fraction}")
+        if "visible_pixels" in r:
+            lines.append(f"    Widoczne piksele {r['visible_pixels']}/{r['physical_pixels']} · transmisja {r['mean_transmission']:.1%}")
+        for f in r["failures"]:
+            if f["code"].endswith("_UNVERIFIED"):
+                lines.append("    "+f["message"])
+            else:
+                lines.append(f"    {f['code']}: {f['actual']} / wymagane {f['required']}")
+    for f in report['failures']:
+        if 'index' not in f:lines.append(f"{f['code']}: {f['message']}")
+    lines.extend(['','Heurystyka widoczności — nie jest niezależnym testem OCR.'])
+    return '\n'.join(lines)

@@ -42,7 +42,8 @@ class TorchArrays:
         global _torch_used
         _torch_used = torch
         self.torch = torch
-        self.device = torch.device('cuda:0')
+        from ..desktop_device import cuda_device
+        self.device = torch.device(cuda_device())
         self.sqrt, self.exp, self.where, self.max = torch.sqrt, torch.exp, torch.where, torch.max
 
     def asarray(self, value, dtype='float32'):
@@ -110,9 +111,10 @@ def light_arrays(height, width, *, backend='auto'):
     from ..config import get_torch_module, is_cuda_available
     with _lock:
         ops = NumpyArrays()
-        if backend != 'cpu' and (backend == 'cuda' or height*width >= 65_536) and is_cuda_available():
+        from ..desktop_device import cuda_allowed, cuda_device
+        if cuda_allowed() and backend != 'cpu' and (backend == 'cuda' or height*width >= 65_536) and is_cuda_available():
             torch = get_torch_module()
-            free, _total = torch.cuda.mem_get_info()
+            free, _total = torch.cuda.mem_get_info(cuda_device())
             required = height * width * 360 + 64 * 1024**2
             if required < max(0, free - 256 * 1024**2) * .75:
                 ops = TorchArrays(torch)

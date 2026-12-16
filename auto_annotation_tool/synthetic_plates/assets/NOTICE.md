@@ -64,5 +64,13 @@ prawnej ani sprawdzenia znaczeń we wszystkich językach. Nie badano dostępnoś
 numerów w urzędowych rejestrach. Słownik należy rozszerzać przez świadomy
 przegląd treści, nie dowolne podstawianie liter.
 
-Render nie zawiera hologramów, pieczęci legalizacyjnych, certyfikatów ani
-numerów producenta. Jest cyfrowym materiałem badawczym.
+Archiwalne warianty nie zawierają hologramów. Profil sceny v10 udostępnia
+opcjonalny model wyglądu nalepki legalizacyjnej według Dz.U. 2026 poz. 1387,
+załącznik, rys. 1, części A/B: metalizowane pole 18 × 30 mm, przezroczysta
+warstwa ochronna 22 × 34 mm, ciemnoniebieska numeracja o wysokości 2,5 mm,
+mikrotekst „POLSKA ZNAK LEGALIZACYJNY” i stylizowane RP. Cyfrowa numeracja
+ma prawidłowy format NL/AAA0000000 i jest deterministycznie generowana;
+nie oznacza powiązania z urzędowym rejestrem. Układ mikrowzoru i rozkład
+dyfrakcyjny są przybliżeniem opisanej folii, nie pomiarem jej mikrostruktury.
+Maski, źródło urzędowe i skróty SHA są w `legalization_2026/SOURCES.json`.
+Położenie pola wynika z Dz.U. 2024 poz. 1709, wymagań dla danego formatu.

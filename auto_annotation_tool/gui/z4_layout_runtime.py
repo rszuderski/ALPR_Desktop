@@ -425,6 +425,11 @@ def _set_split_feedback_visibility(self, visible: bool):
     if not hasattr(self, "split_feedback_frame"):
         return
 
+    if getattr(self, '_pz1_compact_ui', False):
+        # Compact PZ1 keeps its single status next to the primary action.
+        self.split_feedback_frame.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 12))
+        return
+
     if visible:
         try:
             self.split_feedback_frame.pack_forget()
@@ -474,7 +479,12 @@ def _sync_train_left_scrollregion(self, event=None):
         return
 
     try:
-        canvas.configure(scrollregion=canvas.bbox("all"))
+        bounds=canvas.bbox('all')
+        if bounds and getattr(self,'_pz2_design',None):
+            inset=int(getattr(self,'_train_left_content_inset',0))
+            canvas.configure(scrollregion=(0,0,max(canvas.winfo_width(),bounds[2]+inset),bounds[3]))
+            canvas.xview_moveto(0)
+        else:canvas.configure(scrollregion=bounds)
     except Exception:
         pass
 
@@ -486,6 +496,15 @@ def _sync_dataset_mode_scrollregion(self, event=None):
 
     try:
         canvas.configure(scrollregion=canvas.bbox("all"))
+        scrollbar = getattr(self, 'ds_mode_scrollbar', None)
+        bounds = canvas.bbox('all')
+        if scrollbar is not None and bounds:
+            overflow = bounds[3] - bounds[1] > canvas.winfo_height() + 1
+            if overflow:
+                scrollbar.grid()
+            else:
+                scrollbar.grid_remove()
+                canvas.yview_moveto(0)
     except Exception:
         pass
 

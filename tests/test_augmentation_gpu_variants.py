@@ -123,8 +123,14 @@ def test_vram_budget_selects_cpu(monkeypatch):
     import torch
     if not torch.cuda.is_available():pytest.skip('No CUDA')
     from auto_annotation_tool.training.augmentation_compute import light_arrays
-    monkeypatch.setattr(torch.cuda,'mem_get_info',lambda:(64*1024**2,4*1024**3))
+    from auto_annotation_tool.desktop_device import cuda_device
+    requested = []
+    def memory(device):
+        requested.append(device)
+        return 64*1024**2, 4*1024**3
+    monkeypatch.setattr(torch.cuda, 'mem_get_info', memory)
     with light_arrays(1024,1024,backend='cuda') as xp:assert not xp.cuda
+    assert requested == [cuda_device()]
 
 def test_cuda_failure_does_not_drop_lights(monkeypatch):
     import torch

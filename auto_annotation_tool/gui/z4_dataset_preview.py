@@ -11,6 +11,7 @@ from tkinter import ttk, messagebox, filedialog
 from ..config import PIL_AVAILABLE
 from ..utils import get_image_files, safe_load_yaml
 from .zoomable_canvas import ZoomableCanvas
+from .z4_pz1_copy import EFFECTS as E
 from .campaign_sidebar import ProjectSidebarToggle
 from .app_theme_definitions import get_runtime_palette
 
@@ -325,7 +326,7 @@ def _draw_annotations(image, label_rows: list[list[float]], class_names: dict[in
                 draw.ellipse((px - radius, py - radius, px + radius, py + radius), fill="#ffd166")
 
 
-def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
+def open_yolo_dataset_preview(host, dataset_path: str | Path | None,*,filter_name=''):
     if not PIL_AVAILABLE:
         messagebox.showerror("Podgląd datasetu", "Pillow jest niedostępny, więc podgląd obrazów nie może zostać otwarty.")
         return None
@@ -366,7 +367,7 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
     toolbar = ttk.Frame(outer)
     toolbar.grid(row=0, column=0, columnspan=2, sticky=tk.EW, pady=(0, 8))
     toolbar.columnconfigure(0, weight=1)
-    ttk.Label(toolbar, text=f"{len(items)} obrazów", width=12).grid(row=0, column=0, sticky=tk.W)
+    ttk.Label(toolbar, text=f"{len(items)} obrazów"+(f' · {filter_name}' if filter_name else '')).grid(row=0, column=0, sticky=tk.W)
 
     list_frame = ttk.Frame(outer)
     list_frame.grid(row=1, column=0, sticky=tk.NS, padx=(0, 10))
@@ -489,7 +490,7 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
             if state['list_visible']!=state['normal_list_visible']:toggle_list()
             controls.grid()
         state['fullscreen']=not state['fullscreen']
-        full_button.configure(text='Powrót' if state['fullscreen'] else 'Pełny widok')
+        full_button.configure(text='Powrót' if state['fullscreen'] else E['fullscreen'])
         schedule_redraw();return 'break'
 
     def schedule_redraw(_event=None):
@@ -540,6 +541,8 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
         if procedural:
             from ..synthetic_plates.grammar import NAMES
             origin_note=f" · syntetyk · {NAMES.get(procedural.get('category'), '')} · {procedural.get('text','')}"
+            profile=procedural.get('effect_preset') or {}
+            if profile:origin_note+=' · Profil: '+profile['name']+' · '+str(profile.get('version') or profile.get('profile_sha256',''))[:12]
         info_var.set(f"{idx+1}/{len(items)} · {item['split']}{origin_note} · {item['image'].name}" + (f"\n{warning}" if warning else ""))
         schedule_redraw()
         try:
@@ -646,11 +649,26 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
     export_button.configure(menu=export_menu)
     ttk.Button(toolbar,text='Dopasuj',command=fit_images).grid(row=0,column=3,padx=(6,0))
     ttk.Button(toolbar,text='1:1',command=one_to_one,width=4).grid(row=0,column=4,padx=(4,0))
-    full_button=ttk.Button(toolbar,text='Pełny widok',command=toggle_fullscreen)
+    full_button=ttk.Button(toolbar,text=E['fullscreen'],command=toggle_fullscreen)
     full_button.grid(row=0,column=5,padx=(4,0))
     list_toggle=ProjectSidebarToggle(toolbar,get_runtime_palette(host),toggle_list,
         collapsed_text='Lista',expanded_text='Lista',side='left')
     list_toggle.grid(row=0,column=6,padx=(4,0))
+    sampling = ttk.Combobox(toolbar, width=13, state='readonly', values=(E['smooth'], E['pixels']))
+    sampling.current(0)
+    sampling.grid(row=0, column=7, padx=(4, 0))
+    def filter_changed(event=None):
+        method = Image.Resampling.NEAREST if sampling.current() == 1 else Image.Resampling.LANCZOS
+        state['syncing_view'] = True
+        try:
+            for canvas in canvases.values():
+                canvas.resampling_quality = method
+                canvas._update_display()
+        finally:
+            state['syncing_view'] = False
+    sampling.bind("<<ComboboxSelected>>", filter_changed)
+    sampling.bind("<MouseWheel>", lambda e: "break")
+    filter_changed()
     window.bind('<F11>',toggle_fullscreen)
 
     item_list.bind("<<ListboxSelect>>", on_list_select)
@@ -665,7 +683,7 @@ def open_yolo_dataset_preview(host, dataset_path: str | Path | None):
     window._dataset_preview = dict(state=state, items=items, sources=sources, select=select_index,
         canvases=canvases, panels=panels, annotations=annotations_var, redraw=schedule_redraw,
         export=export_comparison, listbox=item_list,fullscreen=toggle_fullscreen,toggle_list=toggle_list,
-        fit=fit_images,one_to_one=one_to_one)
+        fit=fit_images,one_to_one=one_to_one,sampling=sampling)
     item_list.selection_set(0)
     render_current()
     try:

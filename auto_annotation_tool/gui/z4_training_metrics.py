@@ -1175,13 +1175,27 @@ def _build_training_cockpit_summary(self, *, ready: bool | None = None) -> dict:
 
 def dataset_composition_summary(host, root):
     """Presentation only; the native preflight still owns source qualification."""
-    paths=[Path(root)/name for name in ('train_composition.json','augmentation_manifest.json','metadata_manifest.json')]
+    paths=[Path(root)/name for name in ('train_composition.json','augmentation_manifest.json','metadata_manifest.json','procedural_composition.json','pz1_train_composition.json')]
     stamp=tuple((str(p),p.stat().st_mtime_ns,p.stat().st_size) for p in paths if p.is_file())
     cached=getattr(host,'_training_composition_cache',None)
     if cached and cached[0]==stamp:return cached[1]
     text='Brak zapisu składu w metadanych tego wariantu.'
     try:
-        if paths[0].is_file():
+        procedural=json.loads(paths[3].read_text('utf-8-sig')).get('pz1_execution') if paths[3].is_file() else None
+        shared=json.loads(paths[4].read_text('utf-8-sig')) if paths[4].is_file() else None
+        if shared:
+            c=shared['counts']
+            parts=[f'{label}: {c[key]}' for key,label in (('originals_in_train','Oryginały'),('real_augmentation_in_train','Warianty oryginałów'),('procedural_in_train','Tablice proceduralne')) if c[key]]
+            text=' · '.join(parts) or 'TRAIN: 0 obrazów'
+            if shared.get('unmet_goals'):text+='\nPozostałe cele: '+str(shared['unmet_goals'])
+            if shared.get('protocol')=='synthetic_experiment':
+                text+='\nOcena syntetyczna (protokół C).'
+            else:
+                text+='\nVAL/TEST: materiał rzeczywisty.'
+        elif procedural:
+            c=procedural['counts']
+            text=f"Oryginały {c['originals_in_train']} · nowe tablice {c['procedural_in_train']} · TRAIN {c['train']}"
+        elif paths[0].is_file():
             data=json.loads(paths[0].read_text('utf-8-sig'));c=data['counts']
             kind='Tylko syntetyki' if data['policy']=='synthetic_only' else 'Oryginały i syntetyki'
             text=f"{kind} — oryginały {c['originals_in_train']}, syntetyki {c['generated']}"
@@ -1488,6 +1502,10 @@ def _apply_training_recommendation_table_theme(self):
             except Exception:
                 pass
 
+    from .z4_training_design import recommendation
+    recommendation(self)
+
+
 def _apply_training_device_recommendation(self):
     self._apply_training_recommended_start_params()
 
@@ -1698,6 +1716,11 @@ def _validate_training_source_lightweight(self) -> dict:
         return result
     dataset_root = yaml_path.parent
     result.update(yaml_path=yaml_path, dataset_root=dataset_root)
+    if resolve_work_context(self).project and target == 'char':
+        from .z4_dataset_sources import _current_project_char_source
+        if not _current_project_char_source(self, dataset_root):
+            result['message'] = self._project_mz_source_message
+            return result
     if not resolve_work_context(self).project:
         selected_root = dataset_root.resolve()
         choices = getattr(self, "_dataset_variant_choices", ()) or ()
@@ -1734,6 +1757,9 @@ def _validate_training_source_lightweight(self) -> dict:
         )
         return result
     readiness = get_training_dataset_readiness(dataset_root, target=target)
+    if resolve_work_context(self).project and (Path(dataset_root)/'pz1_experiment.json').exists():
+        result['message']='Eksperyment z oceną syntetyczną jest dostępny wyłącznie w trybie swobodnym.'
+        return result
     if not readiness.get("ok", True):
         result["message"] = str(readiness.get("message") or "Wariant nie jest gotowy do treningu.")
         return result
@@ -1815,6 +1841,9 @@ def _validate_active_training_source_for_pz2(self) -> dict:
         return result
 
     readiness = get_training_dataset_readiness(dataset_root, target=(inferred_target or selected_target))
+    if resolve_work_context(self).project and (Path(dataset_root)/'pz1_experiment.json').exists():
+        result['message']='Eksperyment z oceną syntetyczną nie należy do protokołu kampanii.'
+        return result
     if not bool(readiness.get("ok", True)):
         result["message"] = str(readiness.get("message") or "Wybrany wariant datasetu nie jest gotowy do treningu.")
         result["dataset_root"] = dataset_root
@@ -2433,7 +2462,7 @@ def _build_training_start_gate_message(self, *, ready: bool) -> tuple[str, str, 
     if dataset_yaml is None:
         return (
             "Brakuje datasetu",
-            "Wybierz wariant splitu przygotowany w PZ1.",
+            getattr(self, '_project_mz_source_message', '') or "Wybierz wariant splitu przygotowany w PZ1.",
             "warning",
         )
 
@@ -2955,6 +2984,10 @@ def _refresh_training_base_model_identity_ui(self):
             label.pack_forget()
     except Exception:
         pass
+
+    from .z4_training_design import model_identity
+    model_identity(self)
+
 
 def _resolve_selected_training_base_model_display(self) -> str:
     from . import z4_mz_experiment

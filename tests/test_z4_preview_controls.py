@@ -29,9 +29,9 @@ def test_effects_cta_unicode_and_rain_contour_toggle_on_real_tk(target):
         modal = Step4AugmentationModal(root, target=target, profile=aug.AugmentationProfile(task_target=target))
         root.update_idletasks()
         labels = [str(widget.cget("text")) for widget in descendants(modal.window) if isinstance(widget, ttk.Button)]
-        assert "Odchyłki serii" in labels
-        assert "Odchy?ki serii" not in labels
-        assert modal._randomness_mode_to_label("manual") == "Ręczny"
+        assert "Zmienność efektów…" in labels
+        assert "Odchyłki serii" not in labels
+        assert modal._randomness_label_to_mode(modal._randomness_mode_to_label("manual")) == "manual"
         controls = modal._toolbox_fields("rain")
         toggle = next(field for field in controls if field.get("type") == "check" and field.get("var") is modal.rain_edge_debug_var)
         assert "kontury" in toggle["label"]
@@ -89,7 +89,34 @@ def test_preview_contours_are_pre_rain_and_do_not_change_output(tmp_path, monkey
     ok, message, debug = aug.preview_augmentation_image(path, profile, include_contours=True)
     assert ok, message
     if backend == "cuda":
-        assert "CUDA/Torch scene fastpath" in message
+        # Rain has a canonical CPU sampler. The previous assertion required
+        # a night-only CUDA path for a 6144 px rainy image.
+        assert not aug._mt_scene_cuda_fastpath_eligible(profile)
+        assert "CPU/OpenCV/NumPy" in message and "deszcz" in message
+        monkeypatch.setattr(aug, "is_cuda_available", lambda: False)
+        ok, _, cpu = aug.preview_augmentation_image(path, profile, include_contours=True)
+        assert ok and np.array_equal(cpu["augmented_rgb"], debug["augmented_rgb"])
     assert np.array_equal(plain["augmented_rgb"], debug["augmented_rgb"])
     assert np.any(debug["augmented_rgb"] != debug["original_rgb"])
     assert np.array_equal(debug["rain_edge_debug_mask"], aug.build_rain_edge_debug_mask(image, profile))
+
+def test_actual_cuda_night_path_on_supported_scene(monkeypatch):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    profile = aug.AugmentationProfile(task_target="plate", night_strength=.7,
+        dark_relief_strength=0., tyndall_strength=0., randomness_mode="fixed").normalized()
+    image = np.full((256, 384, 3), 156, np.uint8)
+    actual = aug._apply_mt_scene_night_cuda
+    calls = []
+
+    def recorded(*args):
+        result = actual(*args)
+        torch.cuda.synchronize()
+        calls.append(torch.cuda.get_device_name(0))
+        return result
+
+    monkeypatch.setattr(aug, "_apply_mt_scene_night_cuda", recorded)
+    output, backend = aug._apply_mt_scene_postprocess_cuda(image, profile, seed=21)
+    assert "CUDA/Torch scene fastpath" in backend
+    assert len(calls) == 1 and not np.array_equal(output, image)

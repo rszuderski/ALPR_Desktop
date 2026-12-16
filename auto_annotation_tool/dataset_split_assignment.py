@@ -41,19 +41,30 @@ def assign_project_photograph_pool(items,group_by_sha,protection,*,committed=Fal
         for r in members:items[r['source_sha256']].update(dataset_group=r['dataset_group'],assigned_split=split)
     return items
 
-def project_source_assignments():
+def project_source_assignments(*,project_id=None,workspace=None):
     """Use the active campaign's common photograph assignment for both tasks."""
+    if project_id:
+        from .config import CONFIG
+        from .training.mz_project_material import project,source_assignments
+        return source_assignments(project(workspace or CONFIG.WORKSPACE_DIR,project_id=project_id))
     from .campaign_manager import CAMPAIGN
     manifest=CAMPAIGN.load_ingest_manifest() if CAMPAIGN.get_active_project_name() else {}
     if not manifest.get('external_resource_import'):return {}
     return {h:r['assigned_split'] for r in manifest.get('selected_images',[]) if r.get('assigned_split') in ('train','val','test') for h in (r['content_sha256'],r['source_identity_sha256'])}
 
-def apply_project_source_assignments(records):
+def apply_project_source_assignments(records,*,project_id=None,workspace=None):
     from .registry.source_purpose import record_hashes
-    assignments=project_source_assignments()
+    assignments=project_source_assignments(project_id=project_id,workspace=workspace)
     if not assignments:return records
     for row in records:
-        targets={assignments[h] for h in record_hashes(row) if h in assignments}
+        if project_id and row.get('mz_project_sample'):
+            from .training.dynamic_mz_data import checked
+            proof=checked(row['mz_project_sample'],'alpr.mz_project_sample.v1')
+            if proof['project_id']!=project_id or proof['image_sha256']!=row.get('image_sha256'):
+                raise ValueError('Niezgodne źródło kwalifikowanej tablicy projektu.')
+            hashes={proof['source_sha256'],proof['image_sha256']}
+        else:hashes=record_hashes(row)
+        targets={assignments[h] for h in hashes if h in assignments}
         if len(targets)>1:raise ValueError('Sprzeczny wspólny split fotografii źródłowej.')
         if targets:row['split']=next(iter(targets))
     return records
@@ -117,7 +128,8 @@ def assignment_sha256(manifest: dict) -> str:
 
 
 def build_group_assignment(source_manifest: dict, *, source_dataset_id: str,
-                           source_manifest_sha256: str, ratios: dict, seed: int = 42) -> dict:
+                           source_manifest_sha256: str, ratios: dict, seed: int = 42,
+                           derivative_parent_by_pid: dict | None = None) -> dict:
     if not ratios or any(name not in {"train", "val", "test"} for name in ratios):
         raise ValueError("Expected train/val/test ratios")
     if any(not math.isfinite(float(v)) or float(v) < 0 for v in ratios.values()) or abs(sum(ratios.values())-1)>1e-9:
@@ -130,8 +142,11 @@ def build_group_assignment(source_manifest: dict, *, source_dataset_id: str,
     names = set()
     scene_groups={}
     declared_splits=defaultdict(set)
+    all_items=items
+    parent_map=derivative_parent_by_pid or {}
+    if parent_map:items=[r for r in items if r['pid'] not in parent_map]
     connected=connected_source_group_ids(items)
-    items=apply_project_source_assignments([dict(row) for row in items])
+    items=apply_project_source_assignments([dict(row) for row in items],project_id=(source_manifest.get('mz_project_binding') or {}).get('project_id'))
     for item,group in zip(items,connected):
         provenance=item.get('provenance') or {}
         scene=provenance.get('source_image_id')
@@ -171,12 +186,37 @@ def build_group_assignment(source_manifest: dict, *, source_dataset_id: str,
                 image_path=f"images/{split}/{PurePosixPath(row['source_image_path']).name}",
                 label_path=f"labels/{split}/{PurePosixPath(row['source_label_path']).name}")
             rows.append(row)
+    excluded=[]
+    if parent_map:
+        parents={row['source_item_id']:row for row in rows}
+        for item in all_items:
+            if item['pid'] not in parent_map:continue
+            parent=parents.get(parent_map[item['pid']])
+            if not parent:raise ValueError('Brak oryginalnego rodzica w przydziale grup.')
+            identity=crop_identity(item)
+            if identity in identities:raise ValueError('Powtórzona tożsamość pochodnej.')
+            identities.add(identity)
+            if parent['split']!='train':
+                excluded.append(dict(crop_identity=identity,source_item_id=item['pid'],parent_source_item_id=parent['source_item_id'],
+                    reason='derivative_of_evaluation_group',group_id=parent['group_id'],split=parent['split']))
+                continue
+            image=relative_path(item['image_path']);label=relative_path(item['label_path'])
+            if PurePosixPath(image).name in names:raise ValueError('Niejednoznaczna nazwa pochodnej.')
+            names.add(PurePosixPath(image).name)
+            from .input_collections import provenance as collection_provenance
+            rows.append(dict(crop_identity=identity,source_pid=item.get('source_pid') or item['pid'],
+                **collection_provenance(item),source_item_id=item['pid'],group_id=parent['group_id'],
+                source_image_path=image,source_label_path=label,split='train',
+                image_path='images/train/'+PurePosixPath(image).name,label_path='labels/train/'+PurePosixPath(label).name))
+            counts['train_images']+=1
     rows.sort(key=lambda row: row["crop_identity"])
     manifest = {"schema": ASSIGNMENT_SCHEMA, "created_at": datetime.now(timezone.utc).isoformat(),
         "source_dataset_id": source_dataset_id, "source_manifest_sha256": source_manifest_sha256,
         "source_contract_sha256": str(source_manifest.get("gold_source_contract_sha256") or ""),
         "seed": int(seed), "ratios": dict(ratios), "grouping_schema": GROUPING_SCHEMA,
         "grouping_priority": list(GROUPING_PRIORITY), "grouping_policy":"connected_source_relations_v2", "items": rows, "counts": counts}
+    if parent_map:
+        manifest.update(derivative_policy='verified_original_groups_train_only_v1',derivative_parent_by_pid=dict(parent_map),excluded_derivatives=excluded)
     manifest["assignment_sha256"] = assignment_sha256(manifest)
     result = validate_group_assignment(manifest, source_manifest=source_manifest)
     if not result["ok"]:
@@ -221,7 +261,22 @@ def validate_group_assignment(manifest: dict, *, source_manifest: dict | None = 
         expected = {crop_identity(item): item for item in source_manifest.get("items") or []}
         expected_groups={crop_identity(item):group for item,group in zip(source_manifest.get('items') or [],
             connected_source_group_ids(source_manifest.get('items') or []))} if manifest.get('grouping_policy')=='connected_source_relations_v2' else {}
-        missing = sorted(set(expected)-set(seen))
+        excluded=manifest.get('excluded_derivatives',[])
+        excluded_ids={r['crop_identity'] for r in excluded}
+        if excluded and manifest.get('derivative_policy')!='verified_original_groups_train_only_v1':errors.append('Unknown derivative exclusion policy')
+        by_pid={r['source_item_id']:r for r in manifest.get('items',[])}
+        parent_map=manifest.get('derivative_parent_by_pid',{})
+        for child in excluded:
+            parent=by_pid.get(parent_map.get(child['source_item_id']))
+            if (not parent or parent['split'] not in ('val','test') or child.get('split')!=parent['split']
+                    or child.get('group_id')!=parent['group_id'] or child['crop_identity'] not in expected
+                    or child['crop_identity'] in seen):errors.append('Invalid excluded evaluation derivative')
+        for child in manifest.get('items',[]):
+            if child['source_item_id'] in parent_map:
+                parent=by_pid.get(parent_map[child['source_item_id']])
+                if not parent or parent['split']!='train' or child['split']!='train' or parent['group_id']!=child['group_id']:
+                    errors.append('Derivative does not belong to its TRAIN parent')
+        missing = sorted(set(expected)-set(seen)-excluded_ids)
         unexpected = sorted(set(seen)-set(expected))
         if missing or unexpected or len(expected)!=len(source_manifest.get("items") or []):
             errors.append("Assignment is not an exact partition of the source")

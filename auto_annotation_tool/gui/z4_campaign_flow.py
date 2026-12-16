@@ -917,11 +917,13 @@ def restore_step4_campaign_project_state(host: "TrainingTab"):
     current_iter_images = ""
 
     if remembered_target == "char":
+        from .z4_dataset_sources import _current_project_char_source
         fast_dataset_record = _current_iteration_step4_dataset_record("char")
         fast_dataset_root = _resolve_step4_dataset_record_root(fast_dataset_record)
         fast_counts = _step4_dataset_record_counts(fast_dataset_record)
         if (
             fast_dataset_root is not None
+            and _current_project_char_source(host, fast_dataset_root, target='char')
             and int(fast_counts.get("train", 0) or 0) > 0
             and int(fast_counts.get("val", 0) or 0) > 0
         ):
@@ -933,7 +935,7 @@ def restore_step4_campaign_project_state(host: "TrainingTab"):
             if pz3_source_path:
                 try:
                     pz3_root = Path(pz3_source_path)
-                    if pz3_root.exists() and pz3_root.is_dir():
+                    if pz3_root.exists() and pz3_root.is_dir() and _current_project_char_source(host, pz3_root, target='char'):
                         latest_source = pz3_root
                 except Exception:
                     latest_source = None

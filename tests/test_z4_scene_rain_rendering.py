@@ -30,23 +30,32 @@ def scene_image(kind="horizontal"):
 
 @pytest.fixture(params=["cpu", "cuda"])
 def render(request):
+    # These synthetic edges are explicit contact surfaces. The MT production
+    # path must not infer a collision plane from an arbitrary RGB photograph.
     if request.param == "cpu":
-        return lambda image, profile: aug._apply_image_postprocess(image, profile, random.Random(123))
+        def render_cpu(image, profile):
+            noisy = aug._apply_coarse_noise(image, profile, random.Random(123))
+            geometry = aug._rain_collision_geometry(image, aug._contour_detection_sensitivity(profile))
+            return aug._apply_rain_effect(noisy, profile, random.Random(123),
+                                          base_surface={"rain_collision_geometry": geometry})
+        return render_cpu
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("CUDA device unavailable")
 
     def render_cuda(image, profile):
-        out, backend = aug._apply_mt_scene_postprocess_cuda(image, profile, seed=123)
-        assert backend == "CUDA/Torch scene fastpath"
-        return out
+        noisy = aug._apply_mt_scene_coarse_noise_cuda(image, profile, torch, seed=123)
+        return aug._apply_mt_scene_rain_cuda(noisy, profile, torch, seed=123, collision_source=image)
     return render_cuda
 
 
-def test_cuda_eligibility_allows_collision_and_preserves_other_guards(monkeypatch):
+def test_cuda_eligibility_reserves_scene_fastpath_for_supported_night(monkeypatch):
     monkeypatch.setattr(aug, "is_cuda_available", lambda: True)
     profile = scene_profile()
+    assert not aug._mt_scene_cuda_fastpath_eligible(profile)
+    profile = replace(profile, night_strength=.6, rain_strength=0., rain_edge_mist_strength=0.)
     assert aug._mt_scene_cuda_fastpath_eligible(profile)
+    assert not aug._mt_scene_cuda_fastpath_eligible(replace(profile, rain_strength=.65))
     assert not aug._mt_scene_cuda_fastpath_eligible(replace(profile, task_target="char"))
     for field in ("tyndall_strength", "water_film_strength", "dark_relief_strength", "wet_reflection_strength"):
         assert not aug._mt_scene_cuda_fastpath_eligible(replace(profile, **{field: 0.5}))
@@ -119,11 +128,18 @@ def test_cpu_scene_and_debug_do_not_use_plate_symbol_geometry(monkeypatch):
     assert builder.call_count > 0
 
 
-def test_cpu_fallback_keeps_collisions(monkeypatch):
-    monkeypatch.setattr(aug, "is_cuda_available", lambda: False)
+@pytest.mark.parametrize("cuda_available", [False, True])
+def test_mt_photo_keeps_canonical_rain_without_inventing_depth(monkeypatch, cuda_available):
+    monkeypatch.setattr(aug, "is_cuda_available", lambda: cuda_available)
+    monkeypatch.setattr(aug, "_apply_mt_scene_rain_cuda", lambda *a, **k: pytest.fail("Legacy sampler"))
     image = scene_image()
     profile = scene_profile()
     out, backend = aug._apply_mt_scene_postprocess_cuda(image, profile, seed=123)
     off, _ = aug._apply_mt_scene_postprocess_cuda(image, replace(profile, rain_edge_mist_strength=0), seed=123)
     assert backend == "CPU/OpenCV/NumPy"
-    assert np.any(out != off)
+    assert np.array_equal(out, off)
+    assert not np.array_equal(out, image)
+    cpu, _ = aug._apply_mt_scene_postprocess_cuda(image, profile, seed=123, backend="cpu")
+    assert np.array_equal(out, cpu)
+    assert aug._effective_image_profile(profile).rain_edge_mist_strength == 0
+    assert aug._effective_image_profile(replace(profile, task_target="char")).rain_edge_mist_strength == .8

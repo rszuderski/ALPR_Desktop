@@ -334,7 +334,7 @@ def refresh_choices(host):
         host.compute_station_var.set("Lokalne")
 
 
-def build_selector(host, parent):
+def build_selector(host, parent, *, toolbar=False):
     box = ttk.Frame(parent, style="Panel.TFrame")
     box.pack(fill="x", pady=(0, 8))
     ttk.Label(box, text="Stanowisko", style="Panel.TLabel").grid(row=0, column=0, sticky="w", padx=(0, 6))
@@ -345,7 +345,8 @@ def build_selector(host, parent):
     host._compute_network_icon = icon
     ttk.Button(box, image=icon, command=lambda: open_manager(host.app), width=3).grid(row=0, column=2, padx=(4,0))
     host.device_var = getattr(host, "device_var", tk.StringVar(value="auto"))
-    ttk.Label(box, text="Urządzenie", style="Panel.TLabel").grid(row=1, column=0, sticky="w", pady=3)
+    device_label=ttk.Label(box, text="Urządzenie", style="Panel.TLabel")
+    device_label.grid(row=1, column=0, sticky="w", pady=3)
     host.device_combo = ttk.Combobox(box, textvariable=host.device_var, state="readonly", width=24)
     host.device_combo.grid(row=1, column=1, columnspan=2, sticky="ew", pady=3)
     host.compute_summary_var = tk.StringVar(value="Trening na tym komputerze. Worker nie jest wymagany.")
@@ -357,6 +358,28 @@ def build_selector(host, parent):
     host.device_combo.configure(values=host._get_available_devices())
     host.device_combo.bind("<<ComboboxSelected>>", lambda _: host._refresh_training_recommendation_table())
     host.compute_station_combo.bind("<<ComboboxSelected>>", lambda _: station_changed(host))
+    if toolbar:
+        from .form_scroll import FormScroll
+        box.pack_configure(pady=0)
+        box.columnconfigure(1,weight=0);box.columnconfigure(4,weight=0);box.columnconfigure(5,weight=1)
+        host.device_combo.configure(width=36)
+        device_label.grid_configure(row=0,column=3,padx=(20,8),pady=0)
+        host.device_combo.grid_configure(row=0,column=4,columnspan=1,pady=0)
+        label.grid_configure(row=1,column=0,columnspan=5,pady=(4,0))
+        def summary(*_):
+            if selected_node(host):label.grid()
+            else:label.grid_remove()
+        def fit(event):
+            if event.widget is not box:return
+            label.configure(wraplength=max(200,event.width-12))
+            compact=event.width<round(760*box.winfo_fpixels('1i')/96)
+            device_label.grid_configure(row=1 if compact else 0,column=0 if compact else 3,padx=(0,8) if compact else (20,8),pady=(6,0) if compact else 0)
+            host.device_combo.grid_configure(row=1 if compact else 0,column=1 if compact else 4,columnspan=2 if compact else 1,pady=(6,0) if compact else 0)
+            label.grid_configure(row=2 if compact else 1,columnspan=5)
+            summary()
+        host.compute_summary_var.trace_add('write',summary);box.bind('<Configure>',fit)
+        summary();FormScroll(box)
+        host.compute_selector_box=box
 
 
 def station_changed(host):

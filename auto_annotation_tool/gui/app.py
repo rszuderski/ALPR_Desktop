@@ -232,6 +232,8 @@ class AutoAnnotationApp:
             master=root,
             value=self._load_global_yolo_device_preference(),
         )
+        from ..desktop_device import attach
+        attach(self)
         self._global_yolo_devices_cache = self._initial_global_yolo_device_options()
         self._global_yolo_devices_cache_ready = False
         self._global_yolo_devices_scan_in_progress = False
@@ -577,23 +579,12 @@ class AutoAnnotationApp:
     def _scan_available_yolo_devices_sync(self, progress=None) -> list[str]:
         devices = [self._auto_device_label(), self._cpu_device_label()]
         profiles = []
+        from ..desktop_device import discover
         if progress:
-            progress("torch_import")
-        import torch
-
-        if progress:
-            progress("cuda_availability")
-        if torch.cuda.is_available():
-            if progress:
-                progress("cuda_properties")
-            for i in range(torch.cuda.device_count()):
-                name = torch.cuda.get_device_name(i)
-                devices.append(f"cuda:{i} ({name})")
-                try:
-                    memory = float(torch.cuda.get_device_properties(i).total_memory) / (1024 ** 3)
-                except Exception:
-                    memory = 0.0
-                profiles.append({"raw": f"cuda:{i}", "index": i, "name": name, "memory_gb": memory})
+            progress("device_inventory")
+        for i, (name, memory) in enumerate(discover()):
+            devices.append(f"cuda:{i} ({name})")
+            profiles.append({"raw": f"cuda:{i}", "index": i, "name": name, "memory_gb": memory})
         if progress:
             progress({"device_profiles": profiles})
         return self._normalize_global_yolo_device_options(devices)
@@ -727,10 +718,13 @@ class AutoAnnotationApp:
             normalized_current = self.normalize_global_yolo_device_choice(
                 restore_candidate, devices=self._global_yolo_devices_cache,
             )
+            if getattr(self, "_exclusive_operation", None):
+                # Discovery cannot redirect an in-flight job, including Auto.
+                normalized_current = current_before
             if current_before != normalized_current:
                 self.global_yolo_device_var.set(normalized_current)
                 self._save_global_yolo_device_preference(normalized_current)
-            elif saved_before.lower().startswith("cuda:") and normalized_current == self._auto_device_label():
+            elif not getattr(self, "_exclusive_operation", None) and saved_before.lower().startswith("cuda:") and normalized_current == self._auto_device_label():
                 self._save_global_yolo_device_preference(normalized_current)
 
             training_tab = getattr(self, "tabs", {}).get("training")
@@ -847,7 +841,7 @@ class AutoAnnotationApp:
         if current_lower.startswith("cuda:"):
             prefix = current.split()[0]
             for option in available:
-                if str(option or "").lower().startswith(prefix):
+                if str(option or "").lower().split()[0] == prefix.lower():
                     return option
             return fallback
 
@@ -875,6 +869,8 @@ class AutoAnnotationApp:
             pass
 
     def get_global_yolo_device_choice(self) -> str:
+        if getattr(self, "_exclusive_operation", None):
+            return self.global_yolo_device_var.get()
         normalized = self.normalize_global_yolo_device_choice()
         try:
             if self.global_yolo_device_var.get() != normalized:
@@ -885,6 +881,10 @@ class AutoAnnotationApp:
 
     def set_global_yolo_device_choice(self, value: str, *, persist: bool = True):
         normalized = self.normalize_global_yolo_device_choice(value)
+        if getattr(self, "_exclusive_operation", None) and normalized != self.global_yolo_device_var.get():
+            from .z4_pz1_copy import GPU_IN_USE
+            self.update_status(GPU_IN_USE, "warning")
+            return False
         try:
             self.global_yolo_device_var.set(normalized)
         except Exception:
@@ -2490,7 +2490,7 @@ class AutoAnnotationApp:
 
     def _refresh_processing_state(self):
         with self._processing_state_lock:
-            processing = bool(self._manual_processing or self._exclusive_operation)
+            processing = bool(self._manual_processing or self._exclusive_operation or getattr(self, "_remote_operation", None))
             self.is_processing = processing
 
         def update():
@@ -2512,24 +2512,26 @@ class AutoAnnotationApp:
             active = dict(self._exclusive_operation or {})
         return str(active.get("label") or "").strip()
 
-    def try_begin_exclusive_operation(self, owner: str, label: str) -> tuple[bool, str]:
+    def try_begin_exclusive_operation(self, owner: str, label: str, *, remote=False) -> tuple[bool, str]:
         owner_key = str(owner or "").strip()
         label_text = str(label or "").strip() or owner_key or "operacja"
         denial_message = ""
         started = False
 
         with self._processing_state_lock:
-            active = dict(self._exclusive_operation or {})
+            slot = "_remote_operation" if remote else "_exclusive_operation"
+            active = dict(getattr(self, slot, None) or {})
             active_owner = str(active.get("owner") or "").strip()
             active_label = str(active.get("label") or "").strip()
 
             if active_owner:
                 denial_message = (
-                    f"W aplikacji trwa juz: {active_label or 'inna operacja'}.\n\n"
-                    f"Poczekaj na jej zakonczenie, zanim uruchomisz: {label_text}."
+                    f"W aplikacji trwa już operacja „{active_label or 'inna operacja'}”.\n\n"
+                    f"Poczekaj na jej zakończenie, zanim uruchomisz „{label_text}”."
                 )
             else:
-                self._exclusive_operation = {"owner": owner_key, "label": label_text}
+                setattr(self, slot, {"owner": owner_key, "label": label_text,
+                                    "device": "remote" if remote else getattr(self, "_compute_device", "Auto")})
                 started = not active_owner
 
         if denial_message:
@@ -2560,11 +2562,12 @@ class AutoAnnotationApp:
         owner_key = str(owner or "").strip()
         finished_label = ""
         with self._processing_state_lock:
-            active = dict(self._exclusive_operation or {})
+            slot = "_remote_operation" if (getattr(self, "_remote_operation", None) or {}).get("owner") == owner_key else "_exclusive_operation"
+            active = dict(getattr(self, slot, None) or {})
             active_owner = str(active.get("owner") or "").strip()
             if active_owner and active_owner == owner_key:
                 finished_label = str(active.get("label") or "").strip()
-                self._exclusive_operation = None
+                setattr(self, slot, None)
         self._refresh_processing_state()
         if finished_label:
             try:

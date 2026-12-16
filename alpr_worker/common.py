@@ -161,6 +161,10 @@ def runtime_signature():
     files += sorted((root / "auto_annotation_tool/synthetic_plates").glob("*.py"))
     files += sorted((root / "auto_annotation_tool/synthetic_plates/assets").glob("*.json"))
     files += [root / "auto_annotation_tool" / name for name in ("config.py", "utils.py", "validators.py")]
+    files += [root / "auto_annotation_tool" / name for name in (
+        "ranking/mz_whole_plate_evaluation.py", "ranking/mobile_human_review.py",
+        "character_recognition/reading_order.py", "registration_text.py",
+        "rectification/plate_rectifier.py")]
     files += sorted((root / "alpr_worker").glob("*.py"))
     # Git's Windows checkout policy may change BOM/CRLF without changing
     # Python source semantics. Compare canonical UTF-8 source, not that policy.

@@ -102,6 +102,8 @@ class Worker:
 
     def check(self, job):
         validate(job)
+        from .dynamic_mz import validate_capability
+        validate_capability(job,self.capabilities())
         differences = compatibility(job["requirements"], self.capabilities())
         if differences:
             raise ValueError("Stanowiska wymagają zgodnego runtime: " + "; ".join(differences))
@@ -121,6 +123,9 @@ class Worker:
         view = self.root / "datasets" / job["dataset"]["sha256"] / ".verified.json"
         view_budget = 0 if view.is_file() else sum(r["size"] for r in job["dataset"]["files"])
         reserve = max(512 * CHUNK, int(job["model"]["size"]) * (6 + int(job["parameters"]["epochs"]) // 10))
+        if job.get('dynamic_mz'):
+            reserve+=sum(r['size'] for r in job['dataset']['files'])+sum(r['size'] for r in job['dynamic_mz']['resume_files'])
+            reserve+=int(job['model']['size'])*12*int(job['parameters']['epochs'])
         free = shutil.disk_usage(self.root).free
         if free < missing + view_budget + reserve:
             raise ValueError("Brakuje miejsca na brakujące zasoby, niezależny dataset i checkpointy.")
@@ -190,11 +195,16 @@ class Worker:
             resume = checkpoint_path(resume, job["resume"])
         history = directory / "history"
         output = history / job["run"]["id"]
+        if job.get('dynamic_mz'):
+            from .dynamic_mz import restore_bundle
+            restored=restore_bundle(job,self.store,output)
+            if restored:resume=restored
         run = dict(job["run"], status="pending", output_dir=str(output), dataset_path=str(dataset), base_model=str(model),
             execution=dict(schema="alpr.execution.v1", job_id=job["job_id"], context=job["context"], contract_sha256=job["contract_sha256"], mode="worker"))
         native = dict(job["parameters"], history_dir=str(history), run_id=run["id"], model_file=str(model),
             dataset_path=str(dataset), resume_from=str(resume or ""), event_file=str(directory / "events.jsonl"),
             control_file=str(directory / "control.json"), resource_interval_s=2.0)
+        if job.get('dynamic_mz'):native['dynamic_mz_source_proof']=job['dynamic_mz']['source_proof']
         atomic_json(directory / "run.json", run)
         atomic_json(directory / "native.json", native)
         atomic_json(directory / "control.json", dict(stop=False, pause=False))
@@ -235,6 +245,8 @@ class Worker:
         run_root = directory / "history" / state["run_id"]
         for path in sorted(run_root.rglob("*")) if run_root.exists() else []:
             if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(run_root):
+                from .dynamic_mz import derived
+                if derived(path.relative_to(run_root).as_posix()):continue
                 files.append(dict(path="run/" + path.relative_to(run_root).as_posix(), sha256=sha256(path), size=path.stat().st_size))
         for name in ("history/training_history.json", "stdout.log", "events.jsonl", "contract.json", "exit.json", "dataset/data.yaml"):
             path = directory / name

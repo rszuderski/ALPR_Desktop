@@ -131,11 +131,16 @@ class CharacterClassDistribution:
             "layout": self.layout,
             "diagnostic_split": self.diagnostic_split,
             "summary": dict(self.summary),
-            "classes": [row.to_dict() for row in self.classes],
+            "classes": self.csv_rows(),
         }
 
     def csv_rows(self) -> list[dict[str, Any]]:
-        return [row.to_dict() for row in self.classes]
+        rows=[row.to_dict() for row in self.classes]
+        if self.summary.get('scope')=='active_train_only':
+            for row in rows:
+                for key in list(row):
+                    if key.startswith(('val_','test_','unique_')) or key=='total_count':row[key]=None
+        return rows
 
 
 @dataclass(frozen=True)
@@ -526,6 +531,33 @@ def analyze_character_class_distribution(
     return distribution
 
 
+def analyze_synthetic_train_population(dataset_root=None):
+    """PZ1 B/C projection: no raw originals and no evaluation-label reads."""
+    from .pz1_protocol import real_train_origins
+    from .pz1_unified_plan import _label_counts
+    from ..synthetic_plates.grammar import ALPHABET
+    from collections import Counter
+    counts=Counter();parents=Counter();files=0
+    if dataset_root is not None:
+        root=Path(dataset_root)
+        for image,origin in real_train_origins(root).items():
+            if origin not in ('original','real_augmentation','procedural'):continue
+            label=root/'labels/train'/(Path(image).stem+'.txt')
+            values=_label_counts(label);files+=1
+            (parents if origin=='original' else counts).update(values)
+    classes=[]
+    for i,c in enumerate(ALPHABET):
+        classes.append(CharacterClassDistributionRow(i,c,train_count=counts[c],total_count=counts[c],
+            train_share=counts[c]/sum(counts.values()) if counts else 0,
+            status='OK' if counts[c] else 'CRITICAL',count_status='OK' if counts[c] else 'CRITICAL',
+            origin_breakdown={'train':{'synthetic':dict(occurrences=counts[c],samples=None,known_source_photographs=None)}}))
+    return CharacterClassDistribution(schema=CHARACTER_CLASS_DISTRIBUTION_SCHEMA,dataset_root=str(dataset_root or ''),dataset_yaml='',
+        generated_at=datetime.now().isoformat(),alphabet=ALPHABET,layout='synthetic_plan',diagnostic_split='train',classes=classes,
+        summary=dict(scope='active_train_only',total_labels=sum(counts.values()),total_labels_all_splits=None,files_read=files,
+            zero_classes=[c for c in ALPHABET if not counts[c]],available_real_parent_histogram={c:parents[c] for c in ALPHABET},
+            class_map=dict(ok=True,status='OK'),warnings=['TRAIN bez surowych oryginałów. VAL/TEST nie uczestniczą w histogramie ani w celach.']))
+
+
 def plan_character_train_augmentation(
     dataset_root: Path | str,
     *,
@@ -535,6 +567,8 @@ def plan_character_train_augmentation(
     target_count_by_symbol: Mapping[str, int] | None = None,
     extra_count_by_symbol: Mapping[str, int] | None = None,
     respect_existing_augmented_variants: bool = True,
+    max_planned_images: int | None = None,
+    allowed_source_images: list[str] | None = None,
 ) -> CharacterBalancePlan:
     """Build a train-only MZ representation plan.
 
@@ -544,6 +578,7 @@ def plan_character_train_augmentation(
     """
 
     root, _yaml_path = _normalize_dataset_root(dataset_root)
+    allowed={(root/rel).resolve() for rel in allowed_source_images} if allowed_source_images is not None else None
     distribution = analyze_character_class_distribution(root, target_ratio=target_ratio)
     target_ratio = float(distribution.summary.get("balance_target_ratio", target_ratio) or 0.50)
     resolved_target_count = int(distribution.summary.get("target_class_count", 0) or 0)
@@ -606,6 +641,7 @@ def plan_character_train_augmentation(
             if priority <= 0:
                 continue
             image_path = _resolve_image_for_label(root, label_path)
+            if allowed is not None and (image_path is None or Path(image_path).resolve() not in allowed):continue
             candidate = CharacterBalanceAugmentationCandidate(
                 source_key=source_key,
                 label_path=str(label_path),
@@ -645,6 +681,7 @@ def plan_character_train_augmentation(
         source_candidates,
         existing_augmented_by_source=existing_augmented_by_source,
         max_augmented_variants_per_source=max_per_source,
+        max_planned_images=max_planned_images,
     )
     planned_candidates: list[CharacterBalanceAugmentationCandidate] = []
     for candidate in source_candidates:
@@ -1278,6 +1315,7 @@ def _allocate_character_representation_plan(
     *,
     existing_augmented_by_source: Mapping[str, int],
     max_augmented_variants_per_source: int,
+    max_planned_images: int | None = None,
 ) -> tuple[dict[str, int], dict[str, int]]:
     remaining = {
         str(symbol): max(0, int(value or 0))
@@ -1310,7 +1348,10 @@ def _allocate_character_representation_plan(
         existing = max(0, int(existing_augmented_by_source.get(source_key, 0) or 0))
         candidate_rows.append((source_key, existing, symbol_counts))
 
-    while any(int(value or 0) > 0 for value in remaining.values()):
+    if max_planned_images is not None and (type(max_planned_images) is not int or max_planned_images<0):
+        raise ValueError('Nieprawidłowy limit obrazów realnej augmentacji.')
+    allocated=0
+    while (max_planned_images is None or allocated<max_planned_images) and any(int(value or 0) > 0 for value in remaining.values()):
         best_key = ""
         best_score: tuple[int, int, str] | None = None
         best_gain = 0
@@ -1339,6 +1380,7 @@ def _allocate_character_representation_plan(
         if not best_key or best_gain <= 0:
             break
         planned[best_key] = int(planned.get(best_key, 0) or 0) + 1
+        allocated+=1
         for symbol, count in dict(best_counts or {}).items():
             if symbol in remaining:
                 remaining[symbol] = max(0, int(remaining.get(symbol, 0) or 0) - int(count or 0))

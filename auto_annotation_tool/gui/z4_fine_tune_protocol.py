@@ -107,6 +107,10 @@ def refresh_visibility(host):
         fold.header.configure(bg=palette.get('panel_alt','#2d2d30'),fg=palette.get('fg','#eeeeee'),highlightbackground=palette.get('panel_alt','#2d2d30'))
         fold.body.configure(bg=palette.get('panel','#252526'))
     refresh_augmentation_summary(host)
+    from .z4_dynamic_mz import refresh as refresh_dynamic_mz
+    refresh_dynamic_mz(host)
+    from .z4_training_design import refresh
+    refresh(host)
 
 
 def refresh_monitor(host):
@@ -121,6 +125,8 @@ def refresh_monitor(host):
         if not getattr(host,'_training_monitor_was_visible',False):fold.opened=True;fold._sync()
     else:fold.pack_forget()
     host._training_monitor_was_visible=visible
+    from .z4_training_design import refresh
+    refresh(host)
     for name in ('btn_pause_train','btn_stop_train'):
         button=getattr(host,name,None)
         if button is not None:
@@ -142,6 +148,14 @@ def refresh_monitor(host):
                 text+='\nOptymalizator runtime: '+optimizer['type']+'; LR grup: '+', '.join(str(g.get('lr','N/D')) for g in optimizer.get('groups',[]))
         if snapshot.get('deviation_reason'):
             text+='\n'+snapshot['deviation_reason']
+        dynamic=snapshot.get('dynamic_mz') or {}
+        if dynamic:
+            text+=f'\nTRAIN: {dynamic.get("current_images","—")} obrazów · w tym dodane podczas treningu: {dynamic.get("added_images","—")}.'
+            if dynamic.get('evaluation_domain')=='synthetic':text+=' VAL syntetyczny (protokół C).'
+            last=dynamic.get('last_decision') or {}
+            if last and not last.get('added_images'):
+                from .z4_dynamic_mz_copy import REASONS
+                text+=f'\nPo {last["epoch"]}. epoce: '+REASONS.get(last.get('reason'),'Brak zapisu przyczyny.')
         label.configure(text=text)
 
 
@@ -164,7 +178,11 @@ def request_protocol(host, *, fine_tune=False):
     values=collect(host)
     changed=any(getattr(host,f'ft_{key}_var').get()!=value for key,value in DEFAULTS.items())
     # Keep ordinary memory/optimizer defaults, but never omit online augmentation.
-    return {**(values if fine_tune or changed else {}), **recipe}
+    result={**(values if fine_tune or changed else {}), **recipe}
+    from .z4_dynamic_mz import collect as collect_dynamic_mz
+    dynamic=collect_dynamic_mz(host)
+    if dynamic:result.update(dynamic_mz=dynamic,ui_fine_tune_protocol=True,memory_policy='fixed',ram_safe_enabled=False)
+    return result
 
 
 def augmentation_variable_name(key):

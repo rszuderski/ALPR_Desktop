@@ -1,0 +1,5246 @@
+{
+  "source": "ALPR Desktop · procedural generator · own synthetic examples",
+  "version": "pl_plate_surface_v2",
+  "backend": {
+    "kind": "gpu",
+    "name": "NVIDIA GeForce GTX 1650 Ti/PCIe/SSE2",
+    "vendor": "NVIDIA Corporation",
+    "version": "pl_opengl_v1",
+    "api": "3.3.0 NVIDIA 616.92",
+    "library": "5.12.0",
+    "mask_sampling": "per-character coverage; never class IDs",
+    "effects": "CPU native material + OpenGL rain optics and geometry",
+    "dependencies": {
+      "moderngl": "5.12.0",
+      "glcontext": "3.0.0",
+      "mapbox-earcut": "2.0.0"
+    }
+  },
+  "base": {
+    "registration": "SBI8K88",
+    "style": "ordinary",
+    "geometry": "car_single",
+    "seed": 31,
+    "supersampling": 2
+  },
+  "effect_seed": 91,
+  "profiles": {
+    "negative": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "bend_mm": -21
+    },
+    "bend": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "bend_mm": 21
+    },
+    "rim": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "traffic_headlight_strength": 0.4,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "light_normal_strength": 0.2,
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "rim_mm": 2.2,
+      "gloss": 59
+    },
+    "rim_right": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "traffic_headlight_strength": 0.4,
+      "traffic_headlight_source_world_x": 1.2,
+      "traffic_headlight_source_world_y": 0.5,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "light_normal_strength": 0.2,
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "rim_mm": 2.2,
+      "gloss": 59
+    },
+    "white": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "rim_mm": 2.0,
+      "strap_count": 1,
+      "strap_material": "translucent",
+      "strap_x": 57.03125,
+      "strap_width": 10,
+      "strap_angle": 4
+    },
+    "black": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "rim_mm": 2.0,
+      "strap_count": 1,
+      "strap_x": 57.03125,
+      "strap_width": 10,
+      "strap_angle": 4
+    },
+    "damage": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "rim_mm": 2,
+      "fold_mm": 10,
+      "dent_mm": 6,
+      "ripple_mm": 2,
+      "rim_damage": 89,
+      "scratches": 70,
+      "wear": 60
+    },
+    "mud_thin": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "mud_mm": 0.4,
+      "mud_cover": 45
+    },
+    "mud": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "mud_mm": 7,
+      "mud_cover": 45
+    },
+    "mud_wet": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "mud_mm": 7,
+      "mud_cover": 45,
+      "mud_water": 100
+    },
+    "wet": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "traffic_headlight_strength": 0.4,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "light_normal_strength": 0.2,
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "wet_plate": 85
+    },
+    "plate_snow": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "plate_snow": 44
+    },
+    "slush": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "slush": 43
+    },
+    "plate_ice": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "plate_ice": 74
+    },
+    "plate_frost": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "plate_frost": 62
+    },
+    "drops": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "camera_drops": 66
+    },
+    "moved": {
+      "geometry_scale": 0.75,
+      "geometry_translate_x": 0.09,
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "camera_drops": 66
+    },
+    "camera_snow": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "camera_snow": 49
+    },
+    "camera_ice": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "camera_ice": 71
+    },
+    "camera_frost": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "camera_frost": 55
+    },
+    "grille": {
+      "mz_work_area_mode": "original",
+      "night_light_strength": 0.0,
+      "traffic_headlight_strength": 0.4,
+      "dark_relief_strength": 0.5,
+      "relief_profile_curve": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.018,
+          0.02
+        ],
+        [
+          0.046,
+          0.96
+        ],
+        [
+          0.145,
+          0.98
+        ],
+        [
+          0.33,
+          1.0
+        ],
+        [
+          0.67,
+          1.0
+        ],
+        [
+          0.855,
+          0.98
+        ],
+        [
+          0.954,
+          0.96
+        ],
+        [
+          0.982,
+          0.02
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "light_normal_strength": 0.2,
+      "randomness_mode": "fixed",
+      "seed": 24,
+      "bend_mm": 20,
+      "vertical_mm": -2,
+      "asymmetry": 65,
+      "rim_mm": 2,
+      "gloss": 60
+    },
+    "rain_plain": {
+      "mz_work_area_mode": "original",
+      "mz_geometry_on_crop": true,
+      "rain_strength": 0.7,
+      "rain_drop_size_min": 0.24,
+      "rain_drop_size_max": 0.48,
+      "rain_alpha": 0.75,
+      "tyndall_strength": 0.0,
+      "night_light_strength": 0.0,
+      "traffic_headlight_strength": 0.6,
+      "dirt_flow_stickiness": 0.5,
+      "dirt_flow_wind_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "light_normal_strength": 0.36,
+      "randomness_mode": "fixed",
+      "seed": 73,
+      "task_target": "char",
+      "manual_randomness": {
+        "schema": "augmentation_manual_randomness_v1",
+        "target": "char",
+        "groups": {
+          "geometry": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "rotation_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "translate_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "scale_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_scale": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_translate_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_translate_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "perspective_horizontal": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "perspective_vertical": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "detail_scale": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "color": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "brightness_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "contrast_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "saturation_limit": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "weather": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "rain_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_drop_size_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_drop_size_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_alpha": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_vector_field_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_vortex_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_lens_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_edge_mist_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_edge_mist_radius": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "tyndall_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "illumination": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "night_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_light_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_light_warmth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "scene_camera_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "relief_bounce_depth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "relief_bounce_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_1_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_1_source_radius": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_depth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_skew": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "material": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "water_film_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_unevenness": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_lens_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_contour_response": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_gloss_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_gradient_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_glare_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_curve_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "relief": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "dark_relief_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "dirt": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "wet_mud_gloss_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_points": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_mass_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_mass_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_trail_length": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_humidity": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_stickiness_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_stickiness_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_opacity_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_opacity_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_air_angle": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_wind_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "vehicle_speed": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "sensor": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "blur_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "noise_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "noise_grain_size": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_iso_noise_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_bloom_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "flare_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overexposure_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          }
+        }
+      }
+    },
+    "rain_lens": {
+      "mz_work_area_mode": "original",
+      "mz_geometry_on_crop": true,
+      "rain_strength": 0.7,
+      "rain_drop_size_min": 0.24,
+      "rain_drop_size_max": 0.48,
+      "rain_alpha": 0.75,
+      "rain_lens_strength": 1.0,
+      "tyndall_strength": 0.0,
+      "night_light_strength": 0.0,
+      "traffic_headlight_strength": 0.6,
+      "dirt_flow_stickiness": 0.5,
+      "dirt_flow_wind_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "light_normal_strength": 0.36,
+      "randomness_mode": "fixed",
+      "seed": 73,
+      "task_target": "char",
+      "manual_randomness": {
+        "schema": "augmentation_manual_randomness_v1",
+        "target": "char",
+        "groups": {
+          "geometry": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "rotation_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "translate_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "scale_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_scale": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_translate_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_translate_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "perspective_horizontal": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "perspective_vertical": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "detail_scale": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "color": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "brightness_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "contrast_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "saturation_limit": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "weather": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "rain_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_drop_size_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_drop_size_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_alpha": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_vector_field_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_vortex_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_lens_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_edge_mist_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_edge_mist_radius": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "tyndall_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "illumination": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "night_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_light_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_light_warmth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "scene_camera_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "relief_bounce_depth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "relief_bounce_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_1_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_1_source_radius": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_depth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_skew": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "material": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "water_film_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_unevenness": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_lens_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_contour_response": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_gloss_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_gradient_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_glare_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_curve_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "relief": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "dark_relief_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "dirt": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "wet_mud_gloss_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_points": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_mass_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_mass_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_trail_length": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_humidity": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_stickiness_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_stickiness_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_opacity_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_opacity_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_air_angle": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_wind_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "vehicle_speed": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "sensor": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "blur_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "noise_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "noise_grain_size": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_iso_noise_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_bloom_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "flare_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overexposure_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          }
+        }
+      }
+    },
+    "faint": {
+      "mz_work_area_mode": "original",
+      "mz_geometry_on_crop": true,
+      "rain_strength": 0.7,
+      "rain_drop_size_min": 0.24,
+      "rain_drop_size_max": 0.48,
+      "rain_alpha": 0.12,
+      "tyndall_strength": 0.0,
+      "night_light_strength": 0.0,
+      "traffic_headlight_strength": 0.6,
+      "dirt_flow_stickiness": 0.5,
+      "dirt_flow_wind_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "light_normal_strength": 0.36,
+      "randomness_mode": "fixed",
+      "seed": 73,
+      "task_target": "char",
+      "manual_randomness": {
+        "schema": "augmentation_manual_randomness_v1",
+        "target": "char",
+        "groups": {
+          "geometry": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "rotation_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "translate_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "scale_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_scale": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_translate_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_translate_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "perspective_horizontal": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "perspective_vertical": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "detail_scale": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "color": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "brightness_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "contrast_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "saturation_limit": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "weather": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "rain_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_drop_size_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_drop_size_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_alpha": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_vector_field_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_vortex_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_lens_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_edge_mist_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_edge_mist_radius": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "tyndall_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "illumination": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "night_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_light_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_light_warmth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "scene_camera_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "relief_bounce_depth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "relief_bounce_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_1_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_1_source_radius": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_depth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_skew": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "material": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "water_film_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_unevenness": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_lens_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_contour_response": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_gloss_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_gradient_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_glare_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_curve_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "relief": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "dark_relief_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "dirt": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "wet_mud_gloss_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_points": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_mass_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_mass_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_trail_length": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_humidity": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_stickiness_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_stickiness_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_opacity_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_opacity_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_air_angle": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_wind_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "vehicle_speed": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "sensor": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "blur_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "noise_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "noise_grain_size": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_iso_noise_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_bloom_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "flare_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overexposure_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          }
+        }
+      }
+    },
+    "tyndall0": {
+      "mz_work_area_mode": "original",
+      "mz_geometry_on_crop": true,
+      "rain_strength": 0.7,
+      "rain_drop_size_min": 0.24,
+      "rain_drop_size_max": 0.48,
+      "rain_alpha": 0.75,
+      "rain_lens_strength": 0.42,
+      "tyndall_strength": 0.0,
+      "night_light_strength": 0.0,
+      "traffic_headlight_strength": 0.6,
+      "dirt_flow_stickiness": 0.5,
+      "dirt_flow_wind_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "light_normal_strength": 0.36,
+      "randomness_mode": "fixed",
+      "seed": 73,
+      "task_target": "char",
+      "manual_randomness": {
+        "schema": "augmentation_manual_randomness_v1",
+        "target": "char",
+        "groups": {
+          "geometry": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "rotation_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "translate_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "scale_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_scale": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_translate_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_translate_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "perspective_horizontal": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "perspective_vertical": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "detail_scale": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "color": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "brightness_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "contrast_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "saturation_limit": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "weather": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "rain_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_drop_size_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_drop_size_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_alpha": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_vector_field_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_vortex_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_lens_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_edge_mist_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_edge_mist_radius": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "tyndall_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "illumination": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "night_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_light_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_light_warmth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "scene_camera_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "relief_bounce_depth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "relief_bounce_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_1_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_1_source_radius": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_depth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_skew": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "material": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "water_film_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_unevenness": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_lens_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_contour_response": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_gloss_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_gradient_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_glare_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_curve_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "relief": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "dark_relief_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "dirt": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "wet_mud_gloss_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_points": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_mass_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_mass_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_trail_length": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_humidity": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_stickiness_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_stickiness_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_opacity_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_opacity_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_air_angle": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_wind_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "vehicle_speed": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "sensor": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "blur_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "noise_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "noise_grain_size": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_iso_noise_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_bloom_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "flare_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overexposure_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          }
+        }
+      }
+    },
+    "tyndall1": {
+      "mz_work_area_mode": "original",
+      "mz_geometry_on_crop": true,
+      "rain_strength": 0.7,
+      "rain_drop_size_min": 0.24,
+      "rain_drop_size_max": 0.48,
+      "rain_alpha": 0.75,
+      "rain_lens_strength": 0.42,
+      "tyndall_strength": 1.0,
+      "night_light_strength": 0.0,
+      "traffic_headlight_strength": 0.6,
+      "dirt_flow_stickiness": 0.5,
+      "dirt_flow_wind_strength": 0.0,
+      "dark_relief_strength": 0.0,
+      "light_normal_strength": 0.36,
+      "randomness_mode": "fixed",
+      "seed": 73,
+      "task_target": "char",
+      "manual_randomness": {
+        "schema": "augmentation_manual_randomness_v1",
+        "target": "char",
+        "groups": {
+          "geometry": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "rotation_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "translate_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "scale_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_scale": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_translate_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "geometry_translate_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "perspective_horizontal": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "perspective_vertical": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "detail_scale": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "color": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "brightness_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "contrast_limit": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "saturation_limit": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "weather": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "rain_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_drop_size_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_drop_size_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_alpha": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_vector_field_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_vortex_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_lens_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_edge_mist_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "rain_edge_mist_radius": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "tyndall_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "illumination": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "night_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_light_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_light_warmth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "scene_camera_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "relief_bounce_depth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "relief_bounce_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_1_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_1_source_radius": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_2_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_x": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_y": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_source_world_z": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "traffic_headlight_3_cone": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_depth": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overhang_shadow_skew": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "material": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "water_film_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_unevenness": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_lens_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_contour_response": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "water_film_gloss_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_gradient_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_glare_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "plate_reflect_curve_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "relief": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "dark_relief_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "dirt": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "wet_mud_gloss_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_points": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_mass_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_mass_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_trail_length": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_humidity": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_stickiness_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_stickiness_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_opacity_min": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_opacity_max": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_air_angle": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "dirt_flow_wind_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "vehicle_speed": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          },
+          "sensor": {
+            "enabled": false,
+            "amount": 0.0,
+            "fields": {
+              "blur_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "noise_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "noise_grain_size": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_iso_noise_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "night_bloom_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "flare_strength": {
+                "enabled": false,
+                "amount": 0.0
+              },
+              "overexposure_strength": {
+                "enabled": false,
+                "amount": 0.0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "images": {
+    "base.png": "50a4f6bfa2cde7faa878f26df88a2ba011dcccaf0d56224956f10613fe533935",
+    "negative.png": "04f487a1ba9a7aa0f8c158ba60977f51d2469500bc69ede8ddb0aff53f77cc8e",
+    "bend.png": "101eaf5ed8b0b4c0dc2f4b9c94c09443f7ba5b2f7f4979cfe37d8bac45643501",
+    "rim.png": "48f34628d8c32dfbd72f941ae48f2367a10a93565058bce17368b5db45493e23",
+    "rim_right.png": "bcffd45db5c816869d78f8afa701bd29a890ef472b3ac3cf73bd8c9f04018a72",
+    "white.png": "b3be67b55f64555d8530eb7c2023166a119d7b3a973125b9f1cdcd3674050cd0",
+    "black.png": "9fcc86d5e0ab359682f239efecc8524f942b8d789bdf8573cc8ccc99fd74281f",
+    "damage.png": "4cffb3460c6d18f77f2d4dba18febbe40217f6255f8b9be558cf42ff818051f1",
+    "mud_thin.png": "74c37ea463ac1f088d83150da0db5b2a485f7d2038d421f08b545fbfb1d73eb1",
+    "mud.png": "4d048241ee74b0baec105d4ae46e497e73248d12b9abf28b0592ed4a0ccea215",
+    "mud_wet.png": "23562dd2435f62f7d27dee88e3fa538a2b922f740d96e1fdc7a70a51f738b21f",
+    "wet.png": "044ec9df2f86c128c9d6450daf8503c3e11fdcebf33ee878e03bab65efacc798",
+    "plate_snow.png": "e6426befd31a682a2ba49767a7597dd96c70a9870c3ff08d60db2e8c20b6285b",
+    "slush.png": "9c013dc53b61b363b624c3f88eee2b3d886725a7c2b21711488ff29874aba7c6",
+    "plate_ice.png": "c4eed54cf2691f3a0b90a2e53380d4152f606e4004ce7836dc1eb8447d738b77",
+    "plate_frost.png": "074a2645a138477a86909ffb5c7ad8d0883b0b315a7f06f7486bcfb2ab0178da",
+    "drops.png": "de09295f5b1fc933320e85c9f0a07bb5f98724f5c14a33cd6079b172456d360e",
+    "moved.png": "60ed684f67cc1a580b70db966d1380d67aa93b645c5c298e596f254a429c7bf0",
+    "camera_snow.png": "1e4fc15643c6965afd4575c5422ae438ef2a2b4a82da214f2172739292d26bb8",
+    "camera_ice.png": "88d63aead26c7d98149095bd387689b22abcf5bc6568d39e4c728e977c582c5d",
+    "camera_frost.png": "54d7dd20e9d7aeda7f17630c4114e36b18a3fc67500a4a0bff7c9190cf8a33ed",
+    "grille.png": "3fc81091bafa2b086c50ce08fea011cdb6fa5307f844d6859b2f7a52006bf457",
+    "rain_plain.png": "100f138ed531bec674d1e6e105f726a5175386d2906d312f82b2fc00179ed4db",
+    "rain_lens.png": "1828fc9235fecbbd19e6def05632afe270c615dfa989db3cb05fb08092ed4c82",
+    "faint.png": "3fe65d5b4b2174773eee6540c436e599bf65736789c1409519618d5daf522430",
+    "tyndall0.png": "5fb6d4cf2559c263ee1c5c82264e959c044618d19ce3fa790515333f7d6ecf24",
+    "tyndall1.png": "a20b8b00e639572c8f549ffb8f49805597e8e0cc50d462d48d73e6c959fe843e",
+    "black_opaque.png": "ed5266346f756f54165e7b1d449ce4101b78fc847211627c3854334d0e51dcfb",
+    "white_attenuation.png": "2210a891c795a4a76435b24429f20f8a6c17bf9f59c6479881ad0bc0a36147e5"
+  },
+  "sections": {
+    "bend": [
+      [
+        -258.866,
+        0.0
+      ],
+      [
+        -258.372,
+        0.081
+      ],
+      [
+        -257.879,
+        0.161
+      ],
+      [
+        -257.385,
+        0.241
+      ],
+      [
+        -256.892,
+        0.321
+      ],
+      [
+        -256.398,
+        0.401
+      ],
+      [
+        -255.905,
+        0.481
+      ],
+      [
+        -254.917,
+        0.64
+      ],
+      [
+        -253.93,
+        0.798
+      ],
+      [
+        -252.942,
+        0.956
+      ],
+      [
+        -250.967,
+        1.27
+      ],
+      [
+        -250.844,
+        1.289
+      ],
+      [
+        -248.992,
+        1.581
+      ],
+      [
+        -247.016,
+        1.89
+      ],
+      [
+        -242.815,
+        2.538
+      ],
+      [
+        -234.781,
+        3.746
+      ],
+      [
+        -226.74,
+        4.914
+      ],
+      [
+        -218.693,
+        6.04
+      ],
+      [
+        -210.641,
+        7.126
+      ],
+      [
+        -202.584,
+        8.172
+      ],
+      [
+        -194.521,
+        9.176
+      ],
+      [
+        -186.454,
+        10.14
+      ],
+      [
+        -178.381,
+        11.063
+      ],
+      [
+        -170.304,
+        11.945
+      ],
+      [
+        -162.223,
+        12.786
+      ],
+      [
+        -154.137,
+        13.586
+      ],
+      [
+        -146.048,
+        14.346
+      ],
+      [
+        -137.955,
+        15.064
+      ],
+      [
+        -129.858,
+        15.741
+      ],
+      [
+        -121.758,
+        16.378
+      ],
+      [
+        -113.655,
+        16.973
+      ],
+      [
+        -105.549,
+        17.528
+      ],
+      [
+        -97.44,
+        18.041
+      ],
+      [
+        -89.329,
+        18.514
+      ],
+      [
+        -81.215,
+        18.945
+      ],
+      [
+        -73.1,
+        19.336
+      ],
+      [
+        -64.982,
+        19.685
+      ],
+      [
+        -56.863,
+        19.993
+      ],
+      [
+        -48.743,
+        20.26
+      ],
+      [
+        -40.621,
+        20.486
+      ],
+      [
+        -32.498,
+        20.671
+      ],
+      [
+        -24.374,
+        20.815
+      ],
+      [
+        -16.25,
+        20.918
+      ],
+      [
+        -8.125,
+        20.979
+      ],
+      [
+        0.0,
+        21.0
+      ],
+      [
+        8.125,
+        20.979
+      ],
+      [
+        16.25,
+        20.918
+      ],
+      [
+        24.374,
+        20.815
+      ],
+      [
+        32.498,
+        20.671
+      ],
+      [
+        40.621,
+        20.486
+      ],
+      [
+        48.743,
+        20.26
+      ],
+      [
+        56.863,
+        19.993
+      ],
+      [
+        64.982,
+        19.685
+      ],
+      [
+        73.1,
+        19.336
+      ],
+      [
+        81.215,
+        18.945
+      ],
+      [
+        89.329,
+        18.514
+      ],
+      [
+        97.44,
+        18.041
+      ],
+      [
+        105.549,
+        17.528
+      ],
+      [
+        113.655,
+        16.973
+      ],
+      [
+        121.758,
+        16.378
+      ],
+      [
+        129.858,
+        15.741
+      ],
+      [
+        137.955,
+        15.064
+      ],
+      [
+        146.048,
+        14.346
+      ],
+      [
+        154.137,
+        13.586
+      ],
+      [
+        162.223,
+        12.786
+      ],
+      [
+        170.304,
+        11.945
+      ],
+      [
+        178.381,
+        11.063
+      ],
+      [
+        186.454,
+        10.14
+      ],
+      [
+        194.521,
+        9.176
+      ],
+      [
+        202.584,
+        8.172
+      ],
+      [
+        210.641,
+        7.126
+      ],
+      [
+        218.693,
+        6.04
+      ],
+      [
+        226.74,
+        4.914
+      ],
+      [
+        234.781,
+        3.746
+      ],
+      [
+        242.815,
+        2.538
+      ],
+      [
+        247.016,
+        1.89
+      ],
+      [
+        248.992,
+        1.581
+      ],
+      [
+        250.844,
+        1.289
+      ],
+      [
+        250.967,
+        1.27
+      ],
+      [
+        252.942,
+        0.956
+      ],
+      [
+        253.93,
+        0.798
+      ],
+      [
+        254.917,
+        0.64
+      ],
+      [
+        255.905,
+        0.481
+      ],
+      [
+        256.398,
+        0.401
+      ],
+      [
+        256.892,
+        0.321
+      ],
+      [
+        257.385,
+        0.241
+      ],
+      [
+        257.879,
+        0.161
+      ],
+      [
+        258.372,
+        0.081
+      ],
+      [
+        258.866,
+        0.0
+      ]
+    ],
+    "negative": [
+      [
+        -258.866,
+        0.0
+      ],
+      [
+        -258.372,
+        -0.081
+      ],
+      [
+        -257.879,
+        -0.161
+      ],
+      [
+        -257.385,
+        -0.241
+      ],
+      [
+        -256.892,
+        -0.321
+      ],
+      [
+        -256.398,
+        -0.401
+      ],
+      [
+        -255.905,
+        -0.481
+      ],
+      [
+        -254.917,
+        -0.64
+      ],
+      [
+        -253.93,
+        -0.798
+      ],
+      [
+        -252.942,
+        -0.956
+      ],
+      [
+        -250.967,
+        -1.27
+      ],
+      [
+        -250.844,
+        -1.289
+      ],
+      [
+        -248.992,
+        -1.581
+      ],
+      [
+        -247.016,
+        -1.89
+      ],
+      [
+        -242.815,
+        -2.538
+      ],
+      [
+        -234.781,
+        -3.746
+      ],
+      [
+        -226.74,
+        -4.914
+      ],
+      [
+        -218.693,
+        -6.04
+      ],
+      [
+        -210.641,
+        -7.126
+      ],
+      [
+        -202.584,
+        -8.172
+      ],
+      [
+        -194.521,
+        -9.176
+      ],
+      [
+        -186.454,
+        -10.14
+      ],
+      [
+        -178.381,
+        -11.063
+      ],
+      [
+        -170.304,
+        -11.945
+      ],
+      [
+        -162.223,
+        -12.786
+      ],
+      [
+        -154.137,
+        -13.586
+      ],
+      [
+        -146.048,
+        -14.346
+      ],
+      [
+        -137.955,
+        -15.064
+      ],
+      [
+        -129.858,
+        -15.741
+      ],
+      [
+        -121.758,
+        -16.378
+      ],
+      [
+        -113.655,
+        -16.973
+      ],
+      [
+        -105.549,
+        -17.528
+      ],
+      [
+        -97.44,
+        -18.041
+      ],
+      [
+        -89.329,
+        -18.514
+      ],
+      [
+        -81.215,
+        -18.945
+      ],
+      [
+        -73.1,
+        -19.336
+      ],
+      [
+        -64.982,
+        -19.685
+      ],
+      [
+        -56.863,
+        -19.993
+      ],
+      [
+        -48.743,
+        -20.26
+      ],
+      [
+        -40.621,
+        -20.486
+      ],
+      [
+        -32.498,
+        -20.671
+      ],
+      [
+        -24.374,
+        -20.815
+      ],
+      [
+        -16.25,
+        -20.918
+      ],
+      [
+        -8.125,
+        -20.979
+      ],
+      [
+        0.0,
+        -21.0
+      ],
+      [
+        8.125,
+        -20.979
+      ],
+      [
+        16.25,
+        -20.918
+      ],
+      [
+        24.374,
+        -20.815
+      ],
+      [
+        32.498,
+        -20.671
+      ],
+      [
+        40.621,
+        -20.486
+      ],
+      [
+        48.743,
+        -20.26
+      ],
+      [
+        56.863,
+        -19.993
+      ],
+      [
+        64.982,
+        -19.685
+      ],
+      [
+        73.1,
+        -19.336
+      ],
+      [
+        81.215,
+        -18.945
+      ],
+      [
+        89.329,
+        -18.514
+      ],
+      [
+        97.44,
+        -18.041
+      ],
+      [
+        105.549,
+        -17.528
+      ],
+      [
+        113.655,
+        -16.973
+      ],
+      [
+        121.758,
+        -16.378
+      ],
+      [
+        129.858,
+        -15.741
+      ],
+      [
+        137.955,
+        -15.064
+      ],
+      [
+        146.048,
+        -14.346
+      ],
+      [
+        154.137,
+        -13.586
+      ],
+      [
+        162.223,
+        -12.786
+      ],
+      [
+        170.304,
+        -11.945
+      ],
+      [
+        178.381,
+        -11.063
+      ],
+      [
+        186.454,
+        -10.14
+      ],
+      [
+        194.521,
+        -9.176
+      ],
+      [
+        202.584,
+        -8.172
+      ],
+      [
+        210.641,
+        -7.126
+      ],
+      [
+        218.693,
+        -6.04
+      ],
+      [
+        226.74,
+        -4.914
+      ],
+      [
+        234.781,
+        -3.746
+      ],
+      [
+        242.815,
+        -2.538
+      ],
+      [
+        247.016,
+        -1.89
+      ],
+      [
+        248.992,
+        -1.581
+      ],
+      [
+        250.844,
+        -1.289
+      ],
+      [
+        250.967,
+        -1.27
+      ],
+      [
+        252.942,
+        -0.956
+      ],
+      [
+        253.93,
+        -0.798
+      ],
+      [
+        254.917,
+        -0.64
+      ],
+      [
+        255.905,
+        -0.481
+      ],
+      [
+        256.398,
+        -0.401
+      ],
+      [
+        256.892,
+        -0.321
+      ],
+      [
+        257.385,
+        -0.241
+      ],
+      [
+        257.879,
+        -0.161
+      ],
+      [
+        258.372,
+        -0.081
+      ],
+      [
+        258.866,
+        0.0
+      ]
+    ],
+    "damage": [
+      [
+        -260.0,
+        0.307
+      ],
+      [
+        -259.5,
+        0.556
+      ],
+      [
+        -259.0,
+        0.917
+      ],
+      [
+        -258.5,
+        1.33
+      ],
+      [
+        -258.0,
+        1.676
+      ],
+      [
+        -257.5,
+        1.827
+      ],
+      [
+        -257.0,
+        1.713
+      ],
+      [
+        -256.0,
+        0.895
+      ],
+      [
+        -255.0,
+        0.073
+      ],
+      [
+        -254.0,
+        -0.317
+      ],
+      [
+        -252.0,
+        -0.528
+      ],
+      [
+        -251.875,
+        -0.536
+      ],
+      [
+        -250.0,
+        -0.655
+      ],
+      [
+        -248.0,
+        -0.779
+      ],
+      [
+        -243.75,
+        -1.027
+      ],
+      [
+        -235.625,
+        -1.428
+      ],
+      [
+        -227.5,
+        -1.707
+      ],
+      [
+        -219.375,
+        -1.839
+      ],
+      [
+        -211.25,
+        -1.812
+      ],
+      [
+        -203.125,
+        -1.63
+      ],
+      [
+        -195.0,
+        -1.307
+      ],
+      [
+        -186.875,
+        -0.871
+      ],
+      [
+        -178.75,
+        -0.36
+      ],
+      [
+        -170.625,
+        0.181
+      ],
+      [
+        -162.5,
+        0.707
+      ],
+      [
+        -154.375,
+        1.172
+      ],
+      [
+        -146.25,
+        1.536
+      ],
+      [
+        -138.125,
+        1.768
+      ],
+      [
+        -130.0,
+        1.848
+      ],
+      [
+        -121.875,
+        1.768
+      ],
+      [
+        -113.75,
+        1.536
+      ],
+      [
+        -105.625,
+        1.172
+      ],
+      [
+        -97.5,
+        0.707
+      ],
+      [
+        -89.375,
+        0.181
+      ],
+      [
+        -81.25,
+        -0.36
+      ],
+      [
+        -73.125,
+        -0.871
+      ],
+      [
+        -65.0,
+        -1.307
+      ],
+      [
+        -56.875,
+        -1.63
+      ],
+      [
+        -48.75,
+        -1.812
+      ],
+      [
+        -40.625,
+        -1.839
+      ],
+      [
+        -32.5,
+        -1.707
+      ],
+      [
+        -24.375,
+        -1.428
+      ],
+      [
+        -16.25,
+        -1.027
+      ],
+      [
+        -8.125,
+        -0.536
+      ],
+      [
+        0.0,
+        -0.0
+      ],
+      [
+        8.125,
+        0.536
+      ],
+      [
+        16.25,
+        1.026
+      ],
+      [
+        24.375,
+        1.426
+      ],
+      [
+        32.5,
+        1.691
+      ],
+      [
+        40.625,
+        1.759
+      ],
+      [
+        48.75,
+        1.506
+      ],
+      [
+        56.875,
+        0.715
+      ],
+      [
+        65.0,
+        -0.82
+      ],
+      [
+        73.125,
+        -2.98
+      ],
+      [
+        81.25,
+        -5.075
+      ],
+      [
+        89.375,
+        -6.157
+      ],
+      [
+        97.5,
+        -5.826
+      ],
+      [
+        105.625,
+        -4.589
+      ],
+      [
+        113.75,
+        -3.313
+      ],
+      [
+        121.875,
+        -2.488
+      ],
+      [
+        130.0,
+        -2.075
+      ],
+      [
+        138.125,
+        -1.824
+      ],
+      [
+        146.25,
+        -1.547
+      ],
+      [
+        154.375,
+        -1.174
+      ],
+      [
+        162.5,
+        -0.707
+      ],
+      [
+        170.625,
+        -0.181
+      ],
+      [
+        178.75,
+        0.36
+      ],
+      [
+        186.875,
+        0.871
+      ],
+      [
+        195.0,
+        1.307
+      ],
+      [
+        203.125,
+        1.63
+      ],
+      [
+        211.25,
+        1.812
+      ],
+      [
+        219.375,
+        1.839
+      ],
+      [
+        227.5,
+        1.707
+      ],
+      [
+        235.625,
+        1.428
+      ],
+      [
+        243.75,
+        1.027
+      ],
+      [
+        248.0,
+        0.779
+      ],
+      [
+        250.0,
+        0.655
+      ],
+      [
+        251.875,
+        0.537
+      ],
+      [
+        252.0,
+        0.529
+      ],
+      [
+        254.0,
+        0.48
+      ],
+      [
+        255.0,
+        0.739
+      ],
+      [
+        256.0,
+        1.429
+      ],
+      [
+        257.0,
+        2.114
+      ],
+      [
+        257.5,
+        2.162
+      ],
+      [
+        258.0,
+        1.944
+      ],
+      [
+        258.5,
+        1.531
+      ],
+      [
+        259.0,
+        1.051
+      ],
+      [
+        259.5,
+        0.623
+      ],
+      [
+        260.0,
+        0.307
+      ]
+    ],
+    "flat": [
+      [
+        -260.0,
+        0.0
+      ],
+      [
+        -259.5,
+        0.0
+      ],
+      [
+        -259.0,
+        0.0
+      ],
+      [
+        -258.5,
+        0.0
+      ],
+      [
+        -258.0,
+        0.0
+      ],
+      [
+        -257.5,
+        0.0
+      ],
+      [
+        -257.0,
+        0.0
+      ],
+      [
+        -256.0,
+        0.0
+      ],
+      [
+        -255.0,
+        0.0
+      ],
+      [
+        -254.0,
+        0.0
+      ],
+      [
+        -252.0,
+        0.0
+      ],
+      [
+        -251.875,
+        0.0
+      ],
+      [
+        -250.0,
+        0.0
+      ],
+      [
+        -248.0,
+        0.0
+      ],
+      [
+        -243.75,
+        0.0
+      ],
+      [
+        -235.625,
+        0.0
+      ],
+      [
+        -227.5,
+        0.0
+      ],
+      [
+        -219.375,
+        0.0
+      ],
+      [
+        -211.25,
+        0.0
+      ],
+      [
+        -203.125,
+        0.0
+      ],
+      [
+        -195.0,
+        0.0
+      ],
+      [
+        -186.875,
+        0.0
+      ],
+      [
+        -178.75,
+        0.0
+      ],
+      [
+        -170.625,
+        0.0
+      ],
+      [
+        -162.5,
+        0.0
+      ],
+      [
+        -154.375,
+        0.0
+      ],
+      [
+        -146.25,
+        0.0
+      ],
+      [
+        -138.125,
+        0.0
+      ],
+      [
+        -130.0,
+        0.0
+      ],
+      [
+        -121.875,
+        0.0
+      ],
+      [
+        -113.75,
+        0.0
+      ],
+      [
+        -105.625,
+        0.0
+      ],
+      [
+        -97.5,
+        0.0
+      ],
+      [
+        -89.375,
+        0.0
+      ],
+      [
+        -81.25,
+        0.0
+      ],
+      [
+        -73.125,
+        0.0
+      ],
+      [
+        -65.0,
+        0.0
+      ],
+      [
+        -56.875,
+        0.0
+      ],
+      [
+        -48.75,
+        0.0
+      ],
+      [
+        -40.625,
+        0.0
+      ],
+      [
+        -32.5,
+        0.0
+      ],
+      [
+        -24.375,
+        0.0
+      ],
+      [
+        -16.25,
+        0.0
+      ],
+      [
+        -8.125,
+        0.0
+      ],
+      [
+        0.0,
+        0.0
+      ],
+      [
+        8.125,
+        0.0
+      ],
+      [
+        16.25,
+        0.0
+      ],
+      [
+        24.375,
+        0.0
+      ],
+      [
+        32.5,
+        0.0
+      ],
+      [
+        40.625,
+        0.0
+      ],
+      [
+        48.75,
+        0.0
+      ],
+      [
+        56.875,
+        0.0
+      ],
+      [
+        65.0,
+        0.0
+      ],
+      [
+        73.125,
+        0.0
+      ],
+      [
+        81.25,
+        0.0
+      ],
+      [
+        89.375,
+        0.0
+      ],
+      [
+        97.5,
+        0.0
+      ],
+      [
+        105.625,
+        0.0
+      ],
+      [
+        113.75,
+        0.0
+      ],
+      [
+        121.875,
+        0.0
+      ],
+      [
+        130.0,
+        0.0
+      ],
+      [
+        138.125,
+        0.0
+      ],
+      [
+        146.25,
+        0.0
+      ],
+      [
+        154.375,
+        0.0
+      ],
+      [
+        162.5,
+        0.0
+      ],
+      [
+        170.625,
+        0.0
+      ],
+      [
+        178.75,
+        0.0
+      ],
+      [
+        186.875,
+        0.0
+      ],
+      [
+        195.0,
+        0.0
+      ],
+      [
+        203.125,
+        0.0
+      ],
+      [
+        211.25,
+        0.0
+      ],
+      [
+        219.375,
+        0.0
+      ],
+      [
+        227.5,
+        0.0
+      ],
+      [
+        235.625,
+        0.0
+      ],
+      [
+        243.75,
+        0.0
+      ],
+      [
+        248.0,
+        0.0
+      ],
+      [
+        250.0,
+        0.0
+      ],
+      [
+        251.875,
+        0.0
+      ],
+      [
+        252.0,
+        0.0
+      ],
+      [
+        254.0,
+        0.0
+      ],
+      [
+        255.0,
+        0.0
+      ],
+      [
+        256.0,
+        0.0
+      ],
+      [
+        257.0,
+        0.0
+      ],
+      [
+        257.5,
+        0.0
+      ],
+      [
+        258.0,
+        0.0
+      ],
+      [
+        258.5,
+        0.0
+      ],
+      [
+        259.0,
+        0.0
+      ],
+      [
+        259.5,
+        0.0
+      ],
+      [
+        260.0,
+        0.0
+      ]
+    ]
+  },
+  "section_v": {
+    "damage": 0.6875,
+    "flat": 0.6875,
+    "negative": 0.5,
+    "bend": 0.5
+  },
+  "brightness_change": {
+    "tyndall": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.016,
+      0.0,
+      0.016,
+      0.047,
+      0.016,
+      0.094,
+      0.125,
+      0.172,
+      0.234,
+      0.234,
+      0.359,
+      0.375,
+      0.484,
+      0.547,
+      0.703,
+      0.781,
+      1.109,
+      1.484,
+      1.406,
+      1.125,
+      0.578,
+      0.344,
+      0.219,
+      0.141,
+      0.141,
+      0.266,
+      0.359,
+      4.219,
+      4.734,
+      5.047,
+      4.953,
+      3.562,
+      2.141,
+      2.234,
+      2.219,
+      2.312,
+      2.141,
+      2.344,
+      2.219,
+      2.453,
+      2.453,
+      2.531,
+      2.781,
+      3.578,
+      3.734,
+      3.984,
+      3.422,
+      2.359,
+      1.656,
+      0.953,
+      0.469,
+      0.594,
+      0.406,
+      0.359,
+      0.344,
+      0.406,
+      0.406,
+      0.453,
+      0.375,
+      0.375,
+      0.391,
+      0.328,
+      0.406,
+      0.594,
+      0.469,
+      4.594,
+      4.859,
+      4.984,
+      4.719,
+      2.203,
+      0.359,
+      0.266,
+      0.406,
+      0.297,
+      0.422,
+      0.5,
+      0.484,
+      0.406,
+      0.359,
+      0.391,
+      0.312,
+      0.344,
+      0.328,
+      0.391,
+      0.359,
+      0.422,
+      0.328,
+      0.438,
+      0.297,
+      0.375,
+      0.328,
+      0.281,
+      0.234,
+      0.234,
+      0.359,
+      0.344,
+      0.234,
+      0.359,
+      0.391,
+      0.719,
+      1.828,
+      2.391,
+      3.141,
+      3.469,
+      3.203,
+      2.5,
+      2.172,
+      1.938,
+      1.734,
+      1.766,
+      1.594,
+      1.641,
+      1.703,
+      2.0,
+      2.359,
+      3.188,
+      3.312,
+      2.938,
+      2.375,
+      1.594,
+      0.625,
+      0.328,
+      0.328,
+      0.25,
+      0.312,
+      0.25,
+      0.219,
+      2.688,
+      2.812,
+      2.703,
+      2.5,
+      1.531,
+      0.812,
+      0.828,
+      1.016,
+      1.016,
+      0.922,
+      0.766,
+      0.781,
+      0.625,
+      0.547,
+      0.578,
+      0.5,
+      0.359,
+      0.438,
+      0.203,
+      0.203,
+      0.078,
+      0.078,
+      0.016,
+      0.031,
+      0.047,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.062,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.016,
+      0.016,
+      0.016,
+      0.016,
+      0.062,
+      0.062,
+      0.016,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "lens": [
+      1.312,
+      1.516,
+      1.547,
+      3.391,
+      5.766,
+      3.844,
+      3.422,
+      3.656,
+      4.922,
+      4.438,
+      5.25,
+      3.922,
+      4.031,
+      3.969,
+      4.969,
+      5.469,
+      5.047,
+      3.797,
+      4.453,
+      5.703,
+      3.234,
+      2.125,
+      4.844,
+      3.062,
+      1.922,
+      0.594,
+      0.406,
+      0.312,
+      0.359,
+      0.328,
+      0.328,
+      0.328,
+      0.422,
+      0.734,
+      2.047,
+      2.891,
+      2.266,
+      3.156,
+      2.703,
+      2.016,
+      2.297,
+      2.172,
+      2.188,
+      1.594,
+      1.609,
+      1.906,
+      2.312,
+      2.344,
+      2.281,
+      1.969,
+      2.266,
+      2.969,
+      4.391,
+      4.219,
+      2.75,
+      2.766,
+      2.141,
+      0.875,
+      1.062,
+      1.062,
+      1.359,
+      1.625,
+      2.922,
+      9.75,
+      9.844,
+      6.875,
+      4.953,
+      1.969,
+      1.906,
+      1.312,
+      1.594,
+      2.281,
+      3.109,
+      3.469,
+      3.781,
+      3.562,
+      4.156,
+      5.266,
+      4.844,
+      4.828,
+      5.703,
+      5.812,
+      6.875,
+      4.172,
+      3.656,
+      1.656,
+      0.672,
+      0.344,
+      0.469,
+      0.609,
+      0.516,
+      0.672,
+      0.812,
+      0.672,
+      0.734,
+      0.641,
+      0.641,
+      0.875,
+      1.094,
+      1.0,
+      1.938,
+      7.922,
+      7.281,
+      6.406,
+      8.859,
+      5.859,
+      1.203,
+      0.812,
+      1.281,
+      1.297,
+      0.984,
+      1.234,
+      1.422,
+      1.312,
+      1.281,
+      1.422,
+      1.312,
+      1.25,
+      1.359,
+      1.297,
+      1.141,
+      1.312,
+      1.328,
+      1.469,
+      1.594,
+      1.344,
+      1.219,
+      1.219,
+      1.469,
+      1.141,
+      1.281,
+      1.5,
+      1.422,
+      1.438,
+      1.625,
+      2.078,
+      3.812,
+      7.844,
+      5.312,
+      7.516,
+      8.062,
+      6.594,
+      4.922,
+      3.969,
+      4.25,
+      3.859,
+      4.828,
+      4.281,
+      6.094,
+      5.328,
+      5.734,
+      7.203,
+      4.688,
+      4.234,
+      5.609,
+      2.922,
+      2.25,
+      1.266,
+      1.219,
+      1.047,
+      1.359,
+      1.203,
+      1.922,
+      8.406,
+      5.875,
+      6.344,
+      7.891,
+      4.297,
+      2.484,
+      3.297,
+      3.312,
+      3.125,
+      3.938,
+      3.109,
+      3.625,
+      2.688,
+      3.328,
+      2.781,
+      2.547,
+      1.656,
+      1.469,
+      1.5,
+      1.766,
+      1.609,
+      0.859,
+      0.5,
+      0.344,
+      0.25,
+      0.25,
+      0.375,
+      0.391,
+      0.406,
+      1.031,
+      3.297,
+      3.188,
+      4.219,
+      4.328,
+      3.609,
+      3.234,
+      3.484,
+      2.312,
+      2.641,
+      2.391,
+      2.328,
+      2.406,
+      2.531,
+      3.172,
+      3.375,
+      4.109,
+      2.875,
+      3.656,
+      4.141,
+      3.219,
+      0.922,
+      0.891,
+      0.547,
+      0.625,
+      0.391,
+      0.375,
+      0.594,
+      1.984,
+      3.516,
+      3.078,
+      3.031,
+      4.859,
+      4.797,
+      2.359,
+      2.875,
+      1.578,
+      1.516,
+      1.516,
+      1.891,
+      3.266,
+      3.375,
+      2.406,
+      4.297,
+      4.281,
+      4.156,
+      3.109,
+      3.688,
+      1.891,
+      0.844,
+      0.656,
+      0.344,
+      0.422,
+      0.344,
+      0.297,
+      0.25,
+      0.391,
+      0.375,
+      0.469,
+      0.891,
+      3.203,
+      2.125,
+      1.109,
+      2.141
+    ],
+    "opacity": [
+      1.656,
+      0.844,
+      0.953,
+      1.703,
+      2.156,
+      1.938,
+      2.625,
+      2.5,
+      2.344,
+      2.688,
+      2.781,
+      1.844,
+      2.391,
+      2.844,
+      3.125,
+      3.094,
+      3.453,
+      3.578,
+      4.266,
+      3.25,
+      0.531,
+      0.562,
+      1.516,
+      0.734,
+      1.266,
+      1.172,
+      1.078,
+      1.0,
+      1.078,
+      1.062,
+      1.188,
+      0.844,
+      0.625,
+      0.562,
+      1.078,
+      2.0,
+      2.547,
+      2.781,
+      1.844,
+      1.312,
+      1.328,
+      1.828,
+      1.859,
+      1.141,
+      1.406,
+      1.781,
+      1.547,
+      1.406,
+      1.25,
+      0.922,
+      1.016,
+      0.891,
+      0.75,
+      1.375,
+      1.203,
+      0.938,
+      0.438,
+      0.516,
+      0.172,
+      0.328,
+      0.516,
+      0.297,
+      0.609,
+      1.875,
+      1.266,
+      0.484,
+      0.516,
+      0.281,
+      0.141,
+      0.172,
+      0.234,
+      0.219,
+      0.469,
+      0.562,
+      0.75,
+      0.438,
+      0.656,
+      1.109,
+      1.656,
+      1.938,
+      2.078,
+      1.75,
+      1.516,
+      0.891,
+      0.484,
+      0.109,
+      0.0,
+      0.0,
+      0.0,
+      0.094,
+      0.188,
+      0.125,
+      0.094,
+      0.0,
+      0.156,
+      0.094,
+      0.125,
+      0.156,
+      0.266,
+      0.141,
+      0.547,
+      1.312,
+      0.766,
+      0.719,
+      1.0,
+      0.875,
+      0.703,
+      0.453,
+      0.625,
+      0.547,
+      0.516,
+      0.469,
+      0.672,
+      0.734,
+      0.625,
+      0.516,
+      0.547,
+      0.594,
+      0.672,
+      0.641,
+      0.641,
+      0.609,
+      0.484,
+      0.547,
+      0.531,
+      0.438,
+      0.688,
+      0.578,
+      0.688,
+      0.766,
+      0.688,
+      0.672,
+      0.469,
+      0.359,
+      0.375,
+      0.641,
+      1.0,
+      2.203,
+      2.359,
+      2.859,
+      2.734,
+      1.047,
+      0.938,
+      0.953,
+      1.062,
+      0.594,
+      1.188,
+      1.344,
+      1.656,
+      1.016,
+      1.141,
+      0.422,
+      0.609,
+      0.719,
+      0.797,
+      0.688,
+      0.375,
+      0.453,
+      0.688,
+      0.781,
+      0.766,
+      0.703,
+      0.656,
+      2.094,
+      1.328,
+      1.312,
+      1.656,
+      1.375,
+      1.422,
+      1.688,
+      1.719,
+      1.469,
+      1.828,
+      1.812,
+      1.531,
+      1.266,
+      1.531,
+      0.891,
+      0.797,
+      0.375,
+      0.359,
+      0.672,
+      0.812,
+      1.266,
+      0.984,
+      0.703,
+      0.812,
+      0.859,
+      0.812,
+      0.891,
+      0.891,
+      1.125,
+      0.656,
+      1.188,
+      1.938,
+      2.438,
+      3.016,
+      2.75,
+      1.969,
+      2.312,
+      1.828,
+      1.844,
+      1.125,
+      1.656,
+      1.5,
+      1.859,
+      1.875,
+      1.516,
+      1.938,
+      1.734,
+      1.016,
+      1.0,
+      1.5,
+      1.078,
+      1.172,
+      1.016,
+      1.047,
+      1.297,
+      1.547,
+      1.609,
+      1.422,
+      2.281,
+      2.656,
+      2.891,
+      2.562,
+      1.719,
+      1.469,
+      1.781,
+      0.594,
+      0.766,
+      0.859,
+      1.516,
+      1.75,
+      2.125,
+      1.875,
+      2.859,
+      2.688,
+      2.797,
+      2.891,
+      2.188,
+      1.094,
+      0.984,
+      1.047,
+      0.875,
+      1.297,
+      1.125,
+      1.219,
+      1.094,
+      1.031,
+      1.047,
+      0.625,
+      0.562,
+      0.812,
+      1.031,
+      1.078,
+      1.391
+    ]
+  }
+}

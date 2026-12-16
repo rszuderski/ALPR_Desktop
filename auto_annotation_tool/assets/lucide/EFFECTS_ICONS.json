@@ -1,0 +1,188 @@
+{
+  "version": "1.88.0",
+  "renderer": "resvg-py 0.5.0",
+  "license": "LICENSE",
+  "license_sha256": "b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+  "icons": {
+    "move": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/move.svg",
+      "svg_sha256": "915074a1292f72d59165339b8b93f8d440c8d55b7116b52fca240b9ded5af74d",
+      "png_sha256": {
+        "16": "91de8c82d1de84bd752dcde345c1c7900e9934d50024dd8ee4b5d826ee224205",
+        "20": "5292a768b7b7a58d83bd036e297d29c9c6620d6c096c1a4ada58e6108329138b",
+        "24": "6ff729daa75a3c19459d8564caacfce581b8684d0d035404ba31451449cf7096",
+        "32": "be61797ac6e6330b0037bf5b60fbd965aaf317a9356b3fb3e70a6680e11b22f8",
+        "40": "6f229ef8d0dc36b61789f310e6bbd98c59767da3a33a08ed029646865c01296c",
+        "48": "d9738659a9465f324aabce781cffca0650a4b6ba7dd96c860a44492070e6e9a0",
+        "64": "c9e1398c45bd5289b5863702f4c3506edc5f2ddc956b473739bc1393ec829cd8",
+        "80": "796c8df726493a812cef352ddbbe7b6e8e63982ce3700101507befcbd16eb642",
+        "96": "7fcacee0f817260b63c29d08629fbc2fa0f8b9cd6173f605ab0ca3923450bd89"
+      }
+    },
+    "palette": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/palette.svg",
+      "svg_sha256": "8e7d3fde990cffd10469ba351f27c50202b057a9bb9af5626322e53fd3abc78c",
+      "png_sha256": {
+        "16": "f9f71617ec562a7dce264baa6d54ac63512859604705c8f51cd50fe85b201211",
+        "20": "800635c61d6d636cecdb4ab7f9a13a894d13c272c0c1e5de4ddc376fc8746dac",
+        "24": "356f5144cc1c10719ff3fd81c0c805757a7aba0fc7eeb123aabc5a1f4a159783",
+        "32": "a4fa8ec91e6eadf14d63e1c54d72e57f3eaf926e8d664bc924c50f1693bba2ec",
+        "40": "9bf861e38d49293d9ee153145ae0be51f62b400c7134e16f8c2f1c9e1fbda8a3",
+        "48": "b979c9062089f7dbc361decc5e72dc71c8c0b8dc8a58aacb1a073dd29816b810",
+        "64": "a77939f8a5f179e0c8749a10cfaca35653a9bab2465ec191e910f2c79328bb7b",
+        "80": "bb656bad0e7d765d9118e0534cf63aca79bfd0bfff9690b9d3bca69715494b0a",
+        "96": "6e07209e12224c5fb9f7c2c48deb9dabae041d33151f2b935b9027e0118969fa"
+      }
+    },
+    "cloud-rain": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/cloud-rain.svg",
+      "svg_sha256": "4230ba9d28d0a02c088ec0b21079b63aed9f2b7ee8493588adf34ee144bc307b",
+      "png_sha256": {
+        "16": "105d20768f2d4571a4861de42130ca110cdd47aa85d6d0ceea381b4e06b6dc89",
+        "20": "a12adefd5bfd5a90f7921babeaee8bf9fb359613d49165565394ea2ca21b623c",
+        "24": "c2b810f6ca57c62c173cd3ff4f73057fff61a4967f0a36d68fdb318218414406",
+        "32": "c6d1328f13a1285d2fada33b7a0a2c4bd5cc8ecc693c797e335f8949614b85df",
+        "40": "cfe91b0a78fefc3fcbe2acd9b2a6a72640363bc6c878958802eb900e489d5bc6",
+        "48": "8c9a552e69cd8a619b79e617c43f0f97ffe4763a1cfcd9394b78ef73d58e0550",
+        "64": "18607b6efc778ba5cdf81ac6edce537b79d68ee756e575446d5b483348e4c247",
+        "80": "e3da3a53ba2550d7a96018ea81939bbd19075366f74f0855dbe33acd11c56cf1",
+        "96": "141414b297d8d5fc67db71845545e3fb786b8c5afbc997e1153ab9f9bd171a67"
+      }
+    },
+    "scan-line": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/scan-line.svg",
+      "svg_sha256": "d17ec0ebae568a92e18e18968bb85658fec088bc3d97b92b729df6f7f9c4848e",
+      "png_sha256": {
+        "16": "c66cc1ddb7da076cc6826d15c873aa6b23c2329acc7837408d5ebb9324640ba6",
+        "20": "542ca1bb4565d66dbf181a20db23db6b06cb470333f88a3e1bb84526ff37a4a9",
+        "24": "35043c009ebe7a5a76336282e227c070cdebc1b4a95976ab1454d13e0f141c8e",
+        "32": "8f455c45116c713dc62295506c378c587a0e7f5efd22d0a7fdbc470bad893c1c",
+        "40": "1afe62a323fbf2830e5ddea86e32c0aa6a7d85e673784599f705da4151c49789",
+        "48": "aeda01459a9a0a560932af9b032fd4fc4f40cfeda4cacc10e60804637d57c373",
+        "64": "8d528727286cf4f2627803541e604052da64b0ce50cab89ff7a7b7cd41d82925",
+        "80": "e588fd225c92379fa556bacd7b0ef0d24b20b2c8d0c359745ede46ab5e7ef6d1",
+        "96": "801a777f56f7060ce33259f5616561654f80566b0c3855862bf0462fe2b77f80"
+      }
+    },
+    "droplets": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/droplets.svg",
+      "svg_sha256": "041688154cec3d7a12489ffd8406729e48ecd13dcd25789f926005aab4c5e3e0",
+      "png_sha256": {
+        "16": "7823221233c62c8404e991743fb1b45a8ea0e143a3f341cea55868739bae161a",
+        "20": "484fc899d3747bc4da988cbd051916a05895023a5c137da3d7e895091c8f5450",
+        "24": "234c9eab3864e08af25279b1ab01f63d50fd50df1dc6d6c675c1de756ed2a5ac",
+        "32": "f1fb0ca2275cf66797f046c98a180ceeba524bdf7cdeb39659d90df8ebdfe204",
+        "40": "860073b00bf3880bc6fd1753bd1de7294c42e608332e1c5bd5100d3eaf0d195a",
+        "48": "ec1510daa718bf32ea0c0a8c24d2bd60e798e912778c70a4352648b8a6d056ce",
+        "64": "1b9e865f7120119193b5cc3d384e10f7cac1af1db0accd967ab4b38cce05d4da",
+        "80": "b6add760f49855e739c0aab4a3cf572e15b753bb449294d89f4655c15a79e292",
+        "96": "a3c16fca2b7744fbfcf809faabfd2f82e4bbe2b7fd0635151202589c43974bbe"
+      }
+    },
+    "sun": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/sun.svg",
+      "svg_sha256": "a3955c8b0425fcc5c9ba12d2bdd77fe53b2cd5dd05e7742a56f342e996fb2ef8",
+      "png_sha256": {
+        "16": "c82013f010be2127d0043ff0762f0418381d8f8de4d630782622b5f94e23dd31",
+        "20": "07c908446187f12dfa517004663c0a5ad4530799090d221573dac8bd29d35c9d",
+        "24": "ab641a728083ad4eb33420c8c5575a102cd062d5cda30c5dec9833a203bffe46",
+        "32": "e179f6bc6cfa448b034c1b11332e3d56700260a3faeba4c2ac663d6fc864b542",
+        "40": "443248c7bc6556371364b352f43b3472e591dc3a1baaf74e7e9f8c7b0acb7c73",
+        "48": "4cb0f50c02463777933cca67b514244a927869556ea377d61c2c49f0cb24068e",
+        "64": "b07fa9cd7dfcd8d8c070a34f0abac8dc9769efb12eee5d18c43e30d87562ad79",
+        "80": "994a7b065d2479fe377cea67428db5d370c8694ee4b94f643c59bc039f80802d",
+        "96": "5b1b45e8185c644f62dcf7893295506ec5ad0320bb59289f8db1edaab283fdb1"
+      }
+    },
+    "camera": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/camera.svg",
+      "svg_sha256": "ebbb3178dd80dfd942770a2237fe7bfc3515c55c7daa9d3666933a656d2790e3",
+      "png_sha256": {
+        "16": "255ec07eea7d6c99cca5f73d90d29a65b4f46f22863d26dc086742175a52666c",
+        "20": "4371a0488646e21be31ee2a2811a1702953a8c0e366b9cf5f43ac03fa48e7edc",
+        "24": "e1f79963043c0fa281d0bf64510605dc4d74c21a2fff68fff814489b32e0a6aa",
+        "32": "74a3c8381efd0e2569cc01dd2fc6b913a2e0e3494eb048baf5f521ffa95502a5",
+        "40": "421081f590e04d810145ae01e0049a92b95441bf88e4baf2e1008884affde120",
+        "48": "b73e98b42e8029c5d84e46500da849ef45d3435b85664d2fa063aa7382a4e43e",
+        "64": "86aadc396b5aaa5c4eef219ca284e0450a7725da22e729abcdd70f54560ea016",
+        "80": "48ba38c802c4736e87314e7d05911c5b520a4c3cb812d725d6541d8f5b2f8420",
+        "96": "26c404d1479fc9fc7a3ede358033184f14da7ae25c91f31c3e7d43ebcaa0ce0d"
+      }
+    },
+    "wrench": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/wrench.svg",
+      "svg_sha256": "b5f3bf792743edb9e81b543dd1b13ccc26d3afe1d33500a1cd8dee2e052d6197",
+      "png_sha256": {
+        "16": "b09de201fb713d99a2ca0e8e7edcf821b8123ae599a7b5e5241cf01bbd145693",
+        "20": "32bb13a170db2f335ea0f911a1cf9e161563f50af69733da554d202201c70d73",
+        "24": "4d0ceea50de6b8de7f960bb7c9af41e10074c3c0ffd537db5187634b3905653f",
+        "32": "5fa5082540b172be8c05a78a6b3924aa420af7e2e052d6afb8d94582c6ce4e1f",
+        "40": "870eccc5c24cb10bfedf5550a2c937c89623017e1397df5e8eb2bdc81da6c69f",
+        "48": "64a6c7ecf686c3e405000f44b8e9dbac9e2300682e94df42031cedb90daa9066",
+        "64": "673fa642918511b0ab73307abf12e8378a614cb4bef1425d7939d5cb0b55ec74",
+        "80": "ec521eb9b6e27f1fc346a06725fdf79d5357ecc934f3e494fe8d7c111c26573f",
+        "96": "727a0436bc0364084ea6d629d4d76e5213b3955851a44bf45dcdba431d2e9b96"
+      }
+    },
+    "wind": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/wind.svg",
+      "svg_sha256": "eb35f6f00125b779a993c21ee761432faf8fc3210272c94448f63e2196d419b7",
+      "png_sha256": {
+        "16": "7617e3a21cb4d4ccdd3874e6cb855c4cd841a04004cdd67e58fb6e34c99d0ff2",
+        "20": "2fb0b7c5113886beae3cc50e3b1ecc8165042215b6358d6ff892da2484cbc705",
+        "24": "9562adfb58204e08607b16a36078c4de2a6b06edd33f6e85be7d6ab31f910361",
+        "32": "f47f2bb5c1a6285f100a78ad8eb605a638a04e590d1e184d5ff6f3fdb14ca296",
+        "40": "b5c66a97530f525a7cfbd7ddc213412612d83023d6e855d269b292840cd89cbc",
+        "48": "c9b3344b3ef5ba33fdf83c3a5bdd1827855c2f8df4be1c4a04f2bd58678c0e75",
+        "64": "a639b71a2d6b86f2aab43c83f58f53f6a60b2e70213b179fa1bc5cc511ea22fd",
+        "80": "cee9ac8f78772a2c936d6f1b4b9b92ccd4a3fb1f73e9e332693a158c14389715",
+        "96": "4f155b7bfcba2ddd02aa586986f3833ba1cb5774a21d70c22b5a6ac09ac91010"
+      }
+    },
+    "image": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/image.svg",
+      "svg_sha256": "619c9db58c879dce6250376ba67d9c9102ca6dbb3b1efb9294c9f180e22273a5",
+      "png_sha256": {
+        "16": "5512856053ae102c9e66951e487360542dddf72e1ecd0a9543b033961bd4e965",
+        "20": "0eb556be7439df5eaac567ef2c3defca4003b4ecd6bb0ad0b1cbb0bc26502d32",
+        "24": "b336f2602c22c3b6ab8bfb85e161949c70c65f009f30eb02b99cfa5cbe4fa75f",
+        "32": "e4dcccd2b6f660482766b6b54011134dd5c673aed719a8cb026bacfb1f3322b7",
+        "40": "5cfb48a0590e54366743aa171fd0689573b10be48e7c1304f99f3a76c1cd634f",
+        "48": "b0c87b9a765739200c7b681ed5ab893b689a637444af7bc121e1931eed87a9b9",
+        "64": "e44b1bf4a5dc92f6d4c13ceeba402c52dcb7936b19d599b739b011c4852e08da",
+        "80": "70fe2f1c4cff3f6e07d9fa0aaed1127f5cc75272fc8985b5ecb2488e21e80568",
+        "96": "4949598ac379e13e324f768be68075e7f251f27948f2e0ba85e5837abf3581fd"
+      }
+    },
+    "shuffle": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/shuffle.svg",
+      "svg_sha256": "7051f9ba993df6e7fefd9e3ffccb5d812e0f83c89e1287a850111295202edee0",
+      "png_sha256": {
+        "16": "7af7c82c4617a27c91b0f095f27d3eb91177c26ad5ded2ca2912b49d86a94e19",
+        "20": "d878287b83240078aff30c921a5e05a69a12f3c2332837f3fc79ac330a9c6da6",
+        "24": "78451d2953da5bcdb56a6646ac0e02473908f20290df04e1ca2bfa0bb670461a",
+        "32": "f3cc9c00d0b9291f0d196e0f2f832b7e37573a3cdd33aa83e945738a52c94f91",
+        "40": "6ab027ae7735961d0d4802e14f8fa77b7edaf65c6b90997f1197b9bdf9914d75",
+        "48": "9c78f81a5ec35303ed843cd014dd2f899f2cbbd19ef7f54b5e9e0e0098d60234",
+        "64": "f02c15bfd9d00c3b5cbe052f66db58273dd8f2a572f66b39f43c818c2be86c32",
+        "80": "0f38856ac683a70adbabf5862fde7dea3df65d71f4141d669c8abc688f5e2b3a",
+        "96": "209ce8e85809e73a95bece20c988f81faee3e4d2fc6c2241419c31e30350deba"
+      }
+    },
+    "square-dashed": {
+      "source": "https://raw.githubusercontent.com/lucide-icons/lucide/1.88.0/icons/square-dashed.svg",
+      "svg_sha256": "bb7958e30d2658e90c3eaaa01d4808fa7a7427bc1ae1744a0fe016ddda258b2a",
+      "png_sha256": {
+        "16": "4c375323a777330c02dbc894897ed66bdb26eabdc851dae69900a5ff2ac87f63",
+        "20": "24d3fd97b5490759dc8f6f39ed896d28403f6dcba6d768c24e635d86993588eb",
+        "24": "423084aeb87a276649801e24b4c7dbe49f7ee94bb9420dbdb761ddda53823d4e",
+        "32": "d5ed72a5b4a031f39f5b5aa0aa185a40acd3117e7a49944ebcd4e0b20f6a7ff3",
+        "40": "8c476b23c3a1f12b52feb7886c70a08f8295d7f1f3555ac031d4c1d47915345c",
+        "48": "acf894594da897dd50c42eb5ad703967162a0eb3edc2ea3a77d6187f988082b8",
+        "64": "93bd52c61759b8fb9e71c8dc7064912cf855f15b9158356672e59152e99c0004",
+        "80": "a47baa7c6755def5f8f2128bf5057a3dc3da6587102625d408b1cc92cbd5d031",
+        "96": "7a6bc7f6f503ddc255c6021684cc7f53011c04875b28c89b6c5c0be790a301e2"
+      }
+    }
+  }
+}

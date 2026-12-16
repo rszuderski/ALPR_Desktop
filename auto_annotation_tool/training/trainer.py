@@ -464,6 +464,12 @@ class YOLOPoseTrainer:
         training_target: str = "",
         require_snapshot: bool = False,
     ) -> bool:
+        if ((run.training_protocol_requested or {}).get('dynamic_mz') or {}).get('policy',{}).get('enabled'):
+            from .dynamic_mz_data import active_revision
+            # Dynamic resume uses this run's frozen TRAIN0/VAL and committed
+            # revisions, also after rebasing a Worker execution subset.
+            active_revision(Path(run.output_dir)/'dynamic_mz')
+            return True
         stored_snapshot = getattr(run, "training_dataset_snapshot", None) or {}
         if not stored_snapshot:
             message = (
@@ -710,7 +716,7 @@ class YOLOPoseTrainer:
         previous = dict(getattr(run, 'training_protocol_snapshot', None) or {})
         for key in ('memory_policy','ram_safe_applied','attempt_label'):
             if key not in actual and key in previous.get('actual',{}):actual[key]=previous['actual'][key]
-        for key in ('augmentation_runtime', 'augmentation_events', 'resume_recipe', 'deviation_reason', 'resolved_arguments', 'resolved_arguments_full', 'trainer_arguments_full', 'execution_environment'):
+        for key in ('augmentation_runtime', 'augmentation_events', 'resume_recipe', 'deviation_reason', 'resolved_arguments', 'resolved_arguments_full', 'trainer_arguments_full', 'execution_environment', 'dynamic_mz'):
             if key in previous:snapshot[key] = previous[key]
         if source=='model_train_arguments':snapshot['resolved_arguments']=dict(actual)
         # Report the full persisted configuration, not just comparison fields.
@@ -1335,13 +1341,21 @@ class YOLOPoseTrainer:
                 return model_key
         return self.get_latest_pose_model()
 
-    def validate_dataset(self, dataset_path: Path) -> Tuple[bool, str, Dict]:
+    def validate_dataset(self, dataset_path: Path, *, source_proof=None) -> Tuple[bool, str, Dict]:
         stats = {"train_images": 0, "val_images": 0, "test_images": 0, "kpt_shape": None, "nc": 0}
 
         dataset_path = Path(dataset_path)
         yaml_file = dataset_path / "data.yaml"
         if not yaml_file.exists():
             return False, "Brak data.yaml", stats
+        project_block_message=''
+        if (dataset_path/'metadata_manifest.json').is_file():
+            from .mz_project_material import _dataset_header,dataset_status
+            manifest_path=dataset_path/'metadata_manifest.json';stat=manifest_path.stat()
+            header=_dataset_header(str(manifest_path.resolve()),stat.st_size,stat.st_mtime_ns)
+            if header.get('binding'):
+                status=dataset_status(dataset_path,CONFIG.WORKSPACE_DIR)
+                if not status['current'] or status['working']:project_block_message=status['message']
 
         yaml_ok, yaml_msg, yaml_changed = ensure_yolo_dataset_yaml_points_to_root(dataset_path)
         if not yaml_ok:
@@ -1409,10 +1423,17 @@ class YOLOPoseTrainer:
             stats["test_images"] = sum(
                 1 for f in test_dir.iterdir() if f.suffix.lower() in CONFIG.IMAGE_EXTENSIONS
             )
+        if project_block_message:return False,project_block_message,stats
 
         try:
-            from ..registry.source_purpose import require_dataset_allowed
-            require_dataset_allowed(dataset_path)
+            if source_proof is not None:
+                # The authenticated Worker envelope binds these exact TRAIN/VAL
+                # files to native PZ1 qualification; omitted TEST is never rebuilt.
+                from alpr_worker.dynamic_mz import inspect_transferred_source
+                inspect_transferred_source(dataset_path,source_proof,recipe=source_proof['recipe'])
+            else:
+                from ..registry.source_purpose import require_dataset_allowed
+                require_dataset_allowed(dataset_path)
         except (ValueError, OSError) as exc:
             return False, str(exc), stats
         return True, "Dataset OK", stats
@@ -1604,6 +1625,16 @@ class YOLOPoseTrainer:
                     requested_protocol['resolution_experiment']=str(kwargs['resolution_experiment'])
             run_metadata['training_protocol_requested']=requested_protocol
 
+        if not resume_from and requested_protocol.get('dynamic_mz'):
+            from .dynamic_mz import request
+            dynamic_request=request(requested_protocol['dynamic_mz'])
+            if dynamic_request:
+                if training_target not in ('char','character'):raise ValueError('Dynamiczne uzupełnianie dotyczy tylko MZ Detect.')
+                if (kwargs.get('training_budget') or {}).get('mode') not in (None,'epochs'):
+                    raise ValueError('Dynamiczny MZ wymaga zaplanowanej liczby epok, bez budżetu kroków optymalizatora.')
+                requested_protocol.update(dynamic_mz=dynamic_request,ui_fine_tune_protocol=True,memory_policy='fixed',ram_safe_enabled=False)
+                run_metadata['training_protocol_requested']=requested_protocol
+
         if resume_from:
             run_id = self._resolve_run_id_from_resume_checkpoint(resume_from)
             logger.info(f"Rozpoznany run do wznowienia z checkpointu: {run_id or '[BRAK]'} | checkpoint={resume_from}")
@@ -1611,8 +1642,17 @@ class YOLOPoseTrainer:
             if not self.current_run:
                 logger.error(f"Nie znaleziono runu: {run_id}")
                 return None
+            if (self.current_run.training_protocol_requested or {}).get('dynamic_mz'):
+                supplied=dict(epochs=epochs,batch_size=batch_size,img_size=img_size,lr0=lr0,device=device)
+                for key,value in supplied.items():
+                    stored=getattr(self.current_run,key)
+                    if (str(value).removeprefix('cuda:')!=str(stored).removeprefix('cuda:') if key=='device' else value!=stored):
+                        raise ValueError('Wznowienie dynamiczne zachowuje ustawienia przebiegu: '+key)
             from .online_augmentation import inspect_resume_recipe
-            resume_recipe = inspect_resume_recipe(self.current_run, resume_from)
+            if (self.current_run.training_protocol_requested or {}).get('dynamic_mz'):
+                from .dynamic_mz_state import inspect_resume
+                resume_recipe=inspect_resume(self.current_run,resume_from)
+            else:resume_recipe = inspect_resume_recipe(self.current_run, resume_from)
             if resume_recipe.get('warning'):
                 logger.warning(resume_recipe['warning'])
                 if self.on_progress:self.on_progress(0., resume_recipe['warning'])
@@ -1800,14 +1840,19 @@ class YOLOPoseTrainer:
         dataset_root = Path(dataset_path)
         if not (dataset_root / "data.yaml").is_file():
             raise RuntimeError("Brak data.yaml podczas potwierdzania przygotowanego datasetu.")
-        prepared = build_training_dataset_snapshot(dataset_root, target=run.training_target)
+        proof=getattr(self,'_dynamic_source_proof',None)
+        if proof:
+            from alpr_worker.dynamic_mz import prepared_snapshot
+            prepared=prepared_snapshot(dataset_root,proof)
+        else:prepared = build_training_dataset_snapshot(dataset_root, target=run.training_target)
         if not prepared.get("split_sha256") or not prepared.get("total_images"):
             raise RuntimeError("Nie udało się potwierdzić plików przygotowanego datasetu.")
         stored = dict(run.training_dataset_snapshot or {})
         initial = dict(run.training_dataset_input_snapshot or stored)
         if 'report_metadata' in initial:
             prepared['report_metadata'] = initial['report_metadata']
-        if is_resuming and stored:
+        dynamic=((run.training_protocol_requested or {}).get('dynamic_mz') or {}).get('policy',{}).get('enabled')
+        if is_resuming and stored and not dynamic:
             matches, reason = training_dataset_snapshots_match(stored, prepared)
             if not matches:
                 raise RuntimeError(f"Dataset zmienił się podczas przygotowania wznowienia treningu: {reason}")
@@ -1827,7 +1872,12 @@ class YOLOPoseTrainer:
         logger.info(f"Dataset po przygotowaniu: {prepared['dataset_id']} | zmiana plików: {changed}")
 
     def _training_loop(self, model_file, dataset_path, epochs, batch_size, img_size, device, lr0, resume_from):
+        if (((self.current_run.training_protocol_requested or {}).get('dynamic_mz') or {}).get('experiment') and not getattr(self,'_mz_series_child',False)):
+            from .mz_series import run_series
+            return run_series(self,model_file,dataset_path,epochs,batch_size,img_size,device,lr0,resume_from)
         run = self.current_run
+        used_memory_fallback=False
+        dynamic_context=None
         try:
             self._reset_runtime_state()
             if not YOLO_AVAILABLE:
@@ -1841,6 +1891,15 @@ class YOLOPoseTrainer:
             dataset_profile = self._get_dataset_runtime_profile(dataset_path)
             # Z4FTGUI001-FIX02 trainer protocol
             requested_protocol = dict(getattr(run, "training_protocol_requested", None) or {})
+            dynamic_spec=None
+            if (requested_protocol.get('dynamic_mz') or {}).get('policy',{}).get('enabled'):
+                from .dynamic_mz import request as dynamic_request
+                dynamic_spec=dynamic_request(requested_protocol['dynamic_mz'])
+            if dynamic_spec:
+                from .dynamic_mz import DynamicRun
+                dynamic_context=DynamicRun(self,dataset_path,model_file,dynamic_spec,resume_from=resume_from,
+                    test_hooks=getattr(self,'_dynamic_test_hooks',None))
+                requested_protocol.update(ui_fine_tune_protocol=True,memory_policy='fixed',ram_safe_enabled=False)
             explicit_ft_protocol = bool(requested_protocol.get("ui_fine_tune_protocol"))
             explicit_augmentation = bool(requested_protocol.get('online_augmentation'))
             if not is_resuming and (getattr(run,'training_target','') in ('plate','char','character') or getattr(run,'strict_experiment',False)):
@@ -1942,7 +2001,8 @@ class YOLOPoseTrainer:
                 nonlocal dataset_verified
                 if explicit_augmentation or getattr(run,'training_protocol_requested',{}).get('mz_recipe')=='alpr.mz_safe.v1':
                     from .experiment_protocol import install_training_budget
-                    install_training_budget(_trainer,run.training_budget,run.training_budget_snapshot,resume=is_resuming)
+                    install_training_budget(_trainer,run.training_budget,run.training_budget_snapshot,
+                        resume=is_resuming or bool(dynamic_context and dynamic_context.resume_state))
                 runtime_args = getattr(_trainer, "args", None)
                 runtime_args = runtime_args if isinstance(runtime_args, dict) else getattr(runtime_args, "__dict__", None)
                 if isinstance(runtime_args, dict):
@@ -1989,7 +2049,7 @@ class YOLOPoseTrainer:
                 if self.should_stop:
                     raise InterruptedError("Zatrzymano")
                 if self.should_pause:
-                    self._save_checkpoint(trainer)
+                    if dynamic_context is None:self._save_checkpoint(trainer)
                     raise InterruptedError("Wstrzymano")
                 if not dataset_verified:
                     on_pretrain_routine_end(trainer)
@@ -2001,6 +2061,7 @@ class YOLOPoseTrainer:
                     self.on_batch_progress(batch_state["epoch"] + 1, 0, total_batches, 0.0)
 
             augmentation_epoch = [-1]
+            dynamic_stop_notice = [False]
             def on_train_batch_start(trainer):
                 # Ultralytics closes Mosaic after on_train_epoch_start, before
                 # the first batch. Observe the actual rebuilt transform graph.
@@ -2025,9 +2086,13 @@ class YOLOPoseTrainer:
                         (float(batch_state["batch"]) / float(total_batches)) * 100.0,
                     )
 
-                if self.should_stop:
+                if dynamic_context is not None and (self.should_stop or self.should_pause) and not dynamic_stop_notice[0]:
+                    dynamic_stop_notice[0]=True
+                    if self.on_progress:self.on_progress(100.0*current_epoch/max(1,epochs),'Kończenie bieżącej epoki i zapis pełnego stanu. Nowe obrazy nie zostaną dodane.')
+
+                if self.should_stop and dynamic_context is None:
                     raise InterruptedError("Zatrzymano")
-                if self.should_pause:
+                if self.should_pause and dynamic_context is None:
                     self._save_checkpoint(trainer)
                     raise InterruptedError("Wstrzymano")
 
@@ -2120,10 +2185,10 @@ class YOLOPoseTrainer:
                 }
 
             def on_fit_epoch_end(trainer):
-                if self.should_stop:
+                if self.should_stop and dynamic_context is None:
                     raise InterruptedError("Zatrzymano")
 
-                if self.should_pause:
+                if self.should_pause and dynamic_context is None:
                     self._save_checkpoint(trainer)
                     raise InterruptedError("Wstrzymano")
 
@@ -2185,7 +2250,7 @@ class YOLOPoseTrainer:
             last_training_error = None
             for attempt_index, attempt in enumerate(training_attempts):
                 dataset_verified = False
-                if is_resuming:
+                if is_resuming and dynamic_context is None:
                     logger.info(f"Wznawiam z: {resume_from}")
                     self.model = YoloClass(resume_from)
                 else:
@@ -2241,7 +2306,7 @@ class YOLOPoseTrainer:
                                 "not enough memory: RAM guard przed pierwszym batchem. "
                                 f"{self._format_ram_state(ram_guard_state)}"
                             )
-                    if is_resuming:
+                    if is_resuming and dynamic_context is None:
                         # Ultralytics oczekuje samej flagi resume=True przy wznawianiu treningu.
                         self.model.train(resume=True)
                     else:
@@ -2267,7 +2332,11 @@ class YOLOPoseTrainer:
                             "attempt_label": str(attempt.get("label") or ""),
                         })
                         self._capture_training_protocol(run, protocol_actual, source="model_train_arguments")
-                        self.model.train(**train_args)
+                        if dynamic_context is not None:
+                            from functools import partial
+                            from .dynamic_mz_trainer import DynamicDetectionTrainer
+                            self.model.train(trainer=partial(DynamicDetectionTrainer,dynamic_context=dynamic_context),**train_args)
+                        else:self.model.train(**train_args)
                     last_training_error = None
                     break
                 except Exception as train_error:
@@ -2329,6 +2398,9 @@ class YOLOPoseTrainer:
                 interrupted_status = TrainingStatus.PAUSED.value if self.should_pause else TrainingStatus.CANCELLED.value
                 train_dir = Path(run.output_dir) / "train"
                 last_weights = train_dir / "weights" / "last.pt"
+                if dynamic_context is not None:
+                    from .dynamic_mz_state import latest_path
+                    last_weights=latest_path(run) or last_weights
                 update_payload = {
                     "status": interrupted_status,
                     "current_epoch": runtime_epoch,
@@ -2408,6 +2480,9 @@ class YOLOPoseTrainer:
             runtime_epoch = self._resolve_runtime_epoch()
             train_dir = Path(run.output_dir) / "train"
             last_weights = train_dir / "weights" / "last.pt"
+            if dynamic_context is not None:
+                from .dynamic_mz_state import latest_path
+                last_weights=latest_path(run) or last_weights
 
             update_payload = {
                 "status": status,
@@ -2453,6 +2528,10 @@ class YOLOPoseTrainer:
             train_dir = Path(run.output_dir) / "train"
             last_weights = train_dir / "weights" / "last.pt"
             last_weights_value = "" if self._is_nonfinite_training_error(e) else str(last_weights) if last_weights.exists() else ""
+            if dynamic_context is not None:
+                from .dynamic_mz_state import latest_path
+                checkpoint=latest_path(run)
+                last_weights_value=str(checkpoint) if checkpoint else ''
             self.history.update_run(
                 run.id,
                 status=TrainingStatus.FAILED.value,
@@ -2584,7 +2663,7 @@ class YOLOPoseTrainer:
         self._reset_worker_ipc_state()
         self._reset_runtime_state()
 
-    def resume_training(self, run_id: str, *, progress_callback=None) -> Optional[str]:
+    def resume_training(self, run_id: str, *, progress_callback=None, execution_backend=None, execution_context=None) -> Optional[str]:
         run = self.history.get_run(run_id)
         if not run:
             return None
@@ -2615,9 +2694,15 @@ class YOLOPoseTrainer:
 
         # Qualify before repairing any historical progress/path metadata.
         from .online_augmentation import inspect_resume_recipe
-        inspect_resume_recipe(run, last_weights)
-
-        checkpoint_completed_epoch = self._resolve_completed_epoch_from_checkpoint(last_weights)
+        if (run.training_protocol_requested or {}).get('dynamic_mz'):
+            from .dynamic_mz_state import latest_path,inspect_resume
+            last_weights=latest_path(run)
+            if last_weights is None:raise ValueError('Brak pełnego checkpointu dynamicznego treningu.')
+            qualified=inspect_resume(run,last_weights)
+            checkpoint_completed_epoch=qualified['completed_epoch']
+        else:
+            inspect_resume_recipe(run, last_weights)
+            checkpoint_completed_epoch = self._resolve_completed_epoch_from_checkpoint(last_weights)
         if checkpoint_completed_epoch is not None:
             try:
                 history_epoch = int(getattr(run, "current_epoch", 0) or 0)
@@ -2636,6 +2721,7 @@ class YOLOPoseTrainer:
             int(getattr(run, "current_epoch", 0) or 0) + 1,
             1,
         )
+        if (Path(run.output_dir)/'mz_series.json').is_file():target_epochs=run.epochs
 
         return self.start_training(
             name=run.name + " (wznowiony)",
@@ -2648,4 +2734,6 @@ class YOLOPoseTrainer:
             lr0=run.lr0,
             resume_from=last_weights,
             progress_callback=progress_callback,
+            execution_backend=execution_backend,
+            execution_context=execution_context,
         )

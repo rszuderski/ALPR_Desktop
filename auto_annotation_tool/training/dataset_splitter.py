@@ -37,7 +37,7 @@ class DatasetSplitter:
                       output_dir: Path,
                       ratios: Dict[str, float],
                       progress_callback: Optional[Callable[[int, int, str], None]] = None,
-                      *, allow_new_experiment_split: bool = False
+                      *, allow_new_experiment_split: bool = False, allow_known_derivatives: bool = False
                       ) -> Tuple[bool, str, Dict]:
         """
         Dzieli dataset według podanych proporcji.
@@ -63,7 +63,7 @@ class DatasetSplitter:
         if augmentation_path.is_file():
             try:generated=json.loads(augmentation_path.read_text(encoding='utf-8-sig')).get('generated_files')
             except (OSError,ValueError,TypeError) as exc:return False,f'Nie można sprawdzić pochodzenia wariantu: {exc}',{}
-            if generated:
+            if generated and not allow_known_derivatives:
                 return False,'Ten wariant zawiera już syntetyki. Użyj go bezpośrednio w treningu albo świadomie wybierz jego oryginalną bazę do nowego eksperymentu.',{}
 
         prepared=(source_dir/'data.yaml').is_file() and (source_dir/'images/train').is_dir() and (source_dir/'images/val').is_dir()
@@ -78,13 +78,16 @@ class DatasetSplitter:
                     return False, 'Zewnętrzna baza zawiera zamrożony podział i chroniony test. Nie można dzielić jej ponownie.', {}
                 if manifest.get("dataset_type") == "char_yolo_detect":
                     augmentation=source_dir/'augmentation_manifest.json'
-                    if augmentation.is_file() and json.loads(augmentation.read_text(encoding='utf-8-sig')).get('generated_files'):
+                    if not allow_known_derivatives and augmentation.is_file() and json.loads(augmentation.read_text(encoding='utf-8-sig')).get('generated_files'):
                         return False,'Ten wariant zawiera już syntetyki. Podziel zbiór źródłowy, potem wygeneruj syntetyki tylko dla nowego train.',{}
-                    return self._split_character_groups(source_dir, output_dir, ratios, manifest, progress_callback)
+                    return self._split_character_groups(source_dir, output_dir, ratios, manifest, progress_callback,allow_known_derivatives=allow_known_derivatives)
             except (ValueError, OSError, TypeError, KeyError) as exc:
                 logger.exception("Nie udało się przygotować grupowego splitu datasetu źródłowego")
                 return False, f"Niepoprawny manifest źródłowy: {exc}", {}
         
+        if allow_known_derivatives:
+            return False,'Podział MZ wymaga zweryfikowanego manifestu fotografii źródłowych; wybierz bazę z pochodzeniem.',{}
+
         # Zbierz wszystkie obrazy
         all_images = []
         
@@ -160,7 +163,7 @@ class DatasetSplitter:
         
         return True, f"Podzielono {stats['total']} obrazów", stats
     
-    def _split_character_groups(self, source_dir, output_dir, ratios, manifest, progress_callback):
+    def _split_character_groups(self, source_dir, output_dir, ratios, manifest, progress_callback,*,allow_known_derivatives=False):
         """The Z4 char Detect path keeps declared source groups together."""
         if output_dir.resolve() == source_dir.resolve() or source_dir.resolve() in output_dir.resolve().parents:
             raise ValueError("Split output must be outside the source dataset")
@@ -168,9 +171,21 @@ class DatasetSplitter:
             raise ValueError("Split output must be empty")
         source_sha = hashlib.sha256((source_dir / "metadata_manifest.json").read_bytes()).hexdigest()
         manifest=copy.deepcopy(manifest)
+        if manifest.get('mz_project_binding'):
+            from .mz_project_material import validate_binding
+            from ..synthetic_plates.batch import sha
+            validate_binding(manifest['mz_project_binding'],CONFIG.WORKSPACE_DIR)
+            for item in manifest['items']:
+                if item.get('mz_project_sample'):
+                    for key,digest in (('image_path','image_sha256'),('label_path','label_sha256')):
+                        if sha(source_dir/item[key])!=item[digest]:raise ValueError('Zmieniono pliki kwalifikowanego eksportu.')
+        parents={};old_augmentations=[]
+        if allow_known_derivatives:
+            from .pz1_protocol import prepare_real_lineage_for_split
+            manifest,parents,old_augmentations=prepare_real_lineage_for_split(source_dir,manifest)
         if (source_dir/FILENAME).is_file():bind_source_groups(manifest['items'],source_dir/FILENAME)
         assignment = build_group_assignment(manifest, source_dataset_id=str(manifest.get("dataset_id") or source_dir.name),
-            source_manifest_sha256=source_sha, ratios=ratios, seed=self.random_seed)
+            source_manifest_sha256=source_sha, ratios=ratios, seed=self.random_seed,derivative_parent_by_pid=parents)
         for row in assignment["items"]:
             for key in ("source_image_path", "source_label_path"):
                 path = source_dir / row[key]
@@ -191,19 +206,39 @@ class DatasetSplitter:
             (output_dir / "labels" / split).mkdir(parents=True, exist_ok=True)
         self._create_data_yaml(source_dir, output_dir, list(ratios))
         derived = copy.deepcopy(manifest)
+        derived['items']=[row for row in derived['items'] if row['pid'] in split_by_pid]
         derived.update(split_enabled=True, split_seed=self.random_seed, source_dataset_id=assignment["source_dataset_id"],
             source_manifest_sha256=source_sha, split_assignment_manifest="split_assignment_manifest.json",
             assignment_sha256=assignment["assignment_sha256"], augmentation_mode="source_only", requested_images=0, generated_images=0)
+        if allow_known_derivatives:derived.update(protocol='real_mixed',evaluation_domain='real')
         for item in derived["items"]:
             row = split_by_pid[item["pid"]]
             item.update(split=row["split"], group_id=row["group_id"], crop_identity=row["crop_identity"],
                 image_path=row["image_path"], label_path=row["label_path"])
         for name, payload in [("metadata_manifest.json", derived), ("split_assignment_manifest.json", assignment)]:
             (output_dir / name).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        if parents:
+            from .pz1_procedural_plan import clone
+            by_image={str((source_dir/row['source_image_path']).resolve()):row for row in assignment['items']}
+            generated=[]
+            for record in old_augmentations:
+                row=by_image.get(str((source_dir/record['image']).resolve()))
+                if row is None:continue
+                record=clone(record);record.update(image=row['image_path'],label=row['label_path'])
+                for key in ('source_image','source_label'):record[key]=str((source_dir/record[key]).resolve())
+                generated.append(record)
+            (output_dir/'augmentation_manifest.json').write_text(json.dumps(dict(schema='alpr.augmentation.v1',generated_files=generated,
+                source_dataset_dir=str(source_dir.resolve()),stats=dict(completion_ok=True,generated=len(generated))),ensure_ascii=False,indent=2),encoding='utf-8')
         carry_training(output_dir,[source_dir])
         validation = validate_group_assignment(assignment, source_manifest=manifest)
         if not validation["ok"]:
             raise ValueError("Source-group leakage or incomplete assignment")
+        if allow_known_derivatives:
+            from ..synthetic_plates.batch import sha
+            if sha(source_dir/'metadata_manifest.json')!=source_sha:raise ValueError('Zmieniono źródłowy manifest podczas podziału.')
+            for item in manifest['items']:
+                for key,digest in (('image_path','image_sha256'),('label_path','label_sha256')):
+                    if sha(source_dir/item[key])!=item[digest]:raise ValueError('Zmieniono materiał podczas podziału grup.')
         stats.update(total=len(assignment["items"]), group_aware=True, assignment_sha256=assignment["assignment_sha256"],
             groups_total=assignment["counts"]["groups_total"], cross_split_group_leakage=0)
         return True, f"Podzielono {stats['total']} obrazów bez rozdzielania grup źródłowych", stats
@@ -370,10 +405,10 @@ names:
             names = config.get('names', {0: 'plate'})
             if isinstance(names, dict):
                 for idx, name in names.items():
-                    content += f"  {idx}: {name}\n"
+                    content += f"  {idx}: {json.dumps(str(name), ensure_ascii=False)}\n"
             elif isinstance(names, list):
                 for idx, name in enumerate(names):
-                    content += f"  {idx}: {name}\n"
+                    content += f"  {idx}: {json.dumps(str(name), ensure_ascii=False)}\n"
             
             if 'kpt_shape' in config:
                 content += f"\nkpt_shape: {config['kpt_shape']}\n"

@@ -2,6 +2,24 @@
 
 Desktop działa jak wcześniej: `python ./main.py`. Trening lokalny nie wymaga Workera.
 
+## Uruchomienie z kodu źródłowego
+
+Po [instalacji Desktopu](../README.md) w głównym katalogu klonu Windows wykonaj
+poniższe polecenia. Test sprawdza zależności bez uruchamiania usługi.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-worker.txt
+.\.venv\Scripts\python.exe worker.py launcher-check
+.\.venv\Scripts\python.exe worker.py launch
+```
+
+Żeby dodać skrót uruchamiany dwuklikiem, możesz zbudować program startowy
+kompilatorem .NET Framework. Wykonaj polecenie w katalogu bez istniejącego EXE.
+
+```powershell
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /reference:System.Windows.Forms.dll /win32icon:scripts\ALPR_Worker.ico /out:ALPR_Worker.exe scripts\ALPR_Worker.cs
+```
+
 ## Uruchomienie
 
 Na komputerze wykonawczym uruchom dwuklikiem **ALPR_Worker.exe** obok `main.py` i `worker.py`.
@@ -48,7 +66,7 @@ Nie kopiuje Workspace ani środowiska Python i nie zmienia parowania. Po aktuali
 To lokalne wdrożenie pakietu otrzymanego od zaufanego autora, nie automatyczna aktualizacja przez sieć. Manifest SHA sprawdza integralność, a nie podpis autora.
 Pełne podpisywanie i zatwierdzanie aktualizacji przez sieć pozostają następnym etapem. API nie uruchamia przesłanych skryptów ani poleceń systemowych.
 
-Małe biblioteki mDNS i zasobnika znajdują się w `worker_support/cp312-win_amd64`, z licencjami. Nie zmieniają systemowego środowiska Python.
+W pakiecie offline biblioteki mDNS i zasobnika znajdują się w `worker_support/cp312-win_amd64`, z licencjami. W klonie Git instaluje je `requirements-worker.txt`.
 Inny interpreter musi mieć zgodne zależności z `requirements-worker.txt`. W przypadku braku środowiska EXE pokazuje czytelny błąd.
 Launcher jest niewielkim programem .NET dla Windows i nie wymaga administratora do zwykłego uruchamiania. Źródło: `scripts/ALPR_Worker.cs`.
 

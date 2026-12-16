@@ -203,10 +203,13 @@ def record_hashes(row):
     return values-{''}
 
 
-def require_records_allowed(records, *, split='train', workspace=None):
+def require_records_allowed(records, *, split='train', workspace=None, allocation=None):
     from ..synthetic_plates.provenance import require_train
     records=list(records)
-    for row in records:require_train(row,row.get('split',split))
+    if allocation is not None:
+        from ..training.pz1_protocol import validate_allocation
+        validate_allocation(allocation)
+    for row in records:require_train(row,row.get('split',split),allocation=allocation)
     store=current_store(workspace);blocked=store.blocked()
     if not blocked['train']:return
     prepared=[(row,record_hashes(row)) for row in records]
@@ -223,6 +226,26 @@ def require_dataset_allowed(root, *, workspace=None):
     # Procedural TRAIN-only is independent of whether the local reservation
     # registry happens to be empty. Check typed ancestry, including derivatives.
     candidate=Path(root);candidate=candidate.parent if candidate.is_file() else candidate
+    from ..training.pz1_protocol import EXPERIMENT_FILE
+    if (candidate/EXPERIMENT_FILE).exists():
+        from ..training.source_inventory import build_source_inventory
+        require_inventory_allowed(build_source_inventory(candidate,role='char'),workspace=workspace)
+        return
+    unified=candidate/'pz1_train_composition.json'
+    if unified.is_file():
+        from ..training.pz1_procedural_plan import fingerprint
+        from ..training.pz1_unified_plan import _holdouts
+        record=json.loads(unified.read_text('utf-8-sig'))
+        payload={k:v for k,v in record.items() if k!='execution_sha256'}
+        metadata=json.loads((candidate/'metadata_manifest.json').read_text('utf-8-sig'))
+        if (fingerprint(payload)!=record.get('execution_sha256')
+                or metadata.get('pz1_unified_execution_sha256')!=record.get('execution_sha256')):
+            raise ValueError('Niezgodny podpis rozliczenia PZ1.')
+        frozen=record.get('evaluation_files')
+        if frozen is None:
+            composition=json.loads((candidate/'train_composition.json').read_text('utf-8-sig'))
+            frozen=composition['source_split']
+        _holdouts(candidate,frozen)
     meta=candidate/'metadata_manifest.json'
     if meta.is_file() and '"procedural_root"' in meta.read_text('utf-8-sig'):
         from ..training.source_inventory import build_source_inventory
@@ -254,6 +277,10 @@ def require_inventory_allowed(inventory, *, workspace=None):
     from ..training.source_inventory import validate_inventory
     validate_inventory(inventory,role=inventory["role"])
     if inventory['status']!='complete':raise ValueError('Nie można potwierdzić źródeł datasetu wobec trwałej rezerwacji testu.')
+    if inventory.get('synthetic_experiment'):
+        from ..training.pz1_protocol import reserve_evaluation
+        reserve_evaluation(inventory['synthetic_experiment']['allocation'],workspace,check_only=True,
+            evaluation_sha256=inventory['synthetic_experiment']['evaluation_sha256'])
     rows=[]
     for r in inventory['source_scene_hashes']:
         rows.extend(dict(source_image_sha256=r['sha256'],split=s) for s in r['splits'])

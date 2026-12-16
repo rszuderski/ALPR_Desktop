@@ -7,10 +7,14 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 import math
+import queue
 import random
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from . import z4_effects_ui as ui, z4_plate_scene_ui as scene_ui
+from .form_scroll import FormScroll
+from .z4_pz1_copy import EFFECTS as E, EFFECT_MODES
 
 from ..config import CONFIG, PIL_AVAILABLE, cv2, np
 from ..training import (
@@ -80,7 +84,8 @@ def _choose_range_slider_handle(
     return None
 
 class Step4AugmentationModal:
-    """Single modal with settings and side-by-side visual preview."""
+    _observer = None
+    """One effect editor and a shared source/result preview."""
 
     def __init__(
         self,
@@ -92,11 +97,28 @@ class Step4AugmentationModal:
         annotation_source=None,
         sample_pool_limit: int | None = None,
         install_callback=None,
+        preview_renderer=None,
+        procedural_settings=None,
     ):
         self.master = master
         self.annotation_source=annotation_source
+        # Optional generator-owned renderer; ordinary crops keep the same path.
+        self._preview_renderer=preview_renderer
+        self._procedural_settings=procedural_settings
+        self._crop_pool=bool(procedural_settings and procedural_settings.get("crop_mode"))
+        self._editing_crop=None
+        self._create_preset=bool(procedural_settings and procedural_settings.get("create_preset"))
+        self._effect_picker = None
+        self._procedural_completion=None
         self.target = CONFIG.normalize_task_target(target)
         self.initial_profile = (profile or AugmentationProfile()).normalized()
+        spatial_recipe = self.target == "char" and preview_renderer is not None
+        if hasattr(self.initial_profile, "scene_version") and not spatial_recipe:
+            raise ValueError("Scena przestrzenna wymaga proceduralnej tablicy MZ.")
+        if spatial_recipe:
+            self.initial_profile = scene_ui.import_recipe(self.initial_profile, master)
+        self._legacy_input = None
+        self._protected_presets = getattr(preview_renderer, 'protected_presets', set())
         self.sample_images = []
         seen_sample_paths: set[str] = set()
         for path in list(sample_images or []):
@@ -132,11 +154,15 @@ class Step4AugmentationModal:
         self._memory_snapshot: dict = {}
 
         self.window = tk.Toplevel(master)
+        direct_picker = bool(procedural_settings and procedural_settings.get("open_picker"))
+        if direct_picker or self._create_preset:
+            self.window.withdraw()
         from ..training.resource_monitor import desktop_resource_sampler
         self._shared_resources=desktop_resource_sampler(self.window)
         self._shared_resources.subscribe(self.window,self._receive_resources)
-        self.window.title("Syntetyczne zwiększanie datasetu")
-        self._configure_modal_window(master)
+        self.window.title(E["E01"])
+        if not (direct_picker or self._create_preset):
+            self._configure_modal_window(master)
         self.window.geometry("980x720")
         self.window.minsize(860, 620)
         self.window.protocol("WM_DELETE_WINDOW", self._cancel)
@@ -149,7 +175,7 @@ class Step4AugmentationModal:
         self.window.bind("<space>", self._on_space_key, add="+")
         self.window.bind("<Key-space>", self._on_space_key, add="+")
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            self.window.bind(sequence, self._on_preview_mousewheel, add="+")
+            self.window.bind(sequence, lambda event: "break", add="+")
         for sequence in (
             "<Left>",
             "<Right>",
@@ -197,7 +223,7 @@ class Step4AugmentationModal:
         self.mz_work_area_width_var=tk.StringVar(value=str(self.initial_profile.mz_work_area_width))
         self.mz_work_area_height_var=tk.StringVar(value=str(self.initial_profile.mz_work_area_height))
         self.mz_work_area_size_var=tk.StringVar(value='Wymiary wyniku pojawią się po renderowaniu.')
-        self.mz_work_area_mode_var.trace_add('write',lambda *_: self._update_mz_work_area_controls())
+        ui.watch_value(self.window, self.mz_work_area_mode_var, lambda *_: self._update_mz_work_area_controls())
         self.perspective_horizontal_var = tk.DoubleVar(value=self.initial_profile.perspective_horizontal)
         self.perspective_vertical_var = tk.DoubleVar(value=self.initial_profile.perspective_vertical)
         self.detail_scale_var = tk.DoubleVar(value=self.initial_profile.detail_scale)
@@ -243,7 +269,7 @@ class Step4AugmentationModal:
             if getattr(self.initial_profile, "night_light_strength", None) is not None
             else DEFAULT_BASE_LIGHT_STRENGTH
         )
-        if initial_base_light <= 0.001:
+        if not spatial_recipe and initial_base_light <= 0.001:
             initial_base_light = DEFAULT_BASE_LIGHT_STRENGTH
         self.night_light_var = tk.DoubleVar(value=initial_base_light)
         self.night_bloom_var = tk.DoubleVar(value=float(getattr(self.initial_profile, "night_bloom_strength", 0.0) or 0.0))
@@ -409,7 +435,7 @@ class Step4AugmentationModal:
         self.dirt_flow_opacity_max_var = tk.DoubleVar(value=float(self.initial_profile.dirt_flow_opacity_max))
         self.dirt_flow_stop_on_contour_var = tk.BooleanVar(value=bool(getattr(self.initial_profile, "dirt_flow_stop_on_dark_contour", False)))
         initial_relief_strength = float(getattr(self.initial_profile, "dark_relief_strength", 0.30) or 0.0)
-        if initial_relief_strength <= 0.001 and self.target != "plate":
+        if not spatial_recipe and initial_relief_strength <= 0.001 and self.target != "plate":
             initial_relief_strength = 0.30
         self.dark_relief_var = tk.DoubleVar(value=initial_relief_strength)
         self.contour_detection_sensitivity_var = tk.DoubleVar(value=float(getattr(self.initial_profile, "contour_detection_sensitivity", 0.55) if getattr(self.initial_profile, "contour_detection_sensitivity", None) is not None else 0.55))
@@ -435,6 +461,9 @@ class Step4AugmentationModal:
         self.class_var = tk.StringVar(value=default_class)
         self._preview_after_id = None
         self._raw_preview_request_id = 0
+        self._completions = queue.SimpleQueue()
+        self._effect_cancel = threading.Event()
+        self._delivery = None
         self._raw_preview_worker_running = False
         self._raw_preview_pending = False
 
@@ -450,7 +479,10 @@ class Step4AugmentationModal:
         self._vector_drag_end: tuple[int, int] | None = None
         self._vector_positions: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {}
         self._effect_seed = int(getattr(self.initial_profile, "seed", 42) or 42)
-        self._active_toolbox = "geometry"
+        scene_ui.setup(self)
+        from . import z4_mt_scene_ui
+        z4_mt_scene_ui.setup(self)
+        self._active_toolbox = self._domain_toolboxes()[0][0]
         self._effect_inspector_visible = True
         self._toolbox_buttons: dict[str, tk.Widget] = {}
         self._inspector_anchor_widgets: dict[str, tk.Widget] = {}
@@ -511,22 +543,34 @@ class Step4AugmentationModal:
         self._preview_pan_drag: tuple[int, int, float, float] | None = None
         self._preview_canvas_mappings: dict[int, dict[str, float]] = {}
         self._fullscreen_show_original = False
-        self._tab_toggle_bindtag = f"AugmentationPreviewTabToggle{id(self)}"
         self._preview_fullscreen_grid_snapshot: dict[str, dict] = {}
         self._manual_randomness = normalize_manual_randomness_config(
             getattr(self.initial_profile, "manual_randomness", {}),
             self.target,
         )
+        self._observer = None
+        session = getattr(preview_renderer, "observer", None)
+        if session is not None and self._scene_controls:
+            from .z4_scene_preview import ScenePreview
+            self._observer = ScenePreview(self, session)
+            self._apply_scene_view_preset("xy")
         self._refresh_extra_count_title()
 
         self._bind_range_guards()
         self._build()
         self._bind_fullscreen_preview_tab_toggle()
+        self.window.bind("<Destroy>", self._drop_preview_images, add="+")
         self._bind_realtime_preview()
-        self.mz_geometry_on_crop_var.trace_add('write',lambda *_:self.window.after_idle(self._refresh_geometry_inspector))
+        ui.watch_value(self.window, self.mz_geometry_on_crop_var, lambda *_:self.window.after_idle(self._refresh_geometry_inspector))
         self._refresh_dependency_status()
+        if direct_picker:
+            self._choose_created_effects()
         self._center_window_on_master()
-        self._refresh_preview()
+        if direct_picker or self._create_preset:
+            self.window.deiconify()
+            self._configure_modal_window(master)
+        if not direct_picker:
+            self._refresh_preview()
 
     def _configure_modal_window(self, master):
         """Keep the tab blocked while preserving a normal maximizable window."""
@@ -560,364 +604,195 @@ class Step4AugmentationModal:
                 pass
 
     def _center_window_on_master(self):
-        try:
-            self.window.update_idletasks()
-            width = max(1, int(self.window.winfo_width() or self.window.winfo_reqwidth() or 980))
-            height = max(1, int(self.window.winfo_height() or self.window.winfo_reqheight() or 720))
-            master = self.master
-            master.update_idletasks()
-            root_x = int(master.winfo_rootx())
-            root_y = int(master.winfo_rooty())
-            root_w = int(master.winfo_width() or master.winfo_screenwidth())
-            root_h = int(master.winfo_height() or master.winfo_screenheight())
-            if root_w <= 1 or root_h <= 1:
-                raise ValueError("master geometry not ready")
-            x = root_x + max(0, (root_w - width) // 2)
-            y = root_y + max(0, (root_h - height) // 2)
-        except Exception:
-            try:
-                width = max(1, int(self.window.winfo_width() or self.window.winfo_reqwidth() or 980))
-                height = max(1, int(self.window.winfo_height() or self.window.winfo_reqheight() or 720))
-                screen_w = int(self.window.winfo_screenwidth())
-                screen_h = int(self.window.winfo_screenheight())
-                x = max(0, (screen_w - width) // 2)
-                y = max(0, (screen_h - height) // 2)
-            except Exception:
-                return
-        try:
-            self.window.geometry(f"{width}x{height}+{x}+{y}")
-        except Exception:
-            pass
+        from .z4_dialog_geometry import fit_dialog
+        fit_dialog(self.window, self.master, width=1280, height=800, scale=True)
 
     def show(self) -> AugmentationProfile | None:
         self.window.wait_window()
         return self.result
 
+    def _drop_preview_images(self, event):
+        if event.widget is self.window:
+            self._effects_closed=True
+            pane_job=getattr(self,'_mt_pane_after',None)
+            if pane_job is not None:
+                self.window.after_cancel(pane_job)
+                self._mt_pane_after=None
+            redraw=getattr(self,'_view_redraw_after',None)
+            if redraw is not None:
+                self.window.after_cancel(redraw)
+                self._view_redraw_after=None
+            if self.target=='plate':
+                from ..synthetic_plates.backend import close_shared_backend
+                close_shared_backend()
+            self._close_picker()
+            self._cancel_pending_preview()
+            self._presented_payload = self._preview_renderer = None
+            self.__dict__.pop("_last_preview_payload", None)
+            self.__dict__.pop("_last_original_preview_payload", None)
+            self.augmented_canvas._raster_photo = None
+            # A render may retain this closed editor until its job ends. As in
+            # PlateGeneratorWindow.destroy, release Tcl-owned values on Tk's
+            # thread; a later renderer GC must never finalize these variables.
+            memo={}
+            def drop(value):
+                if isinstance(value,(tk.Variable,tk.Image)) or (PIL_AVAILABLE and isinstance(value,ImageTk.PhotoImage)):
+                    return None
+                if isinstance(value,(dict,list,tuple)):
+                    if id(value) in memo:return memo[id(value)]
+                    if isinstance(value,dict):
+                        clean={};memo[id(value)]=clean
+                        clean.update((key,drop(item)) for key,item in value.items())
+                    else:
+                        clean=[];memo[id(value)]=clean;clean.extend(drop(item) for item in value)
+                        if isinstance(value,tuple):clean=tuple(clean);memo[id(value)]=clean
+                    return clean
+                return value
+            for name,value in tuple(vars(self).items()):
+                if isinstance(value,(tk.Variable,tk.Image,dict,list,tuple)) or (PIL_AVAILABLE and isinstance(value,ImageTk.PhotoImage)):
+                    setattr(self,name,drop(value))
+
     def _bind_fullscreen_preview_tab_toggle(self):
-        sequences = ("<Tab>", "<ISO_Left_Tab>", "<Shift-Tab>")
-        tag = str(getattr(self, "_tab_toggle_bindtag", "") or "")
-        if not tag:
-            return
+        # The preview owns Tab while focused. Form controls keep native traversal.
+        self.augmented_canvas.configure(takefocus=True)
+        for key in ("<Tab>", "<ISO_Left_Tab>", "<Shift-Tab>"):
+            self.augmented_canvas.bind(key, self._on_tab_key)
 
-        try:
-            for sequence in sequences:
-                self.window.bind_class(tag, sequence, self._on_tab_key)
-        except Exception:
-            pass
-
-        skipped_classes = {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox"}
-
-        def bind_tree(widget):
-            try:
-                widget_class = str(widget.winfo_class() or "")
-                if widget_class not in skipped_classes:
-                    tags = list(widget.bindtags())
-                    if tag not in tags:
-                        insert_at = 1 if tags else 0
-                        tags.insert(insert_at, tag)
-                        widget.bindtags(tuple(tags))
-            except Exception:
-                pass
-            try:
-                for child in widget.winfo_children():
-                    bind_tree(child)
-            except Exception:
-                pass
-
-        try:
-            self.window.bind("<ISO_Left_Tab>", self._on_tab_key)
-            self.window.bind("<Shift-Tab>", self._on_tab_key)
-        except Exception:
-            pass
-        try:
-            bind_tree(self.window)
-        except Exception:
-            pass
-        canvas = getattr(self, "augmented_canvas", None)
-        if canvas is not None:
-            try:
-                canvas.configure(takefocus=True)
-            except Exception:
-                pass
 
     def _build(self):
         self._build_compact_layout()
         return
 
-
     def _build_compact_layout(self):
-        self.window.geometry("1160x720")
-        self.window.minsize(960, 620)
-
-        outer = ttk.Frame(self.window, padding=10)
-        outer.pack(fill=tk.BOTH, expand=True)
+        win = self.window
+        self.ui = ui.DialogStyle(win)
+        gap, margin = ui.px(win, 8), ui.px(win, 8)
+        width = min(ui.px(win, 1280), win.winfo_screenwidth() - 48)
+        height = min(ui.px(win, 800), win.winfo_screenheight() - 88)
+        win.geometry(f"{width}x{height}")
+        win.minsize(min(width, max(960, ui.px(win, 880))), min(height, 620))
+        outer = ttk.Frame(win, padding=margin)
+        outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(1, weight=1)
+        outer.rowconfigure(3, weight=1)
+        header = self.header_frame = ttk.Frame(outer)
+        header.grid(row=0, column=0, sticky="ew", pady=(0, gap//2))
+        header.columnconfigure(2, weight=1)
+        ttk.Label(header, text=E["E01"], font=self.ui.title).grid(row=0, column=0)
+        ui.hint(header, self.ui, "E01").grid(row=0, column=1, padx=gap)
+        scope = (self._procedural_settings or {}).get("scope") or (
+            "MT · pełna scena" if self.target == "plate" else
+            "MZ · tablice proceduralne" if self._preview_renderer else "MZ · wycinek tablicy")
+        self.effect_scope = scope
+        if self._procedural_settings and not self._create_preset:
+            self.clean_notice = ttk.Label(header, width=1, anchor="center")
+            self.clean_notice.grid(row=0, column=2, sticky="ew", padx=gap)
+            self.clean_notice.bind("<Enter>", lambda _: self._schedule_inspector_tooltip(
+                self.clean_notice, self.clean_notice.cget("text")), add="+")
+            self.clean_notice.bind("<Leave>", lambda _: self._hide_inspector_tooltip(), add="+")
+        ttk.Label(header, text=scope, anchor="e").grid(row=0, column=3, sticky="e")
+        self.dependency_alert = ttk.Label(header, text="Albumentations: brak")
+        self.dependency_alert.grid(row=0, column=4, padx=(gap, 0))
+        self.dep_install_btn = ui.button(header, self.ui, E["E15"], self._install_dependency)
+        self.dep_install_btn.grid(row=0, column=5, padx=(gap, 0))
 
-        header = ttk.Frame(outer)
-        self.header_frame = header
-        header.grid(row=0, column=0, sticky=tk.EW, pady=(0, 8))
-        header.columnconfigure(0, weight=1)
+        actions = self.profile_bar = ttk.Frame(outer)
+        actions.grid(row=2, column=0, sticky="ew", pady=(0, gap))
+        actions.columnconfigure(3, weight=1)
+        load_action = ("choose_effects", "pick", self._choose_created_effects) if (
+            self._procedural_settings and self._scene_controls) else (
+            "E07.load", "pick", self._load_augmentation_profile_from_file)
+        commands = [] if self._create_preset else [load_action, ("E07.save", "save", self._save_augmentation_profile_to_preset)]
+        if not self._crop_pool and not (self._procedural_settings and self._scene_controls):
+            commands.append(("E03.open", "effects", self._open_manual_randomness_modal))
+        for col, (key, icon, command) in enumerate(commands):
+            ui.button(actions, self.ui, E[key], command, icon).grid(
+                row=0, column=col, sticky="ew", padx=(0, gap))
+            actions.columnconfigure(col, uniform="profiles")
+        ttk.Label(actions, textvariable=self.randomness_mode_var, anchor="w").grid(row=0, column=3, sticky="ew")
+        self.show_parameters = ui.button(actions, self.ui, E["E16.show"], self._show_effect_inspector, "settings")
+        self.show_parameters.grid(row=0, column=4, padx=(gap, 0))
+        self.show_parameters.grid_remove()
 
-        ttk.Label(
-            header,
-            text="Edytor efekt\u00f3w augmentacji",
-            font=("Segoe UI", 13, "bold"),
-        ).grid(row=0, column=0, sticky=tk.W)
-
-        dep_row = ttk.Frame(header)
-        dep_row.grid(row=0, column=1, sticky=tk.E)
-        self.dep_status_lbl = ttk.Label(dep_row, text="Albumentations: sprawdzam...")
-        self.dep_status_lbl.pack(side=tk.LEFT)
-        self.dep_install_btn = ttk.Button(dep_row, text="Doinstaluj", command=self._install_dependency)
-        self.dep_install_btn.pack(side=tk.LEFT, padx=(8, 0))
-
-        effect_intro_label = ttk.Label(
-            header,
-            text="Dostrój efekt bazowy. Liczbę generowanych obrazów ustawiasz w PZ1.",
-            justify=tk.LEFT,
-            wraplength=980,
-        )
-        effect_intro_label.grid(row=1, column=0, columnspan=2, sticky=tk.W, pady=(2, 0))
-
-        body = ttk.Frame(outer)
-        body.grid(row=1, column=0, sticky=tk.NSEW)
+        body = self.editor_body = ttk.Frame(outer)
+        body.grid(row=3, column=0, sticky="nsew")
         body.columnconfigure(0, weight=1)
-        body.columnconfigure(1, weight=0)
         body.rowconfigure(0, weight=1)
-
-        controls_host = ttk.Frame(body, width=340)
-        self.controls_host = controls_host
-        controls_host.grid(row=0, column=0, sticky=tk.NS, padx=(0, 10))
-        controls_host.grid_propagate(False)
-        controls_host.columnconfigure(0, weight=1)
-        controls_host.rowconfigure(0, weight=1)
-
-        controls_canvas = tk.Canvas(controls_host, highlightthickness=0, bd=0)
-        controls_scrollbar = ttk.Scrollbar(controls_host, orient=tk.VERTICAL, command=controls_canvas.yview)
-        controls_canvas.configure(yscrollcommand=controls_scrollbar.set)
-        controls_canvas.grid(row=0, column=0, sticky=tk.NSEW)
-        controls_scrollbar.grid(row=0, column=1, sticky=tk.NS)
-
-        controls = ttk.Frame(controls_canvas)
-        controls_window = controls_canvas.create_window((0, 0), window=controls, anchor=tk.NW)
-        controls.columnconfigure(0, weight=1)
-
-        def refresh_controls_scroll(_event=None):
-            try:
-                controls_canvas.configure(scrollregion=controls_canvas.bbox("all"))
-            except Exception:
-                pass
-
-        def resize_controls_window(event):
-            try:
-                controls_canvas.itemconfigure(controls_window, width=max(1, int(event.width)))
-            except Exception:
-                pass
-
-        def scroll_controls(event):
-            try:
-                if getattr(event, "num", None) == 4:
-                    units = -3
-                elif getattr(event, "num", None) == 5:
-                    units = 3
-                else:
-                    delta = int(getattr(event, "delta", 0) or 0)
-                    units = -1 * int(delta / 120) if delta else 0
-                if units:
-                    controls_canvas.yview_scroll(units, "units")
-                    return "break"
-            except Exception:
-                return None
-            return None
-
-        def bind_controls_scroll_tree(widget):
-            try:
-                for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-                    widget.bind(sequence, scroll_controls, add="+")
-                for child in widget.winfo_children():
-                    bind_controls_scroll_tree(child)
-            except Exception:
-                pass
-
-        controls.bind("<Configure>", refresh_controls_scroll, add="+")
-        controls_canvas.bind("<Configure>", resize_controls_window, add="+")
-        self.window.after_idle(lambda: bind_controls_scroll_tree(controls))
-
-        dataset_settings = ttk.LabelFrame(controls, text=" Parametry datasetu ", padding=8)
-        dataset_settings.grid(row=0, column=0, sticky=tk.EW, pady=(0, 8))
-        dataset_settings.columnconfigure(1, weight=1)
-        ttk.Label(
-            dataset_settings,
-            textvariable=self.extra_count_title_var,
-            font=("Segoe UI", 10, "bold"),
-        ).grid(row=0, column=0, columnspan=3, sticky=tk.W, pady=(0, 5))
-        ttk.Label(dataset_settings, text="Liczba nowych zdjęć").grid(row=1, column=0, sticky=tk.W, pady=2)
-        ttk.Spinbox(dataset_settings, from_=0, to=100000, textvariable=self.extra_var, width=8).grid(row=1, column=1, sticky=tk.EW, pady=2)
-        ttk.Label(dataset_settings, text="dopisz do train").grid(row=1, column=2, sticky=tk.W, padx=(6, 0), pady=2)
-        ttk.Label(dataset_settings, text="Baza losowania").grid(row=2, column=0, sticky=tk.W, pady=2)
-        ttk.Spinbox(dataset_settings, from_=1, to=self.sample_pool_limit, textvariable=self.sample_var, width=8).grid(row=2, column=1, sticky=tk.EW, pady=2)
-        ttk.Label(dataset_settings, text=f"max {self.sample_pool_limit}").grid(row=2, column=2, sticky=tk.W, padx=(6, 0), pady=2)
-        if self.target == "plate":
-            ttk.Label(dataset_settings, text="Klasa YOLO").grid(row=3, column=0, sticky=tk.W, pady=(6, 0))
-            ttk.Entry(dataset_settings, textvariable=self.class_var, width=14, state="readonly").grid(row=3, column=1, sticky=tk.EW, pady=(6, 0))
-        else:
-            ttk.Label(
-                dataset_settings,
-                text="Klasy znaków zgodne z data.yaml.",
-                wraplength=260,
-            ).grid(row=3, column=0, columnspan=2, sticky=tk.W, pady=(6, 0))
-
-        dataset_settings.grid_remove()
-
-        image_settings = ttk.LabelFrame(controls, text=" Obraz i deszcz ", padding=6)
-        image_settings.grid(row=1, column=0, sticky=tk.EW)
-        image_settings.columnconfigure(1, weight=1)
-        image_settings.columnconfigure(3, weight=1)
-
-        def spin_cell(row, col, label, variable, from_, to, increment, width=6):
-            ttk.Label(image_settings, text=label).grid(row=row, column=col, sticky=tk.W, pady=1, padx=(0, 4))
-            ttk.Spinbox(
-                image_settings,
-                from_=from_,
-                to=to,
-                increment=increment,
-                textvariable=variable,
-                width=width,
-            ).grid(row=row, column=col + 1, sticky=tk.EW, pady=1, padx=(0, 8 if col == 0 else 0))
-
-        spin_cell(0, 0, "Obrót", self.rotation_var, -15, 15, 1)
-        spin_cell(0, 2, "Jasność", self.brightness_var, 0.0, 0.25, 0.01)
-        spin_cell(1, 0, "Kontrast", self.contrast_var, 0.0, 0.25, 0.01)
-        spin_cell(1, 2, "Nasycenie", self.saturation_var, 0.0, 3.0, 0.01)
-        spin_cell(2, 0, "Rozmycie", self.blur_strength_var, 0.0, 1.0, 0.05)
-        spin_cell(2, 2, "Szum", self.noise_var, 0.0, 0.08, 0.005)
-        spin_cell(3, 0, "Ziarno", self.noise_grain_var, 1, 12, 1)
-        spin_cell(3, 2, "Gęstość deszczu", self.rain_var, 0.0, 1.0, 0.05)
-        spin_cell(4, 0, "Kropla", self.rain_drop_size_var, 0.0, 1.0, 0.05)
-
-        dirt_flow_settings = ttk.LabelFrame(controls, text=" Błoto i światło ", padding=6)
-        dirt_flow_settings.grid(row=2, column=0, sticky=tk.EW, pady=(8, 0))
-        dirt_flow_settings.columnconfigure(1, weight=1)
-        dirt_flow_settings.columnconfigure(3, weight=1)
-
-        def compact_spin(row, col, label, variable, from_, to, increment, width=6):
-            ttk.Label(dirt_flow_settings, text=label).grid(row=row, column=col, sticky=tk.W, pady=1, padx=(0, 4))
-            ttk.Spinbox(
-                dirt_flow_settings,
-                from_=from_,
-                to=to,
-                increment=increment,
-                textvariable=variable,
-                width=width,
-            ).grid(row=row, column=col + 1, sticky=tk.EW, pady=1, padx=(0, 8 if col == 0 else 0))
-
-        compact_spin(0, 0, "Grudki", self.dirt_flow_points_var, 0, 2000, 1, 6)
-        compact_spin(0, 2, "Rozm. plam", self.dirt_flow_splash_scale_var, 0.0, 1.0, 0.05)
-        compact_spin(1, 0, "Dł. smug", self.dirt_flow_trail_length_var, 0.0, 1.0, 0.05)
-        compact_spin(1, 2, "Wilgoć", self.dirt_flow_humidity_var, 0.0, 1.0, 0.05)
-        compact_spin(2, 0, "Krycie min", self.dirt_flow_opacity_min_var, 0.0, 1.0, 0.05)
-        compact_spin(2, 2, "Krycie max", self.dirt_flow_opacity_max_var, 0.0, 1.0, 0.05)
-        compact_spin(3, 0, "Prędkość/uderzenie", self.vehicle_speed_var, 0.0, 1.0, 0.05)
-        compact_spin(3, 2, "Wypukłość konturów", self.dark_relief_var, 0.0, 3.0, 0.05)
-        preview_shell = ttk.LabelFrame(body, text=" Podgląd ", padding=8)
-        try:
-            image_settings.grid_remove()
-            dirt_flow_settings.grid_remove()
-        except Exception:
-            pass
-
-        domain_info = ttk.LabelFrame(controls, text=" Domena augmentacji ", padding=8)
-        domain_info.grid(row=1, column=0, sticky=tk.EW, pady=(8, 0))
-        domain_info.columnconfigure(0, weight=1)
-        ttk.Label(
-            domain_info,
-            text=self._domain_info_text(),
-            justify=tk.LEFT,
-            wraplength=270,
-        ).grid(row=0, column=0, sticky=tk.EW)
-        controls_host.grid_remove()
-        self._effects_controls_panel_hidden = True
-
-        preview_shell.grid(row=0, column=0, sticky=tk.NSEW)
+        preview_shell = ttk.Frame(body)
+        preview_shell.grid(row=0, column=0, sticky="nsew")
         preview_shell.columnconfigure(0, weight=1)
         preview_shell.rowconfigure(1, weight=1)
         self._build_effect_inspector(body)
 
-        preview_toolbar = ttk.Frame(preview_shell)
-        self.preview_toolbar = preview_toolbar
-        preview_toolbar.grid(row=0, column=0, sticky=tk.EW, pady=(0, 6))
-        preview_toolbar.columnconfigure(0, weight=1)
-        # Reserve three text lines. Neither a worker status nor a long filename
-        # may change the canvas geometry and feed Configure back into rendering.
-        self.preview_status_frame = ttk.Frame(preview_toolbar, width=1)
-        self.preview_status_frame.grid(row=0, column=0, sticky=tk.EW)
-        self.preview_status_frame.grid_propagate(False)
-        self.preview_status_lbl = ttk.Label(self.preview_status_frame, text="Ag\nAg\nAg", width=1,
-            anchor=tk.NW, justify=tk.LEFT, padding=(0, 4))
-        # Measure the actual ttk label, including the current theme's padding.
-        self.preview_status_frame.configure(height=self.preview_status_lbl.winfo_reqheight())
-        self.preview_status_lbl.configure(text="")
-        self.preview_status_lbl.place(x=0, y=0, relwidth=1, relheight=1)
-        self.preview_status_frame.bind('<Configure>', lambda event:
-            self.preview_status_lbl.configure(wraplength=max(1, event.width - 4)), add='+')
-        self.preview_status_lbl.bind('<Enter>', lambda _event: self._schedule_inspector_tooltip(
-            self.preview_status_lbl, self.preview_status_lbl.cget('text')), add='+')
-        self.preview_status_lbl.bind('<Leave>', lambda _event: self._hide_inspector_tooltip(), add='+')
-        randomness_box = ttk.Frame(preview_toolbar)
-        randomness_box.grid(row=0, column=1, sticky=tk.E, padx=(12, 0))
-        self.annotations_check = ttk.Checkbutton(randomness_box, text="Pokaż anotacje",
-                                                variable=self.geometry_annotations_var)
-        self.annotations_check.pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Label(randomness_box, text="Losowość serii").pack(side=tk.LEFT, padx=(0, 6))
-        self.randomness_combo = ttk.Combobox(
-            randomness_box,
-            textvariable=self.randomness_mode_var,
-            values=[label for _mode, label in self._randomness_label_pairs()],
-            state="readonly",
-            width=14,
-        )
-        self.randomness_combo.pack(side=tk.LEFT)
-        ttk.Button(
-            randomness_box,
-            text="Odchyłki serii",
-            command=self._open_manual_randomness_modal,
-        ).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(
-            randomness_box,
-            text="Wczytaj preset",
-            command=self._load_augmentation_profile_from_file,
-        ).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(
-            randomness_box,
-            text="Zapisz preset",
-            command=self._save_augmentation_profile_to_preset,
-        ).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(
-            randomness_box,
-            text="Ustawienia",
-            command=self._show_effect_inspector,
-        ).pack(side=tk.LEFT, padx=(8, 0))
-
-        def fit_preview_toolbar(event):
-            children=randomness_box.winfo_children()
-            needed=sum(child.winfo_reqwidth()+6 for child in children)
-            mode='stacked' if event.width<needed+10 else 'two_rows' if event.width<1450 else 'wide'
-            if mode==getattr(self,'_preview_toolbar_mode',None):return
-            self._preview_toolbar_mode=mode
-            for child in children:child.pack_forget();child.grid_forget()
-            if mode=='stacked':
-                columns=4 if event.width>=620 else 3
-                for i,child in enumerate(children):child.grid(row=i//columns,column=i%columns,sticky='w',padx=(0,5),pady=2)
-            else:
-                for i,child in enumerate(children):child.pack(side=tk.LEFT,padx=(0 if i==0 else 6,0))
-            if mode=='wide':
-                self.preview_status_frame.grid_configure(row=0,column=0,columnspan=1)
-                randomness_box.grid_configure(row=0,column=1,columnspan=1,sticky=tk.E)
-            else:
-                randomness_box.grid_configure(row=0,column=0,columnspan=2,sticky=tk.W)
-                self.preview_status_frame.grid_configure(row=1,column=0,columnspan=2)
-        preview_toolbar.bind('<Configure>',fit_preview_toolbar,add='+')
+        toolbar = self.preview_toolbar = ttk.Frame(preview_shell)
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, gap))
+        toolbar.columnconfigure(1, weight=1)
+        self.toolbox_bar = ttk.Frame(toolbar)
+        self.toolbox_bar.grid(row=0, column=0, sticky="w")
+        self._build_toolbox_bar()
+        self.preview_status_frame = ui.line_host(outer)
+        self.preview_status_frame.grid(row=4, column=0, sticky="ew", pady=(gap//2, 0))
+        self.preview_status_lbl = ttk.Label(self.preview_status_frame, width=1, anchor="w")
+        self.preview_status_lbl.grid(row=0, column=0, sticky="ew")
+        self.preview_status_lbl.bind("<Enter>", lambda _: self._schedule_inspector_tooltip(
+            self.preview_status_lbl, self.preview_status_lbl.cget("text")), add="+")
+        self.preview_status_lbl.bind("<Leave>", lambda _: self._hide_inspector_tooltip(), add="+")
+        tools = ttk.Frame(toolbar)
+        tools.grid(row=1, column=0, sticky="ew")
+        choices = ("Bez efektów", E["model_view"])
+        if self._observer:
+            choices += (E["scene_view"],)
+        self.compare_view = tk.StringVar(win, choices[-1])
+        mode = ttk.Combobox(tools, textvariable=self.compare_view, state="readonly",
+                            values=choices, width=21)
+        self.comparison_control = mode
+        mode.grid(row=0, column=0, sticky="w", padx=(0, gap))
+        mode.bind("<<ComboboxSelected>>", self._change_preview_side)
+        def explain_view(_event):
+            if self.compare_view.get() != "Bez efektów":
+                key = "scene_view_help" if self.compare_view.get() == E["scene_view"] else "model_view_help"
+                self._schedule_inspector_tooltip(mode, E[key])
+        mode.bind("<Enter>", explain_view, add="+")
+        mode.bind("<Leave>", lambda _: self._hide_inspector_tooltip(), add="+")
+        self.view_tools = {}
+        for index, (key, icon, title, action) in enumerate((
+                ("image", "image", E["image"], self._pick_random_sample),
+                ("layout", "shuffle", E["layout"], self._reroll_effect_layout),
+                ("annotations", "square-dashed", E["E08"], self._toggle_annotations),
+                ("fit", "scan", E["fit"], self._fit_preview),
+                ("size", None, "1:1", self._actual_size),
+                ("full", "maximize", E["fullscreen"], self._toggle_preview_fullscreen)), 1):
+            tool = ui.EffectTool(tools, self, icon, title, action)
+            self._tool_cell(tools, tool, 0, index, 12 if index == 3 else 4)
+            self.view_tools[key] = tool
+        self.annotations_check = self.view_tools["annotations"]
+        self.actual_size = self.view_tools["size"]
+        self.annotations_check.update_state(self.geometry_annotations_var.get())
+        self.actual_size.update_state(disabled=True)
+        self._native_pixels = False
+        self._presented_payload = None
+        self.sample_filter = ttk.Combobox(self.preview_status_frame, state="readonly", width=13,
+                                         values=(E["smooth"], E["pixels"]))
+        self.sample_filter.current(0)
+        self.sample_filter.grid(row=0, column=1, padx=(gap, 0), sticky="e")
+        status_height = self.preview_status_frame.winfo_pixels(self.preview_status_frame.cget("height"))
+        self.preview_status_frame.configure(height=max(self.sample_filter.winfo_reqheight(), status_height))
+        FormScroll(self.preview_status_frame)
+        self.sample_filter.bind("<<ComboboxSelected>>", lambda _: self._refresh_preview(redraw_only=True))
+        if self._observer:
+            self.sample_filter.state(["disabled"])
+        FormScroll(tools)
+        def arrange_tools(event):
+            space = ui.px(toolbar, 12)
+            need = self.toolbox_bar.winfo_reqwidth() + tools.winfo_reqwidth() + space
+            single = event.width >= need
+            if single == getattr(toolbar, "_single", None):
+                return
+            toolbar._single = single
+            tools.grid_configure(row=0 if single else 1, column=1 if single else 0,
+                                 columnspan=1 if single else 2, sticky="w",
+                                 padx=(space if single else 0, 0), pady=(0 if single else gap//2, 0))
+        toolbar.bind("<Configure>", arrange_tools, add="+")
 
         canvases = ttk.Frame(preview_shell)
         self.canvases_frame = canvases
@@ -939,27 +814,117 @@ class Step4AugmentationModal:
         self._bind_preview_zoom_canvas(self.augmented_canvas)
         self._bind_vector_canvas(self.augmented_canvas)
 
-        footer = ttk.Frame(outer)
-        self.footer_frame = footer
-        footer.grid(row=2, column=0, sticky=tk.EW, pady=(8, 0))
-        ttk.Button(footer, text="Anuluj", command=self._cancel).pack(side=tk.RIGHT)
-        ttk.Button(footer, text="Zastosuj", command=self._accept).pack(side=tk.RIGHT, padx=(0, 8))
+        footer = self.footer_frame = ttk.Frame(outer)
+        footer.grid(row=5, column=0, sticky="ew", pady=(gap, 0))
+        footer.columnconfigure(0, weight=1)
+        if self._crop_pool:
+            self._material_fields={}
+            self.refresh_material=lambda:self._effect_picker and self._effect_picker.refresh()
+        elif self._procedural_settings is not None and not self._create_preset:
+            self._build_material_row(footer, gap)
+        self.details, details = ui.details_area(footer, self.ui, 1, 5, gap)
+        self.dep_status_lbl = ttk.Label(details, text="Albumentations: sprawdzam…")
+        self.dep_status_lbl.grid(row=0, column=0, sticky="w")
+        self.technical = ttk.Label(details, width=1, justify="left")
+        self.technical.grid(row=1, column=0, sticky="ew")
+        ui.wrap(self.technical)
+        self.resource_status = ttk.Label(details, width=1, justify="left")
+        ui.wrap(self.resource_status)
+        self.resource_status.grid(row=2, column=0, sticky="ew")
+        ui.disclosure(footer, self.ui, self.details).grid(row=2, column=0, sticky="w")
+        if self._preview_renderer is not None:
+            ui.button(footer, self.ui, "Pomiary jakości…", self._show_procedural_quality, "quality").grid(
+                row=2, column=1, padx=(0, gap))
+        ui.button(footer, self.ui, E["reset"], self._reset_all_parameters).grid(row=2, column=2)
+        for i, (name, action) in enumerate((("Anuluj", self._cancel), ("Zastosuj", self._accept)), 3):
+            footer.columnconfigure(i, uniform="commit")
+            label = E["keep_plain"] if i == 4 and self._procedural_settings else name
+            if i == 4 and self._create_preset:
+                label = E["save_preset"]
+            btn = ui.button(footer, self.ui, label, action, style="Accent.TButton" if i == 4 else "TButton",
+                            width=-13 if self._procedural_settings else 13)
+            btn.grid(row=2, column=i, sticky="ew", padx=(gap, 0))
+            if i == 4:
+                self.apply_button = btn
+            else:
+                self.cancel_button = btn
+        if self._procedural_settings is not None and not self._create_preset:
+            self.refresh_material()
+
+        self.low_ram = ttk.Label(self.preview_status_frame, anchor="e")
+        self.low_ram.grid(row=0, column=2, sticky="e", padx=(gap,0))
+        self._status_detail = ttk.Label(details, width=1, justify="left")
+        self._status_detail.grid(row=3, column=0, sticky="ew")
+        ui.wrap(self._status_detail)
+        self._status_detail.configure(text=getattr(self, "_balance_text", ""))
+        self._receive_resources(self._memory_snapshot)
+
+    def _build_material_row(self, parent, gap):
+        from .z4_procedural_effects import editor_controls
+        editor_controls(self, parent, gap)
+
+    def _choose_created_effects(self):
+        from .z4_effect_picker import EffectPicker
+        if not self._effect_picker:
+            self._effect_picker = EffectPicker(self)
+            self.refresh_material()
+
+    def _close_picker(self):
+        picker = getattr(self, "_effect_picker", None)
+        if picker:
+            self._effect_picker = None
+            picker.close()
+
+    def _change_preview_side(self, _event):
+        if self._observer:
+            self._finish_interrupted_preview_edit()
+            self._observer.invalidate()
+            side = self.compare_view.get()
+            self._scene_viewport_visible = side == E["scene_view"]
+            self._fullscreen_show_original = side == "Bez efektów"
+            if self._scene_viewport_visible:
+                self._draw_vector_overlay()
+                self._update_image_status()
+            else:
+                self._refresh_preview(redraw_only=True)
+            return
+        if (self.compare_view.get() == "Bez efektów") != self._fullscreen_show_original:
+            self._on_tab_key()
+
+    def _fit_preview(self):
+        if not (self._observer and self._scene_viewport_visible):
+            self._native_pixels = False
+        if self._observer:
+            if self._scene_viewport_visible:
+                self._scene_view_zoom = 1.
+                self._scene_view_pan_x = self._scene_view_pan_y = 0.
+                self._draw_vector_overlay()
+            else:
+                self._preview_zoom = 1.
+                self._preview_pan_x = self._preview_pan_y = 0.
+                self._refresh_preview(redraw_only=True)
+            return
+        self._preview_zoom = self._scene_view_zoom = 1.0
+        self._preview_pan_x = self._preview_pan_y = self._scene_view_pan_x = self._scene_view_pan_y = 0.0
+        self._refresh_preview(redraw_only=True)
+
+    def _actual_size(self):
+        mapping = self._preview_canvas_mappings.get(id(self.augmented_canvas))
+        if mapping and mapping["scale"] > 0:
+            self._native_pixels = True
+            self._preview_zoom /= mapping["scale"]
+            self._preview_pan_x = self._preview_pan_y = 0.0
+            self._refresh_preview(redraw_only=True)
 
     def _randomness_label_pairs(self) -> tuple[tuple[str, str], ...]:
-        return (
-            ("fixed", "Stałe parametry"),
-            ("soft", "Łagodny"),
-            ("realistic", "Realistyczny"),
-            ("wide", "Szeroki"),
-            ("manual", "Własny"),
-        )
+        return tuple(EFFECT_MODES.items())
 
     def _randomness_mode_to_label(self, mode: object) -> str:
         normalized = normalize_augmentation_randomness_mode(mode)
         for value, label in self._randomness_label_pairs():
             if value == normalized:
                 return label
-        return "Realistyczny"
+        return EFFECT_MODES["realistic"]
 
     def _randomness_label_to_mode(self, label: object) -> str:
         normalized_label = str(label or "").strip().lower()
@@ -977,10 +942,8 @@ class Step4AugmentationModal:
             return "realistic"
 
     def _manual_randomness_config_for_profile(self) -> dict:
-        return normalize_manual_randomness_config(
-            getattr(self, "_manual_randomness", {}),
-            self.target,
-        )
+        config = normalize_manual_randomness_config(getattr(self, "_manual_randomness", {}), self.target)
+        return config
 
     def _center_child_window(self, window: tk.Toplevel, width: int, height: int) -> None:
         try:
@@ -1143,7 +1106,7 @@ class Step4AugmentationModal:
             ("plate_reflect_curve_strength", self.plate_reflect_curve_var),
             ("blur_strength", self.blur_strength_var),
             ("class_name", self.class_var),
-        )
+        ) + tuple(getattr(self,"_mt_controls",{}).items())
 
     def _apply_profile_to_vars(self, profile: AugmentationProfile) -> None:
         profile = (profile or AugmentationProfile(task_target=self.target)).normalized()
@@ -1152,6 +1115,8 @@ class Step4AugmentationModal:
             for attr, var in self._profile_var_bindings():
                 if self.target == "plate" and attr == "scene_plate_texture_enabled":
                     continue  # GUI visibility is independent of the disabled MT material shader.
+                if self._observer and (attr.startswith("scene_view_") or attr == "scene_plate_texture_enabled"):
+                    continue
                 if not hasattr(profile, attr):
                     continue
                 value = getattr(profile, attr)
@@ -1166,6 +1131,9 @@ class Step4AugmentationModal:
                         var.set(str(value if value is not None else ""))
                 except Exception:
                     pass
+            if getattr(self,"_mt_controls",None):
+                from .z4_mt_scene_ui import restore
+                restore(self,profile)
             self.blur_var.set(float(getattr(profile, "blur_strength", 0.0) or 0.0) > 0.001 or bool(getattr(profile, "blur_enabled", False)))
             self.traffic_headlight_1_enabled_var.set(float(getattr(profile, "traffic_headlight_strength", 0.0) or 0.0) > 0.001)
             self.traffic_headlight_2_enabled_var.set(float(getattr(profile, "traffic_headlight_2_strength", 0.0) or 0.0) > 0.001)
@@ -1181,10 +1149,14 @@ class Step4AugmentationModal:
             self.randomness_mode_var.set(self._randomness_mode_to_label(getattr(profile, "randomness_mode", "realistic")))
         finally:
             self._preview_refresh_suspended = False
+        if self._scene_controls:
+            scene_ui.restore(self, profile)
+        if self._scene_controls or self._mt_controls:
+            self._render_active_toolbox()
         self._refresh_extra_count_title()
         self._refresh_scene_summary()
         self._update_mz_work_area_controls()
-        self._refresh_preview(redraw_only=True)
+        self._schedule_preview_refresh()
 
     def _augmentation_preset_initial_dir(self) -> Path:
         previous_path = getattr(self, "_augmentation_preset_path", None)
@@ -1208,7 +1180,7 @@ class Step4AugmentationModal:
         initial_dir = self._augmentation_preset_initial_dir()
         path = filedialog.askopenfilename(
             parent=self.window,
-            title="Wczytaj preset augmentacji",
+            title=E["E07.load"],
             initialdir=str(initial_dir),
             initialfile="",
             filetypes=(
@@ -1219,20 +1191,36 @@ class Step4AugmentationModal:
         if not path:
             return
         try:
-            profile = load_augmentation_preset(Path(path), target=self.target)
+            if self._scene_controls:
+                profile, legacy = scene_ui.import_preset(Path(path), self.window)
+                self._legacy_input = Path(path).resolve() if legacy else None
+                if legacy:
+                    self._protected_presets.add(self._legacy_input)
+            else:
+                profile = load_augmentation_preset(Path(path), target=self.target)
+            if hasattr(profile, "scene_version") and not self._scene_controls:
+                raise ValueError("Scena przestrzenna wymaga proceduralnej tablicy MZ.")
+            if self._photo_crop:
+                migrated = scene_ui.review_crop(profile, self.window)
+                self._legacy_input = Path(path).resolve() if migrated is not profile else None
+                if self._legacy_input:
+                    self._protected_presets.add(self._legacy_input)
+                profile = migrated
+        except scene_ui.MigrationCancelled:
+            return
         except Exception as exc:
-            messagebox.showerror("Nie mozna wczytac presetu", f"Plik nie zawiera poprawnego presetu augmentacji:\n{exc}", parent=self.window)
+            messagebox.showerror(E["E01"], f"Nie można wczytać profilu.\n{exc}", parent=self.window)
             return
         self._apply_profile_to_vars(profile)
-        self._augmentation_preset_path = Path(path)
-        messagebox.showinfo("Preset wczytany", "Ustawienia augmentacji zostaly wczytane do modala.", parent=self.window)
+        self._augmentation_preset_path = None if self._legacy_input else Path(path)
+        messagebox.showinfo(E["E01"], "Profil wczytany.", parent=self.window)
 
     def _save_augmentation_profile_to_preset(self):
         previous_path = getattr(self, "_augmentation_preset_path", None)
         default_name = Path(previous_path).name if previous_path else f"aug_{self.target}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
         selected = filedialog.asksaveasfilename(
             parent=self.window,
-            title="Zapisz profil ustawień jako",
+            title=E["save_preset"] if self._create_preset else E["E07.save"],
             initialdir=str(self._augmentation_preset_initial_dir()),
             initialfile=default_name,
             defaultextension=".json",
@@ -1242,6 +1230,10 @@ class Step4AugmentationModal:
         if not selected:
             return
         try:
+            if (Path(selected).resolve() in self._protected_presets
+                    or any(original.is_file() and Path(selected).is_file() and original.samefile(selected)
+                           for original in self._protected_presets)):
+                raise ValueError('Oryginalny profil pozostanie bez zmian.')
             path = save_augmentation_preset(
                 self._profile_from_vars(),
                 Path(selected).stem,
@@ -1252,6 +1244,16 @@ class Step4AugmentationModal:
             messagebox.showerror("Nie można zapisać profilu", f"Nie udało się zapisać profilu ustawień:\n{exc}", parent=self.window)
             return
         self._augmentation_preset_path = Path(path)
+        on_saved=getattr(self._preview_renderer,'on_preset_saved',None)
+        if callable(on_saved):on_saved(Path(path))
+        if self._crop_pool:
+            self._procedural_settings["files"].add(Path(path).resolve())
+        elif self._procedural_settings:
+            getattr(self._preview_renderer, "effect_files", set()).add(Path(path).resolve())
+        if self._create_preset:
+            # Saving to the library has no return value for the recipe editor.
+            self._cancel()
+            return
         messagebox.showinfo("Profil zapisany", f"Profil ustawień zapisano w:\n{path}", parent=self.window)
 
     def _domain_intro_text(self) -> str:
@@ -1268,24 +1270,25 @@ class Step4AugmentationModal:
             return "Całe zdjęcia pojazdu. Efekty sceny bez lokalnego błota tablicy."
         return "Wycięte tablice i znaki. Efekty lokalne bez deszczu sceny."
 
+    @property
+    def _photo_crop(self):
+        return self.target == "char" and not self._scene_controls and (self._procedural_settings is None or self._crop_pool)
+
     def _domain_toolboxes(self) -> list[tuple[str, str]]:
         if self.target != "plate":
             return [
                 ("geometry", "Geometria"),
                 ("color", "Kolor"),
-                ("weather", "Pogoda"),
+                *([] if self._photo_crop else [("weather", "Pogoda")]),
                 ("material", "Materiał"),
-                ("relief", "Kontury"),
-                ("dirt", "Błoto"),
+                *([] if self._scene_controls else [("relief", "Kontury")]),
+                ("dirt", E["surface_dirt"] if self._scene_controls else "Błoto"),
                 ("illumination", "Światło"),
                 ("sensor", "Kamera"),
+                *([("mounts", E["ties"])] if self._scene_controls else []),
             ]
-        return [
-            ("color", "Kolor"),
-            ("weather", "Pogoda"),
-            ("illumination", "Światło"),
-            ("sensor", "Kamera"),
-        ]
+        from .z4_mt_scene_ui import SECTIONS
+        return list(SECTIONS)
 
     def _normalize_toolbox_key(self, key: object) -> str:
         value = str(key or "").strip().lower()
@@ -1305,43 +1308,39 @@ class Step4AugmentationModal:
         return aliases.get(value, value)
 
     def _build_effect_inspector(self, parent):
-        inspector = ttk.LabelFrame(parent, text=" Inspektor efektu ", padding=10)
-        self.effect_inspector_shell = inspector
-        inspector.grid(row=0, column=1, sticky=tk.NSEW, padx=(10, 0))
+        gap = ui.px(parent, 8)
+        inspector = self.effect_inspector_shell = ttk.Frame(parent, padding=(gap, 0, 0, 0))
+        inspector.grid(row=0, column=1, sticky="nsew", padx=(gap, 0))
         inspector.grid_propagate(False)
-        try:
-            inspector.configure(width=340)
-        except Exception:
-            pass
         inspector.columnconfigure(0, weight=1)
         inspector.rowconfigure(4, weight=1)
+        inspector.configure(width=ui.px(parent, 370))
 
-        header = ttk.Frame(inspector)
-        header.grid(row=0, column=0, sticky=tk.EW)
-        header.columnconfigure(0, weight=1)
+        def resize(event):
+            preferred = max(ui.px(parent, 362), round(event.width * .35))
+            inspector.configure(width=min(preferred, round(event.width * .48)))
+
+        parent.bind("<Configure>", resize, add="+")
         self.effect_inspector_title_var = tk.StringVar(value=self._active_toolbox_title())
-        ttk.Label(
-            header,
-            textvariable=self.effect_inspector_title_var,
-            font=("Segoe UI", 11, "bold"),
-        ).grid(row=0, column=0, sticky=tk.W)
-        ttk.Button(header, text="×", width=3, command=self._hide_effect_inspector).grid(row=0, column=1, sticky=tk.E)
-        ttk.Label(
-            inspector,
-            text="Wybierz efekt, a jego ustawienia pojawią się tutaj. Podgląd pozostaje odsłonięty.",
-            justify=tk.LEFT,
-            wraplength=300,
-        ).grid(row=1, column=0, sticky=tk.EW, pady=(4, 10))
-
-        self.toolbox_bar = ttk.Frame(inspector)
-        self.toolbox_bar.grid(row=2, column=0, sticky=tk.EW, pady=(0, 10))
-        ttk.Separator(inspector, orient=tk.HORIZONTAL).grid(row=3, column=0, sticky=tk.EW, pady=(0, 8))
+        heading = ttk.Label(inspector,textvariable=self.effect_inspector_title_var,font=self.ui.title,
+                            width=1,anchor="w")
+        heading.grid(row=0,column=0,rowspan=2,sticky="ew",padx=(0,gap))
+        ui.wrap(heading)
+        ui.button(inspector, self.ui, "Ukryj", self._hide_effect_inspector).grid(row=0, column=1, rowspan=2, sticky="e")
+        self._light_page = tk.StringVar(inspector,value="scene")
+        pages = [("scene",E["light_scene"])]
+        if self._scene_controls:
+            pages.append(("plate",E["plate_lamps"]))
+        pages.append(("sources",E["light_sources"]))
+        self._light_tabs = ui.segments(inspector,self._light_page,pages,self._change_light_page)
+        self._light_tabs.grid(row=2,column=0,columnspan=2,sticky="ew",pady=(gap,0))
+        ttk.Separator(inspector).grid(row=3, column=0, columnspan=2, sticky="ew", pady=gap)
 
         content_host = ttk.Frame(inspector)
-        content_host.grid(row=4, column=0, sticky=tk.NSEW)
+        content_host.grid(row=4, column=0, columnspan=2, sticky=tk.NSEW)
         content_host.columnconfigure(0, weight=1)
         content_host.rowconfigure(0, weight=1)
-        content_canvas = tk.Canvas(content_host, highlightthickness=0, bd=0)
+        content_canvas = tk.Canvas(content_host, highlightthickness=0, bd=0, background=self.ui.palette["bg"])
         content_scrollbar = ttk.Scrollbar(content_host, orient=tk.VERTICAL, command=content_canvas.yview)
         content_canvas.configure(yscrollcommand=content_scrollbar.set)
         content_canvas.grid(row=0, column=0, sticky=tk.NSEW)
@@ -1353,52 +1352,25 @@ class Step4AugmentationModal:
 
         def refresh_scroll(_event=None):
             try:
-                content_canvas.configure(scrollregion=content_canvas.bbox("all"))
+                box = content_canvas.bbox("all")
+                if box:
+                    content_canvas.configure(scrollregion=(0,0,box[2],max(box[3],content_canvas.winfo_height())))
             except Exception:
                 pass
 
         def resize_body(event):
             try:
                 content_canvas.itemconfigure(self.toolbox_body_window, width=max(1, int(event.width)))
+                refresh_scroll()
             except Exception:
                 pass
-
-        def scroll_inspector(event):
-            try:
-                if getattr(event, "num", None) == 4:
-                    units = -3
-                elif getattr(event, "num", None) == 5:
-                    units = 3
-                else:
-                    delta = int(getattr(event, "delta", 0) or 0)
-                    units = -1 * int(delta / 120) if delta else 0
-                if units:
-                    content_canvas.yview_scroll(units, "units")
-                    return "break"
-            except Exception:
-                return None
-            return None
-
-        def bind_scroll_tree(widget):
-            try:
-                for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-                    widget.bind(sequence, scroll_inspector, add="+")
-                for child in widget.winfo_children():
-                    bind_scroll_tree(child)
-            except Exception:
-                pass
-
-        self._effect_inspector_scroll_handler = scroll_inspector
         self.toolbox_body.bind("<Configure>", refresh_scroll, add="+")
         content_canvas.bind("<Configure>", resize_body, add="+")
-        try:
-            self.window.after_idle(self._bind_effect_inspector_scroll_tree)
-        except Exception:
-            pass
-        self._build_toolbox_bar()
+        self.inspector_scroll = FormScroll(inspector, content_canvas)
         self._render_active_toolbox()
 
     def _show_effect_inspector(self, *, refresh: bool = True):
+        self.show_parameters.grid_remove()
         self._effect_inspector_visible = True
         if bool(getattr(self, "_preview_fullscreen", False)):
             if refresh:
@@ -1416,6 +1388,7 @@ class Step4AugmentationModal:
 
     def _hide_effect_inspector(self):
         self._effect_inspector_visible = False
+        self.show_parameters.grid()
         shell = getattr(self, "effect_inspector_shell", None)
         if shell is not None:
             try:
@@ -1430,167 +1403,73 @@ class Step4AugmentationModal:
         except Exception:
             pass
 
-    def _bind_effect_inspector_scroll_tree(self, widget=None):
-        handler = getattr(self, "_effect_inspector_scroll_handler", None)
-        if handler is None:
-            return
-        if widget is None:
-            widget = getattr(self, "effect_inspector_shell", None)
-        if widget is None:
-            return
-        try:
-            for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-                widget.bind(sequence, handler, add="+")
-            for child in widget.winfo_children():
-                self._bind_effect_inspector_scroll_tree(child)
-        except Exception:
-            pass
+    @staticmethod
+    def _tool_cell(bar, tool, row, col, spacing):
+        cell = ttk.Frame(bar, width=tool.size_px, height=tool.size_px)
+        cell.grid(row=row, column=col, padx=(ui.px(bar, spacing), 0))
+        tool.place(in_=cell, x=0, y=0, relwidth=1, relheight=1)
+        tool.lift()
+        return cell
+
+    def _toggle_annotations(self):
+        self.geometry_annotations_var.set(not self.geometry_annotations_var.get())
+        self.annotations_check.update_state(self.geometry_annotations_var.get())
 
     def _build_toolbox_bar(self):
-        self._toolbox_buttons = {}
-        for child in self.toolbox_bar.winfo_children():
-            child.destroy()
-        for column in (0, 1, 2):
-            try:
-                self.toolbox_bar.columnconfigure(column, weight=1, uniform="effect_tabs")
-            except Exception:
-                pass
-        for index, (key, label) in enumerate(self._domain_toolboxes()):
-            button = tk.Canvas(
-                self.toolbox_bar,
-                bd=1,
-                relief=tk.FLAT,
-                width=104,
-                height=40,
-                highlightthickness=1,
-                cursor="hand2",
-            )
-            button.grid(row=index // 3, column=index % 3, sticky=tk.EW, padx=2, pady=2)
-            button.bind("<Button-1>", lambda _event, selected=key: self._select_toolbox(selected), add="+")
-            button.bind("<Enter>", lambda _event, selected=key: self._set_toolbox_tab_hover(selected, True), add="+")
-            button.bind("<Leave>", lambda _event, selected=key: self._set_toolbox_tab_hover(selected, False), add="+")
-            button.bind("<Configure>", lambda _event, selected=key: self._draw_toolbox_tab(selected), add="+")
-            self._toolbox_buttons[key] = button
+        bar = self.toolbox_bar
+        if not hasattr(bar, "_tool_colors"):
+            ui.toolbar_theme(bar, self.ui)
+        icons = ui.TOOLBOX_ICONS
+        for key, name in self._domain_toolboxes():
+            tool = ui.EffectTool(bar, self, icons[key], name, lambda k=key: self._choose_toolbox(k))
+            self._toolbox_buttons[key] = tool
+        self.wind_button = ui.EffectTool(bar, self, "wind", "Wiatr", self._toggle_wind)
+        buttons = [*self._toolbox_buttons.values(), self.wind_button]
+        if self._scene_controls:
+            self.contours_tool = ui.EffectTool(bar,self,icons["relief"],E["contour_view"],
+                                              self._toggle_contour_view)
+            buttons.insert(4,self.contours_tool)
+        cells = [self._tool_cell(bar, button, 0, i, 0) for i, button in enumerate(buttons)]
+        def layout(event=None):
+            needed = len(cells)*buttons[0].size_px + ui.px(bar, 4*(len(cells)-1)+8)
+            columns = len(cells) if event is None or event.width+1 >= needed else (len(cells)+1)//2
+            if columns == getattr(self, "_category_columns", 0):
+                return
+            self._category_columns = columns
+            for i, cell in enumerate(cells):
+                col = i % columns
+                gap = 0 if not col else 12 if buttons[i] is self.wind_button else 4
+                cell.grid_configure(row=i//columns, column=col, padx=(ui.px(bar, gap), 0),
+                                    pady=(ui.px(bar,4) if i>=columns else 0, 0))
+        layout()
+        if hasattr(bar, "_layout_binding"):
+            bar.unbind("<Configure>", bar._layout_binding)
+        bar._layout_binding = bar.bind("<Configure>", layout, add="+")
         self._refresh_toolbox_tab_labels()
 
-    def _toolbox_tab_colors(self, key: str, *, hover: bool = False) -> dict:
-        active = self._normalize_toolbox_key(key) == self._normalize_toolbox_key(self._active_toolbox)
-        if active:
-            return {
-                "bg": "#155f3b",
-                "fg": "#f3fff7",
-                "highlightbackground": "#1fb96a",
-            }
-        if hover:
-            return {
-                "bg": "#e7f5ec",
-                "fg": "#123322",
-                "highlightbackground": "#66c98a",
-            }
-        return {
-            "bg": "#f4f8f5",
-            "fg": "#22322a",
-            "highlightbackground": "#b7c7bd",
-        }
+    def _toggle_contour_view(self):
+        if self._observer and not self._scene_viewport_visible:
+            self.compare_view.set(E["scene_view"])
+            self._change_preview_side(None)
+        self.rain_edge_debug_var.set(not self.rain_edge_debug_var.get())
 
-    def _draw_toolbox_icon(self, canvas, key: str, cx: int, cy: int, color: str, muted: str):
-        key = self._normalize_toolbox_key(key)
-        try:
-            if key == "geometry":
-                canvas.create_rectangle(cx - 10, cy - 7, cx + 9, cy + 7, outline=color, width=2)
-                for px, py in ((cx - 10, cy - 7), (cx + 9, cy - 7), (cx + 9, cy + 7), (cx - 10, cy + 7)):
-                    canvas.create_oval(px - 2, py - 2, px + 2, py + 2, fill=color, outline="")
-                canvas.create_line(cx - 13, cy + 11, cx + 13, cy + 11, fill=muted, width=1, arrow=tk.LAST)
-                return
-            if key == "color":
-                for offset, fill in ((-8, "#e55353"), (0, "#42c56f"), (8, "#4a8df0")):
-                    canvas.create_rectangle(cx + offset - 3, cy - 9, cx + offset + 3, cy + 9, fill=fill, outline="")
-                canvas.create_rectangle(cx - 13, cy - 11, cx + 13, cy + 11, outline=color, width=1)
-                return
-            if key == "weather":
-                canvas.create_arc(cx - 12, cy - 9, cx + 3, cy + 7, start=40, extent=230, outline=color, width=2, style=tk.ARC)
-                canvas.create_arc(cx - 2, cy - 9, cx + 13, cy + 7, start=-90, extent=230, outline=color, width=2, style=tk.ARC)
-                for offset in (-8, 0, 8):
-                    canvas.create_line(cx + offset - 2, cy + 8, cx + offset - 6, cy + 15, fill=muted, width=2)
-                return
-            if key == "material":
-                canvas.create_rectangle(cx - 12, cy - 8, cx + 12, cy + 8, outline=color, width=2)
-                canvas.create_line(cx - 9, cy + 1, cx - 4, cy - 2, cx + 1, cy + 2, cx + 7, cy - 1, fill=muted, width=2, smooth=True)
-                canvas.create_line(cx - 10, cy + 12, cx + 10, cy + 12, fill=color, width=1)
-                return
-            if key == "relief":
-                canvas.create_line(cx - 11, cy + 8, cx - 5, cy - 8, cx + 2, cy + 8, cx + 8, cy - 8, fill=color, width=2, smooth=True)
-                for offset in (-7, -2, 3, 8):
-                    canvas.create_line(cx + offset, cy - 6, cx + offset - 3, cy + 7, fill=muted, width=1)
-                return
-            if key == "dirt":
-                for dx, dy, radius in ((-7, -4, 4), (1, 1, 6), (9, -5, 3), (-2, 9, 3)):
-                    canvas.create_oval(cx + dx - radius, cy + dy - radius, cx + dx + radius, cy + dy + radius, fill=color if radius >= 4 else muted, outline="")
-                canvas.create_line(cx - 9, cy + 10, cx + 10, cy + 14, fill=muted, width=2, smooth=True)
-                return
-            if key == "illumination":
-                canvas.create_oval(cx - 13, cy - 5, cx - 5, cy + 5, fill=color, outline="")
-                canvas.create_polygon(cx - 3, cy - 8, cx + 14, cy - 15, cx + 14, cy + 15, cx - 3, cy + 8, fill="", outline=muted, width=2)
-                canvas.create_line(cx - 3, cy, cx + 12, cy, fill=color, width=1, arrow=tk.LAST)
-                return
-            if key == "sensor":
-                canvas.create_rectangle(cx - 13, cy - 8, cx + 12, cy + 9, outline=color, width=2)
-                canvas.create_oval(cx - 6, cy - 6, cx + 7, cy + 7, outline=muted, width=2)
-                canvas.create_oval(cx - 1, cy - 1, cx + 2, cy + 2, fill=color, outline="")
-                canvas.create_rectangle(cx - 8, cy - 12, cx + 2, cy - 8, fill=color, outline="")
-                return
-            canvas.create_oval(cx - 10, cy - 10, cx + 10, cy + 10, outline=color, width=2)
-        except Exception:
-            pass
+    def _choose_toolbox(self, key):
+        self._deactivate_wind_tool_ui()
+        self._select_toolbox(key)
 
-    def _draw_toolbox_tab(self, key: str, *, hover: bool = False):
-        button = getattr(self, "_toolbox_buttons", {}).get(key)
-        if button is None:
-            return
-        colors = self._toolbox_tab_colors(key, hover=hover)
-        label = next((text for value, text in self._domain_toolboxes() if value == key), key)
-        try:
-            width = max(88, int(button.winfo_width() or button.cget("width") or 88))
-        except Exception:
-            width = 100
-        try:
-            height = max(36, int(button.winfo_height() or button.cget("height") or 40))
-        except Exception:
-            height = 40
-        icon_color = "#f3fff7" if self._normalize_toolbox_key(key) == self._normalize_toolbox_key(self._active_toolbox) else "#155f3b"
-        muted = "#9ff0bc" if self._normalize_toolbox_key(key) == self._normalize_toolbox_key(self._active_toolbox) else "#5c8f70"
-        if hover and self._normalize_toolbox_key(key) != self._normalize_toolbox_key(self._active_toolbox):
-            icon_color = "#0f6a3d"
-            muted = "#2f9e60"
-        try:
-            button.configure(bg=colors["bg"], highlightbackground=colors["highlightbackground"])
-            button.delete("all")
-            button.create_rectangle(0, 0, width - 1, height - 1, fill=colors["bg"], outline=colors["highlightbackground"], width=1)
-            self._draw_toolbox_icon(button, key, 18, height // 2, icon_color, muted)
-            from tkinter import font as tkfont
-            font_size=8
-            if tkfont.Font(root=self.window,font=('Segoe UI',font_size,'bold')).measure(label)>width-39:font_size=7
-            button.create_text(
-                36,
-                height // 2,
-                text=label,
-                fill=colors["fg"],
-                font=("Segoe UI", font_size, "bold"),
-                anchor=tk.W,
-                width=0,
-            )
-        except Exception:
-            pass
+    def _toggle_wind(self):
+        self._toolbox_panel_visible = False
+        if self._vector_tool == "wind":
+            self._deactivate_wind_tool_ui()
+        else:
+            self._vector_tool = "wind"
+        self._vector_drag_start = self._vector_drag_end = None
+        self._draw_vector_overlay()
 
     def _refresh_toolbox_tab_labels(self):
-        for key, button in getattr(self, "_toolbox_buttons", {}).items():
-            self._draw_toolbox_tab(key)
-
-    def _set_toolbox_tab_hover(self, key: str, hover: bool):
-        button = getattr(self, "_toolbox_buttons", {}).get(key)
-        if button is None or key == self._active_toolbox:
-            return
-        self._draw_toolbox_tab(key, hover=hover)
+        active = self._normalize_toolbox_key(self._active_toolbox)
+        for name, tool in self._toolbox_buttons.items():
+            tool.update_state(name == active)
 
     def _select_toolbox(self, key: str):
         key = self._normalize_toolbox_key(key)
@@ -1603,7 +1482,16 @@ class Step4AugmentationModal:
             if key != previous_key:
                 self._toolbox_panel_scroll = 0.0
         scene_visibility_changed = False
-        desired_scene_visible = (self.target != "plate" and key != "geometry") or key == "illumination"
+        if self.target == "plate":
+            # MT keeps the photograph in its image plane. Windshield normals
+            # and light positions remain independent renderer inputs.
+            desired_scene_visible = False
+        elif self._observer:
+            desired_scene_visible = self._scene_viewport_visible
+        elif self._scene_controls:
+            desired_scene_visible = key in ("geometry", "material", "mounts", "illumination")
+        else:
+            desired_scene_visible = (self.target != "plate" and key != "geometry") or key == "illumination"
         if bool(getattr(self, "_scene_viewport_visible", False)) != desired_scene_visible:
             self._scene_viewport_visible = desired_scene_visible
             scene_visibility_changed = True
@@ -1626,6 +1514,10 @@ class Step4AugmentationModal:
         self._render_active_toolbox()
         self._refresh_preview(redraw_only=True)
 
+    def _change_light_page(self):
+        self._pending_inspector_scroll_anchor = "__top__"
+        self._render_active_toolbox()
+
     def _render_active_toolbox(self):
         body = getattr(self, "toolbox_body", None)
         if body is None:
@@ -1637,24 +1529,30 @@ class Step4AugmentationModal:
         for child in body.winfo_children():
             child.destroy()
         self._render_effect_inspector_body(body)
-        try:
-            self.window.after_idle(self._bind_effect_inspector_scroll_tree)
-        except Exception:
-            pass
-        try:
-            self.window.after_idle(self._bind_fullscreen_preview_tab_toggle)
-        except Exception:
-            pass
+        self.inspector_scroll.attach(body)
         return
 
     def _render_effect_inspector_body(self, body):
-        self._refresh_effect_inspector_title()
         self._inspector_anchor_widgets = {}
         active_toolbox = self._normalize_toolbox_key(self._active_toolbox)
+        if active_toolbox=="illumination":
+            if self._pending_inspector_scroll_anchor=="headlights":
+                self._light_page.set("sources")
+            self._light_tabs.grid()
+        else:
+            self._light_tabs.grid_remove()
+        self._refresh_effect_inspector_title()
         shell = ttk.Frame(body, padding=(2, 0, 8, 8))
         shell.grid(row=0, column=0, sticky=tk.EW)
         shell.columnconfigure(0, weight=1)
         fields = self._toolbox_fields(active_toolbox)
+        if active_toolbox=="illumination":
+            for idx,field in enumerate(fields):
+                if field.get("var") is self.night_warmth_var:
+                    fields[idx]=dict(field,label=E["base_temperature"],hint=E["temperature_help"])
+                elif field.get("var") is self.night_light_var:
+                    fields[idx]=dict(field,hint="Światło bazowe doświetla całą scenę.")
+        self._help_keys = {f["label"]:f["scene_key"] for f in fields if "scene_key" in f}
         self._inspector_field_hints = {
             str(field.get("label", "")): str(field.get("hint", "")).strip()
             for field in fields
@@ -1667,6 +1565,17 @@ class Step4AugmentationModal:
                 }
             )
         row = 0
+        if active_toolbox == "illumination":
+            if self._light_page.get()=="plate":
+                scene_ui.lamp_rows(self,shell,fields)
+                self._schedule_pending_inspector_scroll()
+                return
+            if self._light_page.get()=="sources":
+                self._render_headlight_inspector_section(shell,0)
+                self._schedule_pending_inspector_scroll()
+                return
+            fields = [f for f in fields if not f.get("scene_key","").startswith("lamp")]
+            fields = [dict(f,text="") if f.get("type")=="section" else f for f in fields]
         for field in fields:
             ftype = field.get("type")
             if ftype == 'mz_work_area':
@@ -1682,20 +1591,16 @@ class Step4AugmentationModal:
             elif ftype == "check":
                 self._add_inspector_check(shell, row, str(field["label"]), field["var"])
             elif ftype == 'inline_check':
-                control=ttk.Checkbutton(shell,text=str(field['label']),variable=field['var'])
+                control=ui.switch(shell,text=str(field['label']),variable=field['var'])
                 control.grid(row=row,column=0,columnspan=3,sticky=tk.W,pady=(5,7))
                 if field.get('key')=='mz_crop_mode':self.geometry_crop_mode_check=control
             elif ftype == 'action':
                 ttk.Button(shell,text=field['label'],command=field['command']).grid(row=row,column=0,columnspan=3,sticky=tk.W,pady=(3,7))
             elif ftype == 'choice':
-                ttk.Label(shell,text=field['label']).grid(row=row,column=0,sticky='w')
-                choices=dict(field['choices']);value=tk.StringVar(value=choices[field['var'].get()])
-                combo=ttk.Combobox(shell,textvariable=value,values=list(choices.values()),state='readonly',width=22)
-                combo.grid(row=row,column=1,columnspan=2,sticky='ew',pady=6)
-                combo.bind('<<ComboboxSelected>>',lambda event,v=value,out=field['var'],items=choices:out.set(next(k for k,label in items.items() if label==v.get())))
-                if field['var'] is self.geometry_border_var:
-                    self._mz_work_area_border_choice=(combo,value,choices)
-                    self._update_mz_work_area_controls()
+                line=self._add_inspector_choice(shell,row,field["label"],field["var"],dict(field["choices"]))
+                if not field.get('enabled',True):
+                    for child in line.winfo_children():
+                        if isinstance(child,ttk.Combobox):child.configure(state='disabled')
             elif ftype == "range":
                 self._add_inspector_range(shell, row, str(field["label"]), field["min_var"], field["max_var"], field["from"], field["to"], field["step"], field.get("width", 8))
             elif ftype == "range_slider":
@@ -1703,7 +1608,10 @@ class Step4AugmentationModal:
             elif ftype == "profile_curve":
                 self._add_inspector_relief_profile_editor(shell, row, str(field["label"]))
             elif ftype == "slider":
-                self._add_inspector_slider(shell, row, str(field["label"]), field["var"], field["from"], field["to"], field["step"],enabled=field.get('enabled',True))
+                line = self._add_inspector_slider(shell, row, str(field["label"]), field["var"], field["from"], field["to"], field["step"],enabled=field.get('enabled',True))
+                key = field.get("scene_key")
+                if key == "dent_mm" or key in scene_ui.RUST_SITES:
+                    scene_ui.damage_row(self,line,key)
             elif ftype == "xyz":
                 self._add_inspector_xyz(shell, row, str(field["label"]), field["vars"], field.get("ranges"), field.get("step", 0.01))
             elif ftype == "xy_fixed_z":
@@ -1711,8 +1619,6 @@ class Step4AugmentationModal:
             else:
                 self._add_inspector_spin(shell, row, str(field["label"]), field["var"], field["from"], field["to"], field["step"], field.get("width", 8))
             row += 1
-        if active_toolbox == "illumination":
-            row = self._render_headlight_inspector_section(shell, row)
         self._schedule_pending_inspector_scroll()
         if fields or active_toolbox == "illumination":
             return
@@ -1762,7 +1668,7 @@ class Step4AugmentationModal:
             pass
 
     def _add_mz_work_area_controls(self,parent,row):
-        box=self._add_inspector_row(parent,row,'Obszar roboczy')
+        box=self._add_inspector_row(parent,row,E["E16.area"])
         choices={'original':'Oryginalny','auto':'Automatyczny','custom':'Własny'}
         value=tk.StringVar(value=choices[self.mz_work_area_mode_var.get()])
         mode=ttk.Combobox(box,textvariable=value,values=list(choices.values()),state='readonly',width=22)
@@ -1775,7 +1681,7 @@ class Step4AugmentationModal:
         self._mz_work_area_labels=[]
         self._mz_work_area_choice=(mode,value,choices)
         for i,(label,var,minimum,maximum) in enumerate((
-            ('Margines [px]',self.mz_work_area_margin_var,0,1000),
+            (E["E16.margin"],self.mz_work_area_margin_var,0,1000),
             ('Szerokość [px]',self.mz_work_area_width_var,1,32766),
             ('Wysokość [px]',self.mz_work_area_height_var,1,32766)),2):
             caption=ttk.Label(box,text=label)
@@ -1784,13 +1690,12 @@ class Step4AugmentationModal:
             control=ttk.Spinbox(box,textvariable=var,from_=minimum,to=maximum,increment=1,width=8)
             control.grid(row=i,column=1,sticky='e',pady=3)
             self._mz_work_area_inputs.append(control)
-        self._mz_work_area_help=ttk.Label(box,wraplength=260,justify='left')
-        self._mz_work_area_help.grid(row=5,column=0,columnspan=2,sticky='w',pady=(5,3))
-        from tkinter import font as tkfont
-        size_host=ttk.Frame(box,height=tkfont.nametofont('TkDefaultFont').metrics('linespace')*4)
-        size_host.grid(row=6,column=0,columnspan=2,sticky='ew');size_host.grid_propagate(False)
-        size_host.columnconfigure(0,weight=1)
-        ttk.Label(size_host,textvariable=self.mz_work_area_size_var,wraplength=260,anchor='nw').grid(row=0,column=0,sticky='ew')
+        self._mz_work_area_help = ttk.Label(box, width=1, justify="left")
+        ui.wrap(self._mz_work_area_help)
+        self._mz_work_area_help.grid(row=5,column=0,columnspan=2,sticky='ew',pady=(5,3))
+        size = ttk.Label(box, textvariable=self.mz_work_area_size_var, width=1, anchor="nw", justify="left")
+        size.grid(row=6, column=0, columnspan=2, sticky="ew")
+        ui.wrap(size)
         self._update_mz_work_area_controls()
 
     def _update_mz_work_area_controls(self):
@@ -1830,44 +1735,17 @@ class Step4AugmentationModal:
         except (AttributeError,tk.TclError):pass
 
     def _add_inspector_section_header(self, parent, row: int, label: str, text: str = "", priority: bool = False):
-        bg = "#e8f7ed" if priority else "#f2f6ef"
-        outline = "#35a866" if priority else "#86b982"
-        fg = "#0f5b31" if priority else "#2d5a35"
-        frame = tk.Frame(
-            parent,
-            bg=bg,
-            highlightthickness=1,
-            highlightbackground=outline,
-            padx=9,
-            pady=7,
-        )
-        frame.grid(row=row, column=0, columnspan=3, sticky=tk.EW, pady=(12 if row else 2, 6))
+        frame = ttk.Frame(parent)
+        frame.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(ui.px(parent, 12) if row else 0, 4))
         frame.columnconfigure(0, weight=1)
-        heading=tk.Label(
-            frame,
-            text=label,
-            bg=bg,
-            fg=fg,
-            font=("Segoe UI", 9, "bold"),
-            anchor=tk.W,
-            justify=tk.LEFT,
-        )
-        heading.grid(row=0, column=0, sticky=tk.EW)
-        wrapped=[heading]
+        accent = self.ui.style.lookup("PanelStatusSuccess.TLabel","foreground") or self.ui.palette["fg"]
+        heading = ttk.Label(frame, text=label, font=self.ui.bold, width=1, anchor="w",foreground=accent)
+        heading.grid(row=0, column=0, sticky="ew")
+        ui.wrap(heading)
         if text:
-            description=tk.Label(
-                frame,
-                text=text,
-                bg=bg,
-                fg="#31443a",
-                font=("Segoe UI", 8),
-                anchor=tk.W,
-                justify=tk.LEFT,
-                wraplength=290,
-            )
-            description.grid(row=1, column=0, sticky=tk.EW, pady=(3, 0))
-            wrapped.append(description)
-        frame.bind('<Configure>',lambda event:[label.configure(wraplength=max(80,event.width-24)) for label in wrapped],add='+')
+            description = ttk.Label(frame, text=text, width=1, justify="left")
+            description.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+            ui.wrap(description)
         return frame
 
     def _tk_color_to_hex(self, color: object, fallback: str = "#252526") -> str:
@@ -1900,14 +1778,8 @@ class Step4AugmentationModal:
             parent_bg = style_bg
         panel = self._tk_color_to_hex(parent_bg or style_bg, "#252526")
         fg = self._tk_color_to_hex(style_fg, "#f3f3f3")
-        accent = "#4ec980"
-        return {
-            "border": self._blend_hex_colors(accent, panel, 0.54),
-            "body": self._blend_hex_colors(panel, accent, 0.90),
-            "header": self._blend_hex_colors(panel, accent, 0.78),
-            "fg": fg,
-            "accent": self._blend_hex_colors(accent, fg, 0.82),
-        }
+        return {"body": panel, "header": panel, "fg": fg, "accent": fg,
+                "border": self._blend_hex_colors(fg, panel, .32)}
 
     def _inspector_hint_for_label(self, label: str) -> str:
         try:
@@ -1984,64 +1856,45 @@ class Step4AugmentationModal:
         except Exception:
             self._show_inspector_tooltip(widget, text)
 
-    def _bind_inspector_hint(self, widget, text: str) -> None:
-        text = str(text or "").strip()
-        if not text:
-            return
-        try:
-            widget.bind("<Enter>", lambda _event, target=widget, value=text: self._schedule_inspector_tooltip(target, value), add="+")
-            widget.bind("<Leave>", lambda _event: self._hide_inspector_tooltip(), add="+")
-            widget.bind("<ButtonPress-1>", lambda _event, target=widget, value=text: self._show_inspector_tooltip(target, value), add="+")
-        except Exception:
-            pass
-
-    def _add_inspector_row(self, parent, row: int, label: str):
-        colors = self._inspector_setting_colors(parent)
-        outer = tk.Frame(
-            parent,
-            bg=colors["border"],
-            padx=1,
-            pady=1,
-            bd=0,
-            highlightthickness=0,
-        )
-        outer.grid(row=row, column=0, columnspan=3, sticky=tk.EW, pady=(7, 11))
-        outer.columnconfigure(0, weight=1)
-        frame = tk.Frame(outer, bg=colors["body"], padx=10, pady=9, bd=0, highlightthickness=0)
-        frame.grid(row=0, column=0, sticky=tk.EW)
+    def _add_inspector_row(self, parent, row: int, label: str, *, limits=""):
+        gap = ui.px(parent, 8)
+        frame = ttk.Frame(parent)
+        frame.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(gap//2, gap))
         frame.columnconfigure(0, weight=1)
-        header = tk.Frame(frame, bg=colors["header"], bd=0, highlightthickness=0)
-        header.grid(row=0, column=0, columnspan=3, sticky=tk.EW, pady=(0, 8))
+        header = ttk.Frame(frame)
+        header.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 2))
         header.columnconfigure(0, weight=1)
-        tk.Label(
-            header,
-            text=label,
-            bg=colors["header"],
-            fg=colors["accent"],
-            font=("Segoe UI", 9, "bold"),
-            padx=8,
-            pady=4,
-            anchor=tk.W,
-            justify=tk.LEFT,
-        ).grid(row=0, column=0, sticky=tk.EW)
-        hint = self._inspector_hint_for_label(label)
-        if hint:
-            hint_badge = tk.Label(
-                header,
-                text="?",
-                bg=self._blend_hex_colors(colors["header"], "#4ec980", 0.45),
-                fg="#071218",
-                font=("Segoe UI", 8, "bold"),
-                width=2,
-                cursor="hand2",
-                padx=2,
-                pady=1,
-            )
-            hint_badge.grid(row=0, column=1, sticky=tk.E, padx=(6, 8), pady=3)
-            self._bind_inspector_hint(hint_badge, hint)
+        name = ttk.Label(header, text=label, width=1, justify="left")
+        name.grid(row=0, column=0, sticky="ew")
+        ui.wrap(name,margin=gap)
+        text = self._inspector_hint_for_label(label)
+        if label == E["E16.area"]:
+            text = ui.EFFECT_HELP["E16.area"]
+        if text or limits:
+            ui.hint(header, self.ui, "E02", title=label, scene_key=self._help_keys.get(label), text="\n".join(filter(None, (text, limits)))).grid(
+                row=0, column=1, sticky="e", padx=(gap, 0))
         return frame
 
+    @staticmethod
+    def _limits(start, end, step):
+        return f"Zakres {start:g}–{end:g} · krok {step:g}".replace(".", ",")
+
+    def _add_inspector_choice(self, parent, row, label, variable, choices):
+        line = self._add_inspector_row(parent,row,label)
+        value = tk.StringVar(line,value=choices[variable.get()])
+        combo = ttk.Combobox(line,textvariable=value,values=list(choices.values()),state="readonly",width=22)
+        combo.grid(row=1,column=0,sticky="ew",pady=ui.px(line,4))
+        combo.bind("<<ComboboxSelected>>",lambda event: variable.set(tuple(choices)[combo.current()]))
+        if variable is self.geometry_border_var:
+            self._mz_work_area_border_choice = (combo,value,choices)
+            self._update_mz_work_area_controls()
+        else:
+            ui.watch_value(combo,variable,lambda *_: value.set(choices[variable.get()]))
+        return line
+
     def _add_inspector_spin(self, parent, row: int, label: str, variable, from_, to, increment, width=8):
+        if variable is self.relief_bounce_depth_var:
+            return self._add_inspector_slider(parent,row,label,variable,from_,to,increment)
         frame = self._add_inspector_row(parent, row, label)
         ttk.Spinbox(
             frame,
@@ -2111,29 +1964,40 @@ class Step4AugmentationModal:
 
     def _add_inspector_check(self, parent, row: int, label: str, variable):
         frame = self._add_inspector_row(parent, row, label)
-        ttk.Checkbutton(frame, text="Włącz", variable=variable).grid(row=1, column=0, sticky=tk.W)
+        ui.switch(frame,text="Włącz",variable=variable).grid(row=1,column=0,sticky=tk.W)
 
     def _add_inspector_range(self, parent, row: int, label: str, min_var, max_var, from_, to, increment, width=8):
         self._add_inspector_range_slider(parent, row, label, min_var, max_var, from_, to, increment)
 
     def _add_inspector_slider(self, parent, row: int, label: str, variable, from_, to, increment, *, enabled=True):
-        frame = self._add_inspector_row(parent, row, label)
-        frame.columnconfigure(0, weight=1)
-        value_lbl = ttk.Label(frame, text=self._format_toolbox_value(variable.get(), increment), width=7, anchor=tk.E)
-        scale = ttk.Scale(
-            frame,
-            from_=from_,
-            to=to,
-            orient=tk.HORIZONTAL,
-            variable=variable,
-            command=lambda value, lbl=value_lbl, step=increment: lbl.configure(text=self._format_toolbox_value(value, step)),
-        )
-        scale.grid(row=1, column=0, sticky=tk.EW)
-        value_lbl.grid(row=1, column=1, sticky=tk.E, padx=(8, 0))
-        self._bind_inspector_scale_click(scale, variable, value_lbl, from_, to, increment)
-        if not enabled:scale.state(['disabled'])
+        gap = ui.px(parent,8)
+        frame = ttk.Frame(parent)
+        frame.grid(row=row,column=0,columnspan=3,sticky="ew",pady=ui.px(parent,4))
+        frame.columnconfigure(0,weight=3,minsize=ui.px(parent,126))
+        frame.columnconfigure(1,weight=4,minsize=ui.px(parent,68))
+        name = ttk.Label(frame,text=label,width=1,justify="left",anchor="w",style="Effect.Value.TLabel")
+        name.grid(row=0,column=0,sticky="ew")
+        ui.wrap(name,margin=gap)
+        scale = ttk.Scale(frame, from_=from_, to=to, orient="horizontal", variable=variable,
+                          length=ui.px(parent,68),takefocus=True)
+        scale.grid(row=0,column=1,sticky="ew")
+        field = ui.number(frame, variable, from_, to, increment, self._format_toolbox_value, enabled=enabled)
+        field.configure(width=7)
+        field.grid(row=0,column=2,sticky="e",padx=(gap,0))
+        help_key = self._help_keys.get(label)
+        hint = self._inspector_hint_for_label(label)
+        limits = self._limits(from_,to,increment)
+        ui.hint(frame,self.ui,"E02",title=label,scene_key=help_key,
+                text="\n".join(filter(None,(hint,limits)))).grid(row=0,column=3,padx=(gap,0))
+        self._bind_inspector_scale_click(scale, variable, None, from_, to, increment)
+        frame.controls = (name,scale,field)
+        if variable is self.night_warmth_var:
+            ui.temperature_sample(frame,variable,self.night_light_var,frame.controls)
+        if not enabled:
+            scale.state(["disabled"])
         if variable is getattr(self,'perspective_horizontal_var',None):self.geometry_horizontal_slider=scale
         if variable is getattr(self,'detail_scale_var',None):self.geometry_detail_slider=scale
+        return frame
 
     def _current_relief_profile_curve(self):
         preset = normalize_relief_profile_preset(self.relief_profile_preset_var.get())
@@ -2449,54 +2313,20 @@ class Step4AugmentationModal:
         return frame
 
     def _add_inspector_color_slider(self, parent, row: int, label: str, variable, from_, to, increment, color: str):
-        frame = self._add_inspector_row(parent, row, label)
-        frame.columnconfigure(1, weight=1)
-        swatch = tk.Frame(frame, width=14, height=14, bg=color, highlightthickness=1, highlightbackground="#4b5563")
-        swatch.grid(row=1, column=0, sticky=tk.W, padx=(0, 8))
-        swatch.grid_propagate(False)
-        value_lbl = ttk.Label(frame, text=self._format_toolbox_value(variable.get(), increment), width=7, anchor=tk.E)
-        scale = tk.Scale(
-            frame,
-            from_=from_,
-            to=to,
-            orient=tk.HORIZONTAL,
-            variable=variable,
-            resolution=increment,
-            showvalue=False,
-            troughcolor=color,
-            activebackground=color,
-            highlightthickness=0,
-            bd=0,
-            sliderlength=16,
-            command=lambda value, lbl=value_lbl, step=increment: lbl.configure(text=self._format_toolbox_value(value, step)),
-        )
-        scale.grid(row=1, column=1, sticky=tk.EW)
-        value_lbl.grid(row=1, column=2, sticky=tk.E, padx=(8, 0))
-        self._bind_inspector_scale_click(scale, variable, value_lbl, from_, to, increment)
+        return self._add_inspector_slider(parent,row,label,variable,from_,to,increment)
 
     def _add_inspector_range_slider(self, parent, row: int, label: str, min_var, max_var, from_, to, increment):
-        frame = self._add_inspector_row(parent, row, label)
+        frame = self._add_inspector_row(parent, row, label, limits=self._limits(from_, to, increment))
         frame.columnconfigure(0, weight=1)
         colors = self._inspector_setting_colors(frame)
         value_row = tk.Frame(frame, bg=colors["body"], bd=0, highlightthickness=0)
         value_row.grid(row=1, column=0, sticky=tk.EW)
-        value_row.columnconfigure(1, weight=1)
-        min_label = tk.Label(
-            value_row,
-            bg=colors["body"],
-            fg="#41c973",
-            font=("Segoe UI", 8, "bold"),
-            anchor=tk.W,
-        )
-        max_label = tk.Label(
-            value_row,
-            bg=colors["body"],
-            fg="#4aa8ff",
-            font=("Segoe UI", 8, "bold"),
-            anchor=tk.E,
-        )
-        min_label.grid(row=0, column=0, sticky=tk.W)
-        max_label.grid(row=0, column=2, sticky=tk.E)
+        value_row.columnconfigure(2, weight=1)
+        for column, (caption, variable) in enumerate((("Min.", min_var), ("Maks.", max_var))):
+            ttk.Label(value_row, text=caption).grid(row=0, column=2*column, sticky="e", padx=(0, 6))
+            entry = ui.number(value_row, variable, from_, to, increment, self._format_toolbox_value,
+                              changed=lambda: refresh())
+            entry.grid(row=0, column=2*column+1, sticky="e")
 
         canvas = tk.Canvas(
             frame,
@@ -2520,9 +2350,6 @@ class Step4AugmentationModal:
         except Exception:
             start, end, step = 0.0, 1.0, 0.01
         span = max(0.000001, end - start)
-
-        def _format_pair_value(value: object) -> str:
-            return self._format_toolbox_value(value, step or 0.01)
 
         def _read_values() -> tuple[float, float]:
             self._coerce_range_pair(min_var, max_var, start, end, "max")
@@ -2553,11 +2380,6 @@ class Step4AugmentationModal:
 
         def refresh() -> None:
             low_value, high_value = _read_values()
-            try:
-                min_label.configure(text=f"od {_format_pair_value(low_value)}")
-                max_label.configure(text=f"do {_format_pair_value(high_value)}")
-            except Exception:
-                pass
             try:
                 canvas.delete("range_slider")
                 width_px = max(120, int(canvas.winfo_width() or 280))
@@ -2714,21 +2536,29 @@ class Step4AugmentationModal:
         except Exception:
             return
 
+        def is_disabled():
+            # ttk.Scale and classic tk.Scale expose different state APIs.
+            instate = getattr(scale, 'instate', None)
+            if callable(instate):
+                return bool(instate(['disabled']))
+            return str(scale.cget('state')) == 'disabled'
+
         def set_from_event(event):
-            if scale.instate(['disabled']):return 'break'
+            if is_disabled():return 'break'
             try:
-                width = max(1, int(scale.winfo_width() or 1))
-                ratio = max(0.0, min(1.0, float(getattr(event, "x", 0) or 0) / float(max(1, width - 1))))
+                # The thumb centre never reaches either edge of the
+                # widget. Respect the current theme's actual track length.
+                left,right = scale.coords(start)[0],scale.coords(end)[0]
+                ratio = max(0.,min(1.,(event.x-left)/max(1.,right-left)))
                 value = start + (end - start) * ratio
                 if step > 0:
                     value = round(value / step) * step
                 low, high = (start, end) if start <= end else (end, start)
                 value = max(low, min(high, value))
-                variable.set(value)
-                try:
+                if variable.get()!=value:
+                    variable.set(value)
+                if value_label is not None:
                     value_label.configure(text=self._format_toolbox_value(value, step or 0.01))
-                except Exception:
-                    pass
                 return "break"
             except Exception:
                 return None
@@ -2744,16 +2574,19 @@ class Step4AugmentationModal:
                 pass
 
         def on_press(event):
-            if scale.instate(['disabled']):return 'break'
+            if is_disabled():return 'break'
+            scale.focus_set()
             begin_live_edit()
             return set_from_event(event)
 
         def on_drag(event):
-            if scale.instate(['disabled']):return 'break'
+            if is_disabled():return 'break'
             begin_live_edit()
             return set_from_event(event)
 
         def on_release(event):
+            if is_disabled() and not bool(getattr(self, '_inspector_scale_drag_active', False)):
+                return 'break'
             try:
                 set_from_event(event)
             finally:
@@ -2765,7 +2598,18 @@ class Step4AugmentationModal:
                 self._end_canvas_live_edit(delay_ms=120)
             return "break"
 
+        def nudge(event):
+            if not is_disabled():
+                direction = 1 if event.keysym in ("Up","Right") else -1
+                raw = float(variable.get())+direction*step
+                value = max(min(start,end),min(max(start,end),round(raw,8)))
+                if value!=variable.get():
+                    variable.set(value)
+            return "break"
+
         try:
+            for key in ("Up","Right","Left","Down"):
+                scale.bind(f"<{key}>",nudge)
             scale.bind("<Button-1>", on_press, add=False)
             scale.bind("<B1-Motion>", on_drag, add=False)
             scale.bind("<ButtonRelease-1>", on_release, add=False)
@@ -2837,7 +2681,7 @@ class Step4AugmentationModal:
         for variable, minimum, maximum in (
             (self.scene_camera_z_var, 0.35, 4.0),
             (self.scene_view_yaw_var, -180.0, 180.0),
-            (self.scene_view_pitch_var, -89.0, 89.0),
+            (self.scene_view_pitch_var, -90.0 if self._observer else -89.0, 90.0 if self._observer else 89.0),
             (self.scene_view_roll_var, -180.0, 180.0),
         ):
             try:
@@ -2891,7 +2735,7 @@ class Step4AugmentationModal:
                     f"{self._format_scene_float(self._read_float_var(tx_var, 0.0), 0.0)}, "
                     f"{self._format_scene_float(self._read_float_var(ty_var, 0.0), 0.0)}, 0.00"
                 )
-                lines.append(f"R{index}: {state} {strength:.2f}, {visible} | {source} -> cel {target}")
+                lines.append(f"{E['headlight_name'].format(index=index)}: {state} {strength:.2f}, {visible} | {source} -> cel {target}")
             return "\n".join(lines)
         except Exception:
             return "Scena XYZ: brak danych."
@@ -2968,29 +2812,19 @@ class Step4AugmentationModal:
 
     def _render_headlight_inspector_section(self, parent, row: int) -> int:
         selected = self._current_headlight_inspector_index()
-        section = ttk.LabelFrame(parent, text=" Reflektory R1/R2/R3 ", padding=8)
-        section.grid(row=row, column=0, sticky=tk.EW, pady=(10, 0))
+        section = ttk.Frame(parent)
+        section.grid(row=row, column=0,columnspan=3,sticky=tk.EW)
         self._inspector_anchor_widgets["headlights"] = section
-        for column in (0, 1, 2):
-            section.columnconfigure(column, weight=1)
-        for index in (1, 2, 3):
-            ttk.Button(
-                section,
-                text=("> " if index == selected else "") + f"R{index}",
-                command=lambda value=index: self._select_headlight_for_inspector(value),
-            ).grid(row=0, column=index - 1, sticky=tk.EW, padx=3, pady=(0, 8))
-        ttk.Label(
-            section,
-            text=f"Aktywny reflektor: R{selected}",
-            font=("Segoe UI", 9, "bold"),
-        ).grid(row=1, column=0, columnspan=3, sticky=tk.W, pady=(0, 6))
-        ttk.Label(
-            section,
-            text=("Położenie źródła i cel określają plamę światła na fotografii."
-                  if self.target == "plate" else "Kierunek R1/R2/R3 steruje też cieniem wypukłości konturów i odbiciami."),
-            justify=tk.LEFT,
-            wraplength=285,
-        ).grid(row=2, column=0, columnspan=3, sticky=tk.EW, pady=(0, 6))
+        section.columnconfigure(0,weight=1)
+        active = tk.IntVar(section,value=selected)
+        tabs = self._source_tabs = ui.segments(section,active,[(i,E['headlight_name'].format(index=i)) for i in (1,2,3)],
+                                                lambda: self._select_headlight_for_inspector(active.get()))
+        tabs.grid(row=0,column=0,sticky="ew",pady=(0,ui.px(section,8)))
+        for i,button in tabs.items.items():
+            ui.source_status(button,E['headlight_name'].format(index=i),self._headlight_enabled_var(i),multiline=True)
+        switches = ttk.Frame(section)
+        switches.grid(row=1,column=0,sticky="ew",pady=(0,ui.px(section,8)))
+        switches.columnconfigure(0,weight=1)
         visibility_vars = getattr(self, "_headlight_visibility_vars", {})
         visibility_var = visibility_vars.get(selected)
         if visibility_var is None:
@@ -3002,18 +2836,18 @@ class Step4AugmentationModal:
                 visibility_var.set(self._headlight_cones_are_visible(selected))
             except Exception:
                 pass
-        ttk.Checkbutton(
-            section,
+        ui.switch(
+            switches,
             text="Pokaż reflektor",
             variable=visibility_var,
-            command=lambda idx=selected: self._toggle_headlight_cone_visibility(idx) or self._render_active_toolbox() or self._draw_vector_overlay(),
-        ).grid(row=3, column=0, columnspan=3, sticky=tk.W, pady=(0, 4))
-        ttk.Checkbutton(
-            section,
+            command=lambda idx=selected: self._on_headlight_visibility_changed(idx),
+        ).grid(row=0,column=1,sticky="e")
+        ui.switch(
+            switches,
             text="Włącz efekt reflektora",
             variable=self._headlight_enabled_var(selected),
             command=lambda idx=selected: self._on_headlight_effect_checkbox_changed(idx),
-        ).grid(row=4, column=0, columnspan=3, sticky=tk.W, pady=(0, 8))
+        ).grid(row=0,column=0,sticky="w")
         strength_var, red_var, green_var, blue_var, cone_var, source_radius_var = self._headlight_control_vars(selected)
         controls = (
             ("Natężenie", strength_var, 0.0, 1.0, 0.01, None),
@@ -3023,6 +2857,9 @@ class Step4AugmentationModal:
             ("Promień stożka", cone_var, 0.02, 2.5, 0.01, None),
             ("Promień źródła", source_radius_var, 0.0, 2.5, 0.01, None),
         )
+        if getattr(self,'_mt_controls',None):
+            from .z4_mt_scene_ui import source_choice
+            source_choice(self,section,selected)
         subrow = 5
         for label, variable, from_, to, step, color in controls:
             if color:
@@ -3033,16 +2870,14 @@ class Step4AugmentationModal:
         self._add_inspector_section_header(
             section,
             subrow,
-            "Pozycja w swiecie",
-            ("Źródło to położenie reflektora. Cel jest punktem na fotografii. Strzałki przesuwają cel XY, Shift+strzałki źródło XY, PageUp/PageDown źródło Z."
-             if self.target == "plate" else "Zrodlo to polozenie reflektora. Cel jest punktem na powierzchni tablicy. Strzalki przesuwaja cel XY, Shift+strzalki zrodlo XY, PageUp/PageDown zrodlo Z."),
+            "Pozycja w świecie",
             priority=True,
         )
         subrow += 1
         self._add_inspector_xyz(
             section,
             subrow,
-            "Zrodlo reflektora",
+            "Źródło reflektora",
             self._headlight_world_var_triplet(selected, "source"),
             ((-3.0, 3.0), (-3.0, 3.0), (0.0, 8.0)),
             0.01,
@@ -3138,7 +2973,11 @@ class Step4AugmentationModal:
         self, width: int, height: int
     ) -> tuple[tuple[float, float, float, float], tuple[float, float, float, float]]:
         rect = (18.0, 60.0, float(width - 18), float(height - 18))
-        return rect, (rect[0], rect[1] + 30.0, rect[2], rect[3])
+        # Leave the bottom status line clear of a physical side elevation.
+        side = not self._observer and (getattr(self, "_last_preview_payload", None) or {}).get("scene_tracks") and (
+            self._active_scene_viewport_mode() in ("xz", "yz"))
+        margin = ui.px(self.window, 17) if side else 0
+        return rect, (rect[0], rect[1] + 30.0, rect[2], rect[3] - margin)
 
     def _scene_view_preset_angles(self, mode: str) -> tuple[float, float, float]:
         mode = str(mode or "xy").lower()
@@ -3146,7 +2985,7 @@ class Step4AugmentationModal:
             return 0.0, 0.0, 0.0
         if mode == "yz":
             return 90.0, 0.0, 0.0
-        return 0.0, 89.0, 0.0
+        return 0.0, (90.0 if self._observer else 89.0), 0.0
 
     def _apply_scene_view_preset(self, mode: str) -> None:
         yaw, pitch, roll = self._scene_view_preset_angles(mode)
@@ -3323,7 +3162,7 @@ class Step4AugmentationModal:
         )
         x += icon_w + gap
         for mode, label in modes:
-            is_active = mode == active
+            is_active = mode == active and (not self._observer or self._observer.preset(mode))
             fill = "#183124" if is_active else "#121a20"
             outline = "#7fd8a8" if is_active else "#596269"
             text_fill = "#bfffd6" if is_active else "#d7dde1"
@@ -3495,11 +3334,16 @@ class Step4AugmentationModal:
         )
         self._draw_scene_3d_panel_body(canvas, index, body_rect, True)
         self._draw_scene_axis_hint(canvas, body_rect, mode)
+        tracks = (getattr(self, "_last_preview_payload", None) or {}).get("scene_tracks")
+        if tracks and not self._fullscreen_show_original and mode in ("xz", "yz"):
+            scene_ui.section_view(canvas, body_rect, mode, tracks)
 
     def _scene_axis_gizmo_rect(self, rect: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
         x1, y1, x2, y2 = [float(value) for value in rect]
         box_w = 118.0
         box_h = 78.0
+        if self._observer:
+            return x2-box_w+8, y2-box_h+10, x2+8, y2+10
         inspector_visible = bool(getattr(self, "_effect_inspector_visible", True))
         anchors = {
             True: (x2 - box_w - 18.0, y2 - box_h - 16.0),
@@ -3514,8 +3358,8 @@ class Step4AugmentationModal:
         try:
             mode = str(mode or "xy").lower()
             box_left, box_top, box_right, box_bottom = self._scene_axis_gizmo_rect(rect)
-            ox = box_left + 42.0
-            oy = box_bottom - 26.0
+            ox = box_left + (59. if self._observer else 42.)
+            oy = box_bottom - (31. if self._observer else 26.)
             canvas.create_rectangle(
                 box_left,
                 box_top,
@@ -3529,7 +3373,8 @@ class Step4AugmentationModal:
             canvas.create_text(
                 box_left + 8,
                 box_top + 9,
-                text=f"orientacja {mode.upper()}",
+                text=(E["scene_view"] if self._observer and not self._observer.preset(mode)
+                      else f"orientacja {mode.upper()}"),
                 anchor=tk.W,
                 fill="#d7dde1",
                 font=("Segoe UI", 7, "bold"),
@@ -3551,6 +3396,22 @@ class Step4AugmentationModal:
                 screen_length = math.hypot(dx, dy)
                 max_screen_length = max(max_screen_length, screen_length)
                 axis_vectors.append((label, dx, dy, depth, color, text_color))
+
+            letters = []
+            def label_xy(x, y):
+                if not self._observer:
+                    return x,y
+                # Two axes may overlap exactly when viewed edge-on. Keep the
+                # endpoints faithful and separate the text within the key.
+                y = min(box_bottom-9,max(box_top+25,y))
+                for offset in (0,-14,14,-28,28):
+                    at = x+offset
+                    if not box_left+7 < at < box_right-7:
+                        continue
+                    if all(abs(at-left)>=12 or abs(y-top)>=17 for left,top in letters):
+                        letters.append((at,y))
+                        return at,y
+                return x,y
 
             draw_order = sorted(axis_vectors, key=lambda item: item[3])
             for label, dx, dy, depth, color, text_color in draw_order:
@@ -3580,8 +3441,7 @@ class Step4AugmentationModal:
                         tags=("aug_overlay", "scene_viewport", "scene_axis_hint"),
                     )
                     canvas.create_text(
-                        ox + 13,
-                        oy - 1,
+                        *label_xy(ox+13,oy-(12 if self._observer else 1)),
                         text=label,
                         anchor=tk.W,
                         fill=text_color,
@@ -3589,7 +3449,7 @@ class Step4AugmentationModal:
                         tags=("aug_overlay", "scene_viewport", "scene_axis_hint"),
                     )
                     continue
-                length = 34.0 * (0.72 + 0.28 * min(1.0, screen_len / max_screen_length))
+                length = (17. if self._observer else 34.) * (0.72 + 0.28 * min(1.0, screen_len / max_screen_length))
                 ux = dx / screen_len
                 uy = dy / screen_len
                 end_x = ox + ux * length
@@ -3607,8 +3467,7 @@ class Step4AugmentationModal:
                     tags=("aug_overlay", "scene_viewport", "scene_axis_hint"),
                 )
                 canvas.create_text(
-                    end_x + ux * 5,
-                    end_y + uy * 5,
+                    *label_xy(end_x+ux*5,end_y+uy*5),
                     text=label,
                     anchor=tk.CENTER,
                     fill=text_color,
@@ -3988,7 +3847,7 @@ class Step4AugmentationModal:
         canvas.create_rectangle(x1, y1, x2, y2, fill=fill, outline=outline, width=(2 if active else 1), tags=("aug_overlay", "scene_projection"))
         self._register_canvas_overlay_region("scene_projection_panel", (x1, y1, x2, y2), projection=projection, index=index)
         canvas.create_rectangle(x1, y1, x2, y1 + header_h, fill=header_fill, outline="", tags=("aug_overlay", "scene_projection"))
-        title = f"R{index} {projection.upper()}"
+        title = f"{E['headlight_name'].format(index=index)} {projection.upper()}"
         canvas.create_text(
             x1 + 8,
             y1 + header_h / 2,
@@ -4218,18 +4077,27 @@ class Step4AugmentationModal:
 
     def _scene_plate_size(self):
         """Use the same raster aspect as the material/light renderer (also 2R)."""
+        observer = getattr(self, "_observer", None)
+        if observer:
+            return 1., observer.session.aspect
+        # A profile must not depend on whether its first preview has arrived.
+        # Read only the selected source's header; do not decode/copy a full scene
+        # to normalize the light coordinates on every UI redraw.
+        size=None
+        sample=getattr(self,'_current_sample',None) or next(iter(getattr(self,'sample_images',())),None)
+        if sample:
+            try:
+                path=Path(sample);stat=path.stat();key=(str(path.resolve()),stat.st_mtime_ns,stat.st_size)
+                cached=getattr(self,'_scene_source_size_cache',None)
+                if cached and cached[0]==key:size=cached[1]
+                else:
+                    with Image.open(path) as source:
+                        size=source.size
+                        if source.getexif().get(274) in (5,6,7,8):size=(size[1],size[0])
+                    self._scene_source_size_cache=(key,size)
+            except (OSError,ValueError):pass
         payload = getattr(self, '_last_preview_payload', {}) or self._rejected_preview()
-        size = payload.get('full_raster_size') if isinstance(payload, dict) else None
-        if not size and self.target == "plate":
-            size = getattr(self, '_mt_source_size', None)
-            if not size and self.sample_images:
-                try:
-                    from PIL import ImageOps
-                    with Image.open(self.sample_images[0]) as source:
-                        size = ImageOps.exif_transpose(source).size
-                    self._mt_source_size = size
-                except (OSError, ValueError):
-                    pass
+        if not size:size=payload.get('full_raster_size') if isinstance(payload,dict) else None
         if size and size[0] > 0:
             from ..training.dataset_augmentation import _scene_plate_dimensions
             return _scene_plate_dimensions(AugmentationProfile(task_target=self.target), size[1], size[0])
@@ -4253,10 +4121,14 @@ class Step4AugmentationModal:
         return (float(x)-.5)*width, (.5-float(y))*height, float(z)
 
     def _scene_plate_frame(self):
+        if self._observer:
+            return self._observer.corners()
         return [self._scene_raster_world_point(x,y) for x,y in ((0,1),(1,1),(1,0),(0,0))]
 
     def _scene_surface_control_point(self, point, *, inverse=False):
         """Light targets stay stored in rectified coordinates; only their display changes."""
+        if self._observer:
+            return point if inverse else self._observer.target(point)
         payload=getattr(self,'_last_preview_payload',{})
         geometry=payload.get('geometry',{})
         if abs(point[2])>1e-9 or geometry.get('stage')!='mz_crop' or bool(getattr(self,'_fullscreen_show_original',False)):
@@ -4695,7 +4567,16 @@ class Step4AugmentationModal:
             plate_xy = [(point[0], point[1]) for point in plate_points]
             flat_plate = [coord for point in plate_xy for coord in point]
             texture_enabled = bool(self.scene_plate_texture_var.get())
-            if texture_enabled:
+            tracks = (getattr(self, "_last_preview_payload", None) or {}).get("scene_tracks")
+            spatial_side = (tracks and not self._fullscreen_show_original
+                            and (self._active_scene_viewport_mode() != "xy" or not texture_enabled))
+            if spatial_side:
+                for group, color in (("plate", "#65bba0"), ("straps", "#ffcb62")):
+                    for line in tracks[group]:
+                        points = [project(self._scene_raster_world_point(*point)) for point in line]
+                        canvas.create_line(*[v for x,y,_ in points for v in (x,y)], fill=color,
+                                           tags=("aug_overlay", "scene_projection", "scene_3d", "plate_sections"))
+            elif texture_enabled:
                 quad_texture = self._scene_plate_texture_quad_photo(plate_xy)
                 if quad_texture is not None:
                     photo, min_px, min_py, tex_w, tex_h = quad_texture
@@ -4710,11 +4591,11 @@ class Step4AugmentationModal:
                     canvas.create_polygon(*flat_plate, fill="#1b2d23", outline="", tags=("aug_overlay", "scene_projection", "scene_3d"))
             else:
                 canvas.create_polygon(*flat_plate, fill="#0d1814", outline="", tags=("aug_overlay", "scene_projection", "scene_3d"))
-            surface_xy = [project(p)[:2] for p in self._scene_surface_outline()]
+            surface_xy = [] if spatial_side else [project(p)[:2] for p in self._scene_surface_outline()]
             if surface_xy:
                 closed_plate = [v for p in [*surface_xy,surface_xy[0]] for v in p]
                 canvas.create_line(*closed_plate, fill="#42d77d", width=(2 if main else 1), tags=("aug_overlay", "scene_projection", "scene_3d", "material_boundary"))
-            if contour_wire_segments:
+            if contour_wire_segments and not spatial_side:
                 def contour_wire_color(kind: str) -> str:
                     kind = str(kind or "").lower()
                     if kind == "base":
@@ -4813,17 +4694,17 @@ class Step4AugmentationModal:
 
             yaw, pitch, roll = self._scene_view_angles()
             status = f"Euler Y{yaw:.0f} P{pitch:.0f} R{roll:.0f}"
-            canvas.create_text(x1 + 8, y2 - 12, text=status, anchor=tk.SW, fill="#d7dde1", font=("Segoe UI", 7 if not main else 8, "bold"), tags=("aug_overlay", "scene_projection", "scene_3d"))
             if main:
                 canvas.create_text(
-                    x1 + 8,
-                    y2 - 1,
-                    text="Ctrl+LPM: yaw/pitch | Ctrl+Shift+LPM: roll",
-                    anchor=tk.SW,
-                    fill="#9fb1bc",
-                    font=("Segoe UI", 7),
+                    (x1 + x2) / 2, self._scene_viewport_rects(canvas.winfo_width(), canvas.winfo_height())[0][3] - 2,
+                    text=status + "    ·    Ctrl+LPM: yaw/pitch | Ctrl+Shift+LPM: roll",
+                    anchor=tk.S, justify=tk.CENTER, width=max(220, plot_w - 280),
+                    fill="#d7dde1", font=("Segoe UI", 8),
                     tags=("aug_overlay", "scene_projection", "scene_3d"),
                 )
+            else:
+                canvas.create_text(x1 + 8, y2 - 12, text=status, anchor=tk.SW, fill="#d7dde1",
+                                   font=("Segoe UI", 7, "bold"), tags=("aug_overlay", "scene_projection", "scene_3d"))
         except Exception:
             pass
 
@@ -4889,11 +4770,16 @@ class Step4AugmentationModal:
     def _active_toolbox_title(self) -> str:
         active_key = self._normalize_toolbox_key(self._active_toolbox)
         title = next((label for key, label in self._domain_toolboxes() if key == active_key), "Ustawienia")
-        if active_key == "illumination":
-            title = f"{title} - R{self._current_headlight_inspector_index()}"
         return title
 
     def _toolbox_fields(self, key: str) -> list[dict]:
+        key = self._normalize_toolbox_key(key)
+        if getattr(self,'_mt_controls',None):
+            from .z4_mt_scene_ui import fields
+            return fields(self,key)
+        return scene_ui.fields(self, key) if self._scene_controls else self._legacy_fields(key)
+
+    def _legacy_fields(self, key: str) -> list[dict]:
         key = self._normalize_toolbox_key(key)
         if key == "geometry":
             if self.target=='plate':return []
@@ -4918,7 +4804,7 @@ class Step4AugmentationModal:
                 {"label": "Nasycenie", "type": "slider", "var": self.saturation_var, "from": 0.0, "to": 3.0, "step": 0.01},
             ]
         if key == "weather":
-            return self._toolbox_fields("rain")
+            return [] if self._photo_crop else self._legacy_fields("rain")
         if key == "sensor":
             return [
                 {"label": "Rozmycie", "type": "slider", "var": self.blur_strength_var, "from": 0.0, "to": 1.0, "step": 0.01},
@@ -5051,7 +4937,7 @@ class Step4AugmentationModal:
                         "text": (
                             "MT pracuje na całym zdjęciu pojazdu/sceny. "
                             "Światło bazowe doświetla całą fotografię. "
-                            "Reflektory R1/R2/R3 tworzą lokalne plamy światła, bez reliefu znaków."
+                            "Reflektory tworzą lokalne plamy światła, bez reliefu znaków."
                         ),
                         "priority": True,
                     },
@@ -5100,7 +4986,7 @@ class Step4AugmentationModal:
                 {
                     "type": "section",
                     "label": "Ekspozycja światła",
-                    "text": "Światło bazowe jest ambientem: równomiernie doświetla całą scenę. Reflektory R1/R2/R3 budują dopiero lokalne plamy światła.",
+                    "text": "Światło bazowe jest ambientem: równomiernie doświetla całą scenę. Reflektory budują dopiero lokalne plamy światła.",
                 },
                 {"label": "Noc", "type": "slider", "var": self.night_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {
@@ -5194,8 +5080,8 @@ class Step4AugmentationModal:
                         "to": 1.0,
                         "step": 0.005,
                     },
-                    {"label": "Alfa kropli", "type": "slider", "var": self.rain_alpha_var, "from": 0.0, "to": 1.0, "step": 0.01},
-                    {"label": "Soczewka kropli", "type": "slider", "var": self.rain_lens_var, "from": 0.0, "to": 1.0, "step": 0.01},
+                    {"label": "Widoczność kropli", "scene_key":"rain_alpha", "type": "slider", "var": self.rain_alpha_var, "from": 0.0, "to": 1.0, "step": 0.01},
+                    {"label": "Załamanie światła przez krople", "scene_key":"rain_lens_strength", "type": "slider", "var": self.rain_lens_var, "from": 0.0, "to": 1.0, "step": 0.01},
                     {"label": "Pole wektorowe", "type": "slider", "var": self.rain_vector_field_var, "from": 0.0, "to": 1.0, "step": 0.01},
                     {"label": "Wiry lokalne", "type": "slider", "var": self.rain_vortex_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 ]
@@ -5218,12 +5104,12 @@ class Step4AugmentationModal:
                     "step": 0.005,
                     "hint": "Zakres losowanego rozmiaru kropli. Lewy suwak ustawia najmniejsze krople, prawy największe; generator losuje wartości pomiędzy nimi.",
                 },
-                {"label": "Alfa kropli", "type": "slider", "var": self.rain_alpha_var, "from": 0.0, "to": 1.0, "step": 0.01},
-                {"label": "Soczewka kropli", "type": "slider", "var": self.rain_lens_var, "from": 0.0, "to": 1.0, "step": 0.01},
+                {"label": "Widoczność kropli", "scene_key":"rain_alpha", "type": "slider", "var": self.rain_alpha_var, "from": 0.0, "to": 1.0, "step": 0.01},
+                {"label": "Załamanie światła przez krople", "scene_key":"rain_lens_strength", "type": "slider", "var": self.rain_lens_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {"label": "Pole wektorowe", "type": "slider", "var": self.rain_vector_field_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {"label": "Wiry lokalne", "type": "slider", "var": self.rain_vortex_var, "from": 0.0, "to": 1.0, "step": 0.01},
                 {
-                    "label": "Efekt Tyndalla",
+                    "label": "Efekt Tyndalla", "scene_key":"tyndall_strength",
                     "type": "slider",
                     "var": self.tyndall_var,
                     "from": 0.0,
@@ -5349,12 +5235,10 @@ class Step4AugmentationModal:
             (self.dirt_flow_opacity_min_var, self.dirt_flow_opacity_max_var, 0.0, 1.0),
         )
         for min_var, max_var, lower, upper in pairs:
-            min_var.trace_add(
-                "write",
+            ui.watch_value(self.window, min_var,
                 lambda *_args, a=min_var, b=max_var, lo=lower, hi=upper: self._coerce_range_pair(a, b, lo, hi, "min"),
             )
-            max_var.trace_add(
-                "write",
+            ui.watch_value(self.window, max_var,
                 lambda *_args, a=min_var, b=max_var, lo=lower, hi=upper: self._coerce_range_pair(a, b, lo, hi, "max"),
             )
             self._coerce_range_pair(min_var, max_var, lower, upper, "max")
@@ -5563,6 +5447,9 @@ class Step4AugmentationModal:
             ]
         )
         enabled = extra_count > 0 or has_visible_effect
+        if self._scene_controls:
+            enabled = enabled or any(self._scene_controls[s.key].get() for s in scene_ui.PARAMETERS
+                                     if s.primary and (s.key != "dent_mm" or self._scene_controls["dent_count"].get()))
         def headlight_norm_from_world(index: int, handle: str, fallback_x_var, fallback_y_var, *, source: bool) -> tuple[float, float]:
             try:
                 world_x_var, world_y_var = self._headlight_world_xy_vars(index, handle)
@@ -5619,7 +5506,7 @@ class Step4AugmentationModal:
             self.traffic_headlight_3_target_y_var,
             source=False,
         )
-        return AugmentationProfile(
+        legacy = AugmentationProfile(
             enabled=enabled,
             train_composition=self.initial_profile.train_composition,
             sample_size=sample_size,
@@ -5737,7 +5624,7 @@ class Step4AugmentationModal:
             water_film_lens_strength=water_film_lens,
             water_film_contour_response=water_film_contour,
             water_film_gloss_strength=water_film_gloss,
-            flare_strength=flare_strength,
+            flare_strength=0. if self._scene_controls else flare_strength,
             overexposure_strength=overexposure_strength,
             dirt_streak_strength=0.0,
             dirt_flow_strength=0.0,
@@ -5779,6 +5666,10 @@ class Step4AugmentationModal:
             task_target=self.target,
             manual_randomness=self._manual_randomness_config_for_profile(),
         ).normalized()
+        if getattr(self,'_mt_controls',None):
+            from .z4_mt_scene_ui import profile
+            return profile(self,legacy)
+        return scene_ui.profile(self, legacy)
 
     def _reset_all_parameters(self):
         self._finish_interrupted_preview_edit()
@@ -5959,6 +5850,13 @@ class Step4AugmentationModal:
         self._headlight_panel_pos = None
         self._headlight_panel_anchor_index = None
         self._vector_positions.clear()
+        if getattr(self,'_mt_controls',None):
+            from .z4_mt_scene_ui import restore,mt
+            restore(self,mt.FrameProfile())
+            self._render_active_toolbox()
+        if self._scene_controls:
+            scene_ui.restore(self, scene_ui.current_scene())
+            self._render_active_toolbox()
         self._schedule_preview_refresh(delay_ms=40)
 
     def _refresh_extra_count_title(self):
@@ -6100,11 +5998,13 @@ class Step4AugmentationModal:
             self.plate_reflect_curve_var,
             self.blur_strength_var,
         )
+        watched_vars += tuple(self._scene_controls.values())
+        watched_vars += tuple(v for k,v in self._mt_controls.items() if not k.startswith('mt_wind_'))
         self._preview_watched_values = {}
         for var in watched_vars:
             try:
                 self._preview_watched_values[str(var)] = var.get()
-                var.trace_add('write', lambda *_args, variable=var: self._on_effect_parameter_changed(variable))
+                ui.watch_value(self.window, var, lambda *_args, variable=var: self._on_effect_parameter_changed(variable))
             except Exception:
                 pass
         for index, var in (
@@ -6113,27 +6013,31 @@ class Step4AugmentationModal:
             (3, self.traffic_headlight_3_var),
         ):
             try:
-                var.trace_add("write", lambda *_args, idx=index, strength_var=var: self._arm_headlight_when_strength_is_set(idx, strength_var))
+                ui.watch_value(self.window, var, lambda *_args, idx=index, strength_var=var: self._arm_headlight_when_strength_is_set(idx, strength_var))
             except Exception:
                 pass
         try:
-            self.extra_var.trace_add("write", lambda *_args: self._refresh_extra_count_title())
+            ui.watch_value(self.window, self.extra_var, lambda *_args: self._refresh_extra_count_title())
         except Exception:
             pass
         try:
-            self.rain_edge_debug_var.trace_add("write", lambda *_args: self._on_rain_edge_debug_toggle())
+            ui.watch_value(self.window, self.rain_edge_debug_var, lambda *_args: self._on_rain_edge_debug_toggle())
         except Exception:
             pass
         try:
-            self.contour_detection_sensitivity_var.trace_add("write", lambda *_args: self._on_contour_geometry_setting_changed())
+            ui.watch_value(self.window, self.contour_detection_sensitivity_var, lambda *_args: self._on_contour_geometry_setting_changed())
         except Exception:
             pass
         try:
-            self.plate_reflect_curve_var.trace_add("write", lambda *_args: self._on_contour_geometry_setting_changed())
+            ui.watch_value(self.window, self.plate_reflect_curve_var, lambda *_args: self._on_contour_geometry_setting_changed())
         except Exception:
             pass
 
     def _on_rain_edge_debug_toggle(self) -> None:
+        if self._scene_controls:
+            self.contours_tool.update_state(self.rain_edge_debug_var.get())
+            self._draw_vector_overlay()
+            return
         try:
             enabled = bool(self.rain_edge_debug_var.get())
         except Exception:
@@ -6195,9 +6099,19 @@ class Step4AugmentationModal:
         previous = self._preview_watched_values.get(key)
         self._preview_watched_values[key] = value
         if value == previous:return
+        if self._observer and variable in (self.scene_view_yaw_var,self.scene_view_pitch_var,
+                                           self.scene_view_roll_var,self.scene_plate_texture_var):
+            return
         if variable is self.geometry_annotations_var:
             self._refresh_preview(redraw_only=True)
             return
+        if self._observer:
+            # Drag updates just the light uniforms. Do not collect the form,
+            # refresh captions or submit production jobs on each coordinate.
+            if self._headlight_drag or self._headlight_radius_drag:
+                self._preview_refresh_dirty = True
+                return
+            self._observer.changed()
         # Tab is a comparison view. Editing an effect must show the effect,
         # not keep rendering new results behind an unchanged original.
         self._fullscreen_show_original = False
@@ -6247,22 +6161,38 @@ class Step4AugmentationModal:
         payload = getattr(self,'_last_original_preview_payload',{})
         return payload if payload.get('source') == str(getattr(self,'_current_sample','')) else {}
 
-    def _schedule_preview_refresh(self, delay_ms: int = 260):
-        self._refresh_scene_summary()
-        if bool(getattr(self, "_preview_refresh_suspended", False)):
+    def _schedule_preview_refresh(self, delay_ms: int = 18):
+        # Invalidate on edit, including the debounce interval.
+        self._presented_payload = None
+        live=self.target=='plate' and self._preview_live_edit_active()
+        if hasattr(self, '_effect_cancel') and not live:
+            self._effect_cancel.set()
+        if not live and (self._effect_preview_worker_running or self._effect_preview_pending_job):
+            self._effect_preview_request_id += 1
+            self._effect_preview_pending_job = None
+            self._effect_preview_pending = False
+        if getattr(self, "_last_preview_payload", None):
+            self.preview_status_lbl.configure(text=E["updating"])
+        if self._active_toolbox == "illumination":
+            self._refresh_scene_summary()
+        if self._observer and not self._preview_refresh_suspended:
+            self._observer.changed()
+        if bool(getattr(self, "_preview_refresh_suspended", False)) and not live:
             if self._preview_live_edit_active():
                 self._preview_refresh_dirty = True
                 return
             self._preview_refresh_suspended = False
             self._preview_refresh_dirty = False
         if self._preview_after_id is not None:
+            if live:
+                return  # Throttle like the MZ observer; do not debounce motion forever.
             try:
                 self.window.after_cancel(self._preview_after_id)
             except Exception:
                 pass
             self._preview_after_id = None
         try:
-            self._preview_after_id = self.window.after(max(40, int(delay_ms)), self._run_scheduled_preview_refresh)
+            self._preview_after_id = self.window.after(max(15, int(delay_ms)), self._run_scheduled_preview_refresh)
         except Exception:
             self._preview_after_id = None
 
@@ -6284,8 +6214,16 @@ class Step4AugmentationModal:
         self._refresh_preview()
 
     def _begin_canvas_live_edit(self):
+        if self.target=='plate':
+            self._mt_live_first_request=self._effect_preview_request_id+1
+            self._preview_refresh_suspended=False
+            self._preview_refresh_dirty=False
+            self._presented_payload=None
+            return
         self._preview_refresh_suspended = True
         self._preview_refresh_dirty = False
+        if self._observer:
+            self.preview_status_lbl.configure(text=E["updating"])
         self._cancel_pending_preview()
 
     def _end_canvas_live_edit(self, delay_ms: int = 80):
@@ -6306,6 +6244,8 @@ class Step4AugmentationModal:
             canvas = getattr(self, "augmented_canvas", None)
             if canvas is not None:
                 canvas.grab_release()
+                if self._observer and self.window.winfo_viewable() and self.window.grab_current() is None:
+                    self.window.grab_set()
         except Exception:
             pass
 
@@ -6313,7 +6253,16 @@ class Step4AugmentationModal:
         status = get_albumentations_status()
         available = bool(status.get("available"))
         self.dep_status_lbl.configure(text="Albumentations: dostępne" if available else "Albumentations: brak")
-        self.dep_install_btn.configure(state=(tk.DISABLED if available else tk.NORMAL))
+        if not available and callable(self.install_callback):
+            self.dep_install_btn.grid()
+            self.dep_install_btn.configure(state=tk.NORMAL)
+        else:
+            self.dep_install_btn.grid_remove()
+        if not available:
+            self.dep_status_lbl.grid()
+            self.dependency_alert.grid()
+        else:
+            self.dependency_alert.grid_remove()
 
     def _install_dependency(self):
         if callable(self.install_callback):
@@ -6390,7 +6339,29 @@ class Step4AugmentationModal:
         except Exception:
             pass
         self._request_raw_sample_preview()
-        self._schedule_preview_refresh(delay_ms=900)
+        self._schedule_preview_refresh(delay_ms=85)
+
+    def _poll_delivery(self):
+        self._delivery = None
+        try:
+            while True:
+                kind, args = self._completions.get_nowait()
+                if kind == "original":
+                    self._finish_raw_sample_preview(*args)
+                    continue
+                request_id, path, profile, ok, msg, payload = args
+                self._finish_effect_preview_worker(request_id, path, ok, msg, payload)
+                if (self._preview_renderer is not None and request_id == self._effect_preview_request_id
+                        and self._current_sample and Path(self._current_sample) == path):
+                    self._procedural_completion = (request_id, path, profile, ok)
+        except queue.Empty:
+            pass
+        if self._raw_preview_worker_running or self._effect_preview_worker_running:
+            self._await_delivery()
+
+    def _await_delivery(self):
+        if self._delivery is None:
+            self._delivery = self.window.after(6, self._poll_delivery)
 
     def _request_raw_sample_preview(self):
         self._raw_preview_request_id += 1
@@ -6413,6 +6384,7 @@ class Step4AugmentationModal:
         self._raw_preview_worker_running = True
         self._raw_preview_pending = False
         sample_path = Path(sample)
+        completions = self._completions
 
         def _worker():
             payload = None
@@ -6424,14 +6396,9 @@ class Step4AugmentationModal:
             except Exception:
                 payload = None
 
-            def _finish():
-                self._finish_raw_sample_preview(request_id, sample_path, payload)
+            completions.put(("original", (request_id, sample_path, payload)))
 
-            try:
-                self.window.after(0, _finish)
-            except Exception:
-                pass
-
+        self._await_delivery()
         threading.Thread(target=_worker, daemon=True).start()
 
     def _finish_raw_sample_preview(self, request_id: int, sample_path: Path, array):
@@ -6464,12 +6431,9 @@ class Step4AugmentationModal:
     def _receive_resources(self, snapshot):
         self._memory_snapshot=dict(snapshot,available='ram_available_mib' in snapshot,
             system_percent=snapshot.get('ram_percent',0))
-        canvas=getattr(self,'augmented_canvas',None)
-        if canvas is not None:
-            try:
-                canvas.delete('memory_overlay')
-                self._draw_memory_overlay(canvas,canvas.winfo_width(),canvas.winfo_height())
-            except tk.TclError:pass
+        if hasattr(self, "low_ram"):
+            ui.memory(self.low_ram, self.ui, snapshot)
+            self.resource_status.configure(text=self._format_memory_snapshot())
 
     def _capture_memory_snapshot(self, stage: str = "") -> dict:
         # Same snapshot as the main status bar. No process/system query per render.
@@ -6481,7 +6445,7 @@ class Step4AugmentationModal:
         return format_desktop_resources(getattr(self,'_memory_snapshot',{}))
 
     def _refresh_geometry_inspector(self):
-        if self._normalize_toolbox_key(getattr(self,'_active_toolbox',''))!='geometry':return
+        if self._normalize_toolbox_key(getattr(self,'_active_toolbox',''))!=('sensor' if getattr(self,'_scene_controls',None) else 'geometry'):return
         try:
             if not self.window.winfo_exists():return
             self._pending_inspector_scroll_anchor='__top__'
@@ -6507,6 +6471,9 @@ class Step4AugmentationModal:
 
     def _request_effect_preview(self) -> None:
         """Renderuj efekt poza wątkiem Tk i zachowuj tylko najnowsze żądanie."""
+        self._presented_payload = None
+        if hasattr(self, "_effect_cancel") and not (self.target=='plate' and self._preview_live_edit_active()):
+            self._effect_cancel.set()
         sample = getattr(self, "_current_sample", None)
         if sample is None:
             return
@@ -6541,17 +6508,13 @@ class Step4AugmentationModal:
         self._effect_preview_request_id += 1
         request_id = int(self._effect_preview_request_id)
         sample_path = Path(sample)
-        self._effect_preview_pending_job = (request_id, sample_path, profile, bool(self.rain_edge_debug_var.get()))
+        self._effect_preview_pending_job = (request_id, sample_path, profile, not self._scene_controls and bool(self.rain_edge_debug_var.get()))
         self._effect_preview_pending = True
 
         if bool(getattr(self, "_effect_preview_worker_running", False)):
             try:
-                self.preview_status_lbl.configure(
-                    text=(
-                        f"{sample_path.name} | Parametry zmienione — "
-                        "pokażę najnowszy efekt po zakończeniu bieżącego renderu."
-                    )
-                )
+                self.preview_status_lbl.configure(text=E["updating"] if getattr(self, "_last_preview_payload", None)
+                                                  else "Renderuję efekt w tle…")
             except Exception:
                 pass
             return
@@ -6573,36 +6536,35 @@ class Step4AugmentationModal:
         self._capture_memory_snapshot("przed renderem")
         try:
             self.preview_status_lbl.configure(
-                text=f"{Path(sample_path).name} | Renderuję efekt w tle..."
+                text=E["updating"] if getattr(self, "_last_preview_payload", None) else "Renderuję efekt w tle…"
             )
         except Exception:
             pass
 
+        renderer = self._preview_renderer or preview_augmentation_image
+        completions = self._completions
+        options = dict(include_contours=include_contours, annotation_source=self.annotation_source)
+        self._effect_cancel = threading.Event()
+        if getattr(renderer, "supports_cancellation", False):
+            options["procedural_cancel"] = self._effect_cancel
+
         def _worker():
             try:
-                ok, msg, payload = preview_augmentation_image(sample_path, profile, include_contours=include_contours,annotation_source=self.annotation_source)
+                ok, msg, payload = renderer(sample_path, profile, **options)
             except Exception as exc:
                 ok, msg, payload = False, f"Błąd renderu podglądu: {exc}", {}
+            finally:
+                if getattr(self,'_effects_closed',False) and self.target=='plate':
+                    from ..synthetic_plates.backend import close_shared_backend
+                    close_shared_backend()
+            completions.put(("effect", (request_id, sample_path, profile, bool(ok), str(msg or ""),
+                                        payload if isinstance(payload, dict) else {})))
 
-            def _finish():
-                self._finish_effect_preview_worker(
-                    request_id,
-                    sample_path,
-                    bool(ok),
-                    str(msg or ""),
-                    payload if isinstance(payload, dict) else {},
-                )
-
-            try:
-                self.window.after(0, _finish)
-            except Exception:
-                pass
-
-        threading.Thread(
-            target=_worker,
-            daemon=True,
-            name="z4-augmentation-preview",
-        ).start()
+        self._await_delivery()
+        from ..desktop_device import submit_preview
+        reason = submit_preview(self, _worker, name="z4-augmentation-preview")
+        if reason:
+            completions.put(("effect", (request_id, sample_path, profile, False, reason, {})))
 
     def _finish_effect_preview_worker(
         self,
@@ -6624,6 +6586,14 @@ class Step4AugmentationModal:
         current = Path(getattr(self, "_current_sample", ""))
         latest = int(getattr(self, "_effect_preview_request_id", 0) or 0)
 
+        if (ok and self.target=='plate' and self._preview_live_edit_active()
+                and current==Path(sample_path) and request_id!=latest
+                and request_id>=getattr(self,'_mt_live_first_request',latest+1)):
+            # Present completed motion frames as MZ does, but never approve an
+            # obsolete recipe. Apply still requires the exact latest result.
+            self._draw_preview_images(payload)
+            self._presented_payload=None
+
         if current == Path(sample_path) and int(request_id) == latest:
             if getattr(self,'target',None)=='char' and hasattr(self,'mz_work_area_size_var'):
                 source_size=payload.get('full_raster_size',[]);output_size=payload.get('full_output_size',[])
@@ -6636,16 +6606,44 @@ class Step4AugmentationModal:
                 self._geometry_source_status=dict(source_status)
                 self._geometry_source_path=str(sample_path)
                 if changed:self._refresh_geometry_inspector()
-            try:
-                self.preview_status_lbl.configure(
-                    text=f"{Path(sample_path).name} | {msg}" if ok else f'Oryginał — {msg}'
-                )
-            except Exception:
-                pass
+            message = f"{Path(sample_path).name} | {msg}" if ok else f"Oryginał — {msg}"
+            if hasattr(self, "technical"):
+                details = message + f"   ·   Ziarno profilu {self._effect_seed}"
+                geometry = payload.get("geometry", {})
+                source_backend = geometry.get("procedural_source_backend")
+                if source_backend:
+                    phases = geometry.get("procedural_effect_execution", {})
+                    details += (f"\nRasteryzacja tablic: {source_backend.get('name') or source_backend['kind']} · "
+                                f"Efekty obrazu: {phases.get('material', 'CPU/OpenCV')} · "
+                                f"Geometria: {phases.get('geometry', 'CPU/OpenCV')} · Wyświetlanie: Tk")
+                operation = getattr(self._preview_renderer, "operation", "")
+                if source_backend:
+                    from ..desktop_device import preference
+                    details += f"\nUrządzenie · {preference()} · {source_backend.get('api') or source_backend['kind']}"
+                reason = getattr(self._preview_renderer, "device_reason", "")
+                if operation:
+                    details += f"\n{operation} · {self.effect_scope}"
+                if self._observer:
+                    details += f"\n{E['scene_view']} · {E['scene_view_help']}"
+                if reason:
+                    details += f"\n{reason}"
+                self.technical.configure(text=details)
+                if ok:
+                    source = payload.get("full_raster_size")
+                    result = payload.get("full_output_size") or source
+                    if result:
+                        size = " × ".join(map(str, result))
+                        if source and list(source) != list(result):
+                            size = " × ".join(map(str, source)) + " px → " + size
+                        message = E["E13"].format(size=size)
+                        if payload.get("procedural_quality") and not payload.get("train_qualified", False):
+                            message += "   ·   Próbka odrzucona jakościowo"
+            self.preview_status_lbl.configure(text=message)
 
             if ok:
                 if hasattr(self,'_last_original_preview_payload'):del self._last_original_preview_payload
                 self._last_preview_payload = payload
+                self._presented_payload = payload
                 self._draw_preview_images(payload)
                 try:
                     self.augmented_canvas.update_idletasks()
@@ -6673,6 +6671,8 @@ class Step4AugmentationModal:
             self._start_effect_preview_worker()
 
     def _refresh_preview(self, redraw_only: bool = False):
+        if getattr(self, '_effect_picker', None):
+            return
         if not redraw_only:
             self._raw_preview_request_id += 1
             self._raw_preview_pending = False
@@ -6702,10 +6702,8 @@ class Step4AugmentationModal:
             self._draw_preview_images(payload)
             return
 
-        try:
+        if redraw_only:
             self._draw_vector_overlay()
-        except Exception:
-            pass
         if not redraw_only:
             # A resize before the first result must not supersede that result.
             # Parameter edits (including enabling contour data) request renders
@@ -6766,12 +6764,26 @@ class Step4AugmentationModal:
             if canvas is self.augmented_canvas:
                 self._register_canvas_overlay_region(action if action=='restore_geometry' else 'area_'+action,button)
 
+    def _update_image_status(self):
+        payload = getattr(self, "_presented_payload", None)
+        if not payload or not payload.get("procedural_quality"):
+            return
+        scene = self._observer and self._scene_viewport_visible
+        mapping = self._preview_canvas_mappings.get(id(self.augmented_canvas), {})
+        text = ui.image_status(payload, mapping.get("scale"), original=self._fullscreen_show_original, scene=scene)
+        if self.preview_status_lbl.cget("text") != text:
+            self.preview_status_lbl.configure(text=text)
+
     def _draw_preview_images(self, payload: dict):
+        if self._observer and self._scene_viewport_visible:
+            self._draw_vector_overlay()
+            self._update_image_status()
+            return
         original = payload.get("original_rgb")
         augmented = payload.get("augmented_rgb")
         debug_mask = payload.get("rain_edge_debug_mask")
         original_debug_mask = payload.get('original_rain_edge_debug_mask')
-        debug_edges = bool(self.rain_edge_debug_var.get())
+        debug_edges = not self._scene_controls and bool(self.rain_edge_debug_var.get())
         original_canvas = getattr(self, "original_canvas", None)
         if original_canvas is not None and original is not None:
             original_display = self._compose_rain_edge_debug_preview(original, original_debug_mask) if debug_edges else original
@@ -6784,16 +6796,21 @@ class Step4AugmentationModal:
             else:
                 display = augmented_display
             self._draw_array(self.augmented_canvas, display)
-            annotations=payload.get('original_annotations' if bool(getattr(self,'_fullscreen_show_original',False)) else 'augmented_annotations',[])
-            self._draw_geometry_annotations(self.augmented_canvas,annotations)
+            self._update_image_status()
 
     def _draw_geometry_annotations(self,canvas,annotations):
         canvas.delete('annotation_overlay')
+        if self._observer and self._scene_viewport_visible:
+            return
         if not bool(self.geometry_annotations_var.get()):return
         mapping=self._preview_canvas_mappings.get(id(canvas),{})
         if not mapping:return
         scene = (canvas is self.augmented_canvas and bool(getattr(self,'_scene_viewport_visible',False))
-                 and self._normalize_toolbox_key(getattr(self,'_active_toolbox',''))!='geometry')
+                 and (getattr(self, '_scene_controls', None) or self._normalize_toolbox_key(getattr(self,'_active_toolbox',''))!='geometry'))
+        if (scene and (getattr(self, "_last_preview_payload", None) or {}).get("scene_tracks")
+                and self._active_scene_viewport_mode() in ("xz", "yz") and not self._fullscreen_show_original):
+            # A front-view detection box has no depth. Keep it on XY and the final raster.
+            return
         context = self._scene_3d_projection_context(canvas.winfo_width(),canvas.winfo_height()) if scene else None
         def point(x,y):
             if context:
@@ -6867,7 +6884,6 @@ class Step4AugmentationModal:
     def _draw_array(self, canvas: tk.Canvas, array):
         if canvas is None:
             return
-        canvas.delete("all")
         try:
             image = Image.fromarray(array)
         except Exception:
@@ -6878,49 +6894,58 @@ class Step4AugmentationModal:
         width = max(1, int(canvas.winfo_width() or 1))
         height = max(1, int(canvas.winfo_height() or 1))
         zoom = float(getattr(self, "_preview_zoom", self._default_preview_zoom()) or self._default_preview_zoom()) if canvas in (getattr(self, "original_canvas", None), getattr(self, "augmented_canvas", None)) else 1.0
-        zoom = max(0.25, min(6.0, zoom))
+        zoom = max(0.01, min(6.0, zoom))
         max_w = max(1, width - 12)
         max_h = max(1, height - 12)
         base_scale = min(max_w / max(1, image.width), max_h / max(1, image.height))
+        if getattr(self, "_native_pixels", False):
+            self._preview_zoom = zoom = 1.0 / base_scale
         scale = max(0.01, base_scale * zoom)
         resized_size = (
             max(1, int(round(image.width * scale))),
             max(1, int(round(image.height * scale))),
         )
-        resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
-        image = image.resize(resized_size, resampling)
-        resized_w = max(1, int(image.width))
-        resized_h = max(1, int(image.height))
+        pixels = getattr(self, "sample_filter", None)
+        resampling = Image.Resampling.NEAREST if pixels and pixels.current() == 1 else Image.Resampling.LANCZOS
+        resized_w, resized_h = resized_size
         crop_left = 0
         crop_top = 0
         display_pan_x = 0.0
         display_pan_y = 0.0
         raw_pan_x = float(getattr(self, "_preview_pan_x", 0.0) or 0.0)
         raw_pan_y = float(getattr(self, "_preview_pan_y", 0.0) or 0.0)
-        if image.width > max_w:
-            max_pan_x = max(0.0, (image.width - max_w) / 2.0)
+        if resized_w > max_w:
+            max_pan_x = max(0.0, (resized_w - max_w) / 2.0)
             pan_x = max(-max_pan_x, min(max_pan_x, raw_pan_x))
-            center_x = image.width / 2.0 - pan_x
+            center_x = resized_w / 2.0 - pan_x
             crop_left = max(0, int(round(center_x - max_w / 2.0)))
             self._preview_pan_x = pan_x
         else:
-            max_pan_x = max(0.0, (max_w - image.width) / 2.0)
+            max_pan_x = max(0.0, (max_w - resized_w) / 2.0)
             pan_x = max(-max_pan_x, min(max_pan_x, raw_pan_x))
             display_pan_x = pan_x
             self._preview_pan_x = pan_x
-        if image.height > max_h:
-            max_pan_y = max(0.0, (image.height - max_h) / 2.0)
+        if resized_h > max_h:
+            max_pan_y = max(0.0, (resized_h - max_h) / 2.0)
             pan_y = max(-max_pan_y, min(max_pan_y, raw_pan_y))
-            center_y = image.height / 2.0 - pan_y
+            center_y = resized_h / 2.0 - pan_y
             crop_top = max(0, int(round(center_y - max_h / 2.0)))
             self._preview_pan_y = pan_y
         else:
-            max_pan_y = max(0.0, (max_h - image.height) / 2.0)
+            max_pan_y = max(0.0, (max_h - resized_h) / 2.0)
             pan_y = max(-max_pan_y, min(max_pan_y, raw_pan_y))
             display_pan_y = pan_y
             self._preview_pan_y = pan_y
-        if image.width > max_w or image.height > max_h:
-            image = image.crop((crop_left, crop_top, min(image.width, crop_left + max_w), min(image.height, crop_top + max_h)))
+        # Sample only the visible rectangle. A 6x zoom on a large display
+        # previously allocated the entire off-screen bitmap before cropping.
+        right, bottom = min(resized_w, crop_left + max_w), min(resized_h, crop_top + max_h)
+        if resized_size == image.size:
+            if image.width > max_w or image.height > max_h:
+                image = image.crop((crop_left, crop_top, right, bottom))
+        else:
+            box = (crop_left*image.width/resized_w, crop_top*image.height/resized_h,
+                   right*image.width/resized_w, bottom*image.height/resized_h)
+            image = image.resize((right-crop_left, bottom-crop_top), resampling, box=box)
         display_w = max(1, int(image.width))
         display_h = max(1, int(image.height))
         display_left = (float(width) - float(display_w)) / 2.0 + display_pan_x
@@ -6940,10 +6965,19 @@ class Step4AugmentationModal:
             "display_w": float(display_w),
             "display_h": float(display_h),
         }
-        photo = ImageTk.PhotoImage(image)
-        self._photo_refs.append(photo)
-        self._photo_refs = self._photo_refs[-8:]
-        canvas.create_image(display_left, display_top, image=photo, anchor=tk.NW)
+        layer = getattr(canvas, "_raster_id", None)
+        if layer is not None and canvas.type(layer):
+            canvas.coords(layer, display_left, display_top)
+            photo=getattr(canvas,'_raster_photo',None)
+            if photo is not None and (photo.width(),photo.height())==image.size:
+                photo.paste(image)
+            else:
+                canvas._raster_photo = ImageTk.PhotoImage(image, master=canvas)
+            canvas.itemconfigure(layer, image=canvas._raster_photo)
+        else:
+            canvas.delete("all")
+            canvas._raster_photo = ImageTk.PhotoImage(image, master=canvas)
+            canvas._raster_id = canvas.create_image(display_left, display_top, image=canvas._raster_photo, anchor=tk.NW)
         if canvas is getattr(self, "augmented_canvas", None):
             self._draw_vector_overlay()
 
@@ -6956,68 +6990,6 @@ class Step4AugmentationModal:
             return self._format_toolbox_value(variable.get(), step)
         except Exception:
             return "0"
-
-    def _draw_canvas_tool_icon(self, canvas: tk.Canvas, key: str, label: str, x: int, y: int):
-        key = self._normalize_toolbox_key(key)
-        special_tool_active = str(getattr(self, "_vector_tool", "") or "") == "wind"
-        active = (
-            not special_tool_active
-            and key == self._normalize_toolbox_key(self._active_toolbox)
-        )
-        fill = "#20342f" if active else "#171b20"
-        outline = "#5fd29c" if active else "#596269"
-        color = "#7ff0b4" if active else "#d7dde1"
-        muted = "#9ff0bc" if active else "#7b8790"
-        canvas.create_rectangle(x, y, x + 42, y + 38, fill=fill, outline=outline, width=(2 if active else 1), tags=("aug_overlay",))
-        cx = x + 21
-        cy = y + 15
-        if key in ("scene", "plate_surface", "geometry"):
-            canvas.create_rectangle(cx - 10, cy - 7, cx + 10, cy + 7, outline=color, width=2, tags=("aug_overlay",))
-            canvas.create_line(cx - 8, cy + 7, cx + 8, cy - 7, fill=color, width=1, tags=("aug_overlay",))
-        elif key == "color":
-            for offset, fill in ((-7, "#f05252"), (0, "#22c55e"), (7, "#3b82f6")):
-                canvas.create_oval(cx + offset - 4, cy - 4, cx + offset + 4, cy + 4, fill=(fill if active else color), outline="", tags=("aug_overlay",))
-        elif key in ("rain", "weather"):
-            canvas.create_arc(cx - 12, cy - 9, cx + 3, cy + 7, start=40, extent=230, outline=color, width=2, style=tk.ARC, tags=("aug_overlay",))
-            canvas.create_arc(cx - 2, cy - 9, cx + 13, cy + 7, start=-90, extent=230, outline=color, width=2, style=tk.ARC, tags=("aug_overlay",))
-            for offset in (-8, 0, 8):
-                canvas.create_line(cx + offset - 1, cy + 8, cx + offset - 5, cy + 15, fill=muted, width=2, tags=("aug_overlay",))
-        elif key == "material":
-            canvas.create_rectangle(cx - 12, cy - 8, cx + 12, cy + 8, outline=color, width=2, tags=("aug_overlay",))
-            canvas.create_line(cx - 9, cy + 1, cx - 4, cy - 2, cx + 1, cy + 2, cx + 7, cy - 1, fill=muted, width=2, smooth=True, tags=("aug_overlay",))
-        elif key == "relief":
-            canvas.create_line(cx - 11, cy + 8, cx - 5, cy - 8, cx + 2, cy + 8, cx + 8, cy - 8, fill=color, width=2, smooth=True, tags=("aug_overlay",))
-            for offset in (-7, -2, 3, 8):
-                canvas.create_line(cx + offset, cy - 6, cx + offset - 3, cy + 7, fill=muted, width=1, tags=("aug_overlay",))
-        elif key in ("mud", "dirt"):
-            canvas.create_oval(cx - 10, cy - 5, cx + 4, cy + 7, fill=color, outline="", tags=("aug_overlay",))
-            canvas.create_oval(cx + 2, cy - 8, cx + 11, cy + 3, fill=color, outline="", tags=("aug_overlay",))
-            canvas.create_oval(cx - 2, cy + 8, cx + 4, cy + 14, fill=muted, outline="", tags=("aug_overlay",))
-        elif key in ("light", "illumination"):
-            canvas.create_oval(cx - 13, cy - 5, cx - 5, cy + 5, fill=color, outline="", tags=("aug_overlay",))
-            canvas.create_polygon(cx - 3, cy - 8, cx + 14, cy - 15, cx + 14, cy + 15, cx - 3, cy + 8, fill="", outline=muted, width=2, tags=("aug_overlay",))
-            canvas.create_line(cx - 3, cy, cx + 12, cy, fill=color, width=1, arrow=tk.LAST, tags=("aug_overlay",))
-        elif key == "sensor":
-            canvas.create_rectangle(cx - 13, cy - 8, cx + 12, cy + 9, outline=color, width=2, tags=("aug_overlay",))
-            canvas.create_oval(cx - 6, cy - 6, cx + 7, cy + 7, outline=muted, width=2, tags=("aug_overlay",))
-            canvas.create_oval(cx - 1, cy - 1, cx + 2, cy + 2, fill=color, outline="", tags=("aug_overlay",))
-        canvas.create_text(cx, y + 31, text=str(label or key)[:6], fill=color, font=("Segoe UI", 6), tags=("aug_overlay",))
-        self._register_canvas_overlay_region("toolbox", (x, y, x + 42, y + 38), key=key)
-
-    def _draw_canvas_vector_tool_icon(self, canvas: tk.Canvas, tool: str, x: int, y: int):
-        specs = self._vector_specs()
-        spec = specs.get(tool)
-        if not spec:
-            return
-        active = self._vector_tool == tool
-        fill = spec["active"] if active else "#171b20"
-        outline = spec["color"] if active else "#596269"
-        color = spec["color"] if active else "#d7dde1"
-        tags = ("vector_overlay", "vector_control", f"vector_tool:{tool}")
-        canvas.create_rectangle(x, y, x + 42, y + 38, fill=fill, outline=outline, width=(2 if active else 1), tags=tags)
-        self._draw_vector_icon(canvas, tool, x + 21, y + 15, color, active)
-        canvas.create_text(x + 21, y + 31, text="Wiatr", fill=color, font=("Segoe UI", 6), tags=tags)
-        self._register_canvas_overlay_region("vector_tool", (x, y, x + 42, y + 38), tool=tool)
 
     def _draw_canvas_action_icon(self, canvas: tk.Canvas, action: str, label: str, x: int, y: int):
         outline = "#69737a"
@@ -7334,7 +7306,8 @@ class Step4AugmentationModal:
             canvas.bind(sequence, self._on_preview_mousewheel, add="+")
 
     def _vector_specs(self) -> dict[str, dict[str, str]]:
-        wind_label = "Wiatr/deszcz" if self.target == "plate" else "Wiatr/błoto"
+        wind_label = "Wiatr" if getattr(self,"_scene_controls",None) or getattr(self,"_mt_controls",None) else (
+            "Wiatr/deszcz" if self.target == "plate" else "Wiatr/błoto")
         return {
             "wind": {"label": wind_label, "color": "#76d9ff", "active": "#123946"},
         }
@@ -7347,70 +7320,49 @@ class Step4AugmentationModal:
             return "0.00"
         return "0.00"
 
-    def _draw_memory_overlay(self, canvas: tk.Canvas, width: int, height: int):
-        try:
-            text = self._format_memory_snapshot()
-            percent = float((getattr(self, "_memory_snapshot", {}) or {}).get("system_percent", 0.0) or 0.0)
-            if percent < 88:return
-            text=f"Dostępny RAM: {self._memory_snapshot.get('ram_available_mib',0):.0f} MiB — zamknij zbędne podglądy."
-            outline = "#58d68d"
-            if percent >= 88:
-                outline = "#ff6b6b"
-            elif percent >= 76:
-                outline = "#f3c86a"
-            max_w = max(80, width - 20)
-            from tkinter import font as tkfont
-            text_w = min(max(228,tkfont.Font(self.window,family='Segoe UI',size=7).measure(text)+18),max_w)
-            x1 = max(10, width - text_w - 10)
-            y2 = max(74, height - 10)
-            y1 = max(52, y2 - 24)
-            canvas.create_rectangle(
-                x1,
-                y1,
-                x1 + text_w,
-                y2,
-                fill="#10161a",
-                outline=outline,
-                width=1,
-                tags=("aug_overlay", "memory_overlay"),
-            )
-            canvas.create_text(
-                x1 + 9,
-                y1 + 12,
-                text=text,
-                anchor=tk.W,
-                fill="#d7dde1",
-                font=("Segoe UI", 7),
-                tags=("aug_overlay", "memory_overlay"),
-            )
-        except Exception:
-            pass
-
     def _draw_vector_overlay(self):
         canvas = getattr(self, "augmented_canvas", None)
         if canvas is None:
             return
         try:
+            if self._observer and self._scene_viewport_visible and not self._observer.drawing:
+                self._observer.request()
+                return
             canvas.delete("vector_overlay")
             canvas.delete("aug_overlay")
             self._canvas_overlay_regions = []
             width = max(1, int(canvas.winfo_width() or 1))
             height = max(1, int(canvas.winfo_height() or 1))
             geometry_view=self._normalize_toolbox_key(getattr(self,'_active_toolbox',''))=='geometry'
-            scene_visible = bool(getattr(self, "_scene_viewport_visible", False)) and not geometry_view
+            scene_visible = bool(getattr(self, "_scene_viewport_visible", False)) and (not geometry_view or bool(self._scene_controls))
             if scene_visible:
-                self._draw_scene_viewport(canvas, width, height)
+                if self._observer:
+                    self._observer.overlay(canvas,width,height)
+                else:
+                    self._draw_scene_viewport(canvas, width, height)
             x = 10
             y = 10
             specs = self._vector_specs()
-            for key, label in self._domain_toolboxes():
-                self._draw_canvas_tool_icon(canvas, key, label, x, y)
-                x += 48
-            if "wind" in specs:
-                self._draw_canvas_vector_tool_icon(canvas, "wind", x, y)
-                x += 48
-            actions = (("dice", "obraz"), ("layout", "układ"), ("reset", "zero"), ("zoom", "zoom"), ("fullscreen", "ent"))
-            actions_left = max(10, width - (len(actions) * 44 - 6))
+            fullscreen = bool(getattr(self, "_preview_fullscreen", False))
+            if hasattr(self, "compare_view"):
+                rejected = bool(self._rejected_preview())
+                side = "Bez efektów" if rejected or self._fullscreen_show_original else E["model_view"]
+                self.compare_view.set(E["scene_view"] if self._observer and scene_visible else side)
+                if self._scene_controls:
+                    self.contours_tool.update_state(self.rain_edge_debug_var.get() and scene_visible)
+                self.comparison_control.state(["disabled" if rejected else "!disabled"])
+                self.wind_button.update_state(self._vector_tool == "wind")
+                self.annotations_check.update_state(self.geometry_annotations_var.get())
+                self.view_tools["full"].update_state(fullscreen, title=E["exit_full"] if fullscreen else "Pełny ekran",
+                                                    icon="minimize" if fullscreen else "maximize")
+                mapping = self._preview_canvas_mappings.get(id(canvas), {})
+                scale = mapping.get("scale", 0)
+                usable = not scene_visible and scale
+                self.actual_size.update_state(selected=bool(usable and abs(scale-1.) < 1e-6),
+                                              disabled=not usable, title=E["size_help"] if scene_visible else "1:1")
+                if hasattr(self, "sample_filter"):
+                    self.sample_filter.state(["!disabled" if usable else "disabled"])
+            actions_left = max(10, width - 6)
             mode_icons_right = max(x + 150, actions_left - 118)
             if scene_visible:
                 try:
@@ -7424,16 +7376,13 @@ class Step4AugmentationModal:
                     )
                 except Exception:
                     pass
-            action_x = actions_left
-            for action, label in actions:
-                self._draw_canvas_action_icon(canvas, action, label, action_x, 10)
-                action_x += 44
-            mode_text = 'BRAK EFEKTU' if self._rejected_preview() else "ORYGINAŁ" if bool(getattr(self, "_fullscreen_show_original", False)) else "EFEKT"
-            pill_w = 102
-            pill_x = max(10, actions_left - pill_w - 8)
-            pill_y = 10
-            canvas.create_rectangle(pill_x, pill_y, pill_x + pill_w, pill_y + 20, fill="#171b20", outline="#77612b", width=1, tags=("aug_overlay",))
-            canvas.create_text(pill_x + pill_w / 2, pill_y + 10, text=f"TAB: {mode_text}", fill="#ffd56e", font=("Segoe UI", 7), tags=("aug_overlay",))
+            if (fullscreen or self._rejected_preview()) and not (self._observer and scene_visible):
+                mode_text = 'BRAK EFEKTU' if self._rejected_preview() else "ORYGINAŁ" if bool(getattr(self, "_fullscreen_show_original", False)) else "EFEKT"
+                pill_w = 102
+                pill_x = max(10, actions_left - pill_w - 8)
+                pill_y = 10
+                canvas.create_rectangle(pill_x, pill_y, pill_x + pill_w, pill_y + 20, fill="#171b20", outline="#77612b", width=1, tags=("aug_overlay",))
+                canvas.create_text(pill_x + pill_w / 2, pill_y + 10, text=f"TAB: {mode_text}", fill="#ffd56e", font=("Segoe UI", 7), tags=("aug_overlay",))
             vector_drag_active = bool(
                 self._vector_drag_start
                 and self._vector_drag_end
@@ -7454,18 +7403,7 @@ class Step4AugmentationModal:
                     specs[self._vector_tool]["color"],
                     dash=(4, 3),
                 )
-            if not (
-                self._headlight_drag is not None
-                or self._canvas_slider_drag is not None
-                or self._toolbox_panel_drag is not None
-                or self._headlight_panel_drag is not None
-                or self._scene_projection_drag is not None
-                or self._scene_view_drag is not None
-                or self._scene_pan_drag is not None
-                or self._vector_drag_start is not None
-            ):
-                self._draw_memory_overlay(canvas, width, height)
-            if not geometry_view and (
+            if (scene_visible if self.target != "plate" and self._scene_controls else not geometry_view) and (
                 self._normalize_toolbox_key(getattr(self, "_active_toolbox", "")) == "illumination"
                 or self._headlight_cones_are_visible()
                 or active_headlight is not None
@@ -7474,6 +7412,7 @@ class Step4AugmentationModal:
             if "wind" in specs and wind_active:
                 self._draw_wind_vector_panel(canvas, width, height, active=wind_active)
             canvas.tag_raise("headlight_control")
+            canvas.tag_raise("headlight_switches")
             canvas.tag_raise("scene_view_icons")
             if "wind" in specs and wind_active:
                 canvas.tag_raise("wind_vector_panel")
@@ -7499,6 +7438,9 @@ class Step4AugmentationModal:
             pass
 
     def _request_vector_overlay_redraw(self, delay_ms: int = 24):
+        if self._observer and self._scene_viewport_visible:
+            self._observer.request()
+            return
         if self._overlay_redraw_after_id is not None:
             return
 
@@ -7693,18 +7635,10 @@ class Step4AugmentationModal:
             angle = float(self.dirt_flow_air_angle_var.get() or 0.0)
         except Exception:
             angle = 0.0
-        display_strength = strength
-        if active and display_strength <= 0.001:
-            display_strength = 0.45
-        if display_strength <= 0.001:
-            end_x = start_x + scale * 0.30
-            end_y = start_y
-        else:
-            radians = math.radians(angle)
-            end_x = start_x + math.cos(radians) * scale * display_strength
-            end_y = start_y - math.sin(radians) * scale * display_strength
-        label = f"{strength:.2f} / {angle:+.0f}°"
-        label = f"{strength:.1f} / {angle:+.0f} deg"
+        radians = math.radians(angle)
+        end_x = start_x + math.cos(radians) * scale * strength
+        end_y = start_y - math.sin(radians) * scale * strength
+        label = f"{strength:.2f} / {angle:+.0f}°".replace(".",",") if strength else "0,00"
         return (float(start_x), float(start_y)), (float(end_x), float(end_y)), label
 
     def _draw_wind_vector_panel(self, canvas: tk.Canvas, width: int, height: int, *, active: bool) -> None:
@@ -7742,25 +7676,7 @@ class Step4AugmentationModal:
         canvas.create_text(
             x2 - 10,
             y1 + 13,
-            text="I ćwiartka",
-            anchor=tk.E,
-            fill="#9aa7ad",
-            font=("Segoe UI", 7),
-            tags=("aug_overlay", "wind_vector_panel"),
-        )
-        canvas.create_rectangle(
-            x2 - 74,
-            y1 + 4,
-            x2 - 6,
-            y1 + 22,
-            fill="#071014",
-            outline="",
-            tags=("aug_overlay", "wind_vector_panel"),
-        )
-        canvas.create_text(
-            x2 - 10,
-            y1 + 13,
-            text="360 deg",
+            text="360°",
             anchor=tk.E,
             fill="#9aa7ad",
             font=("Segoe UI", 7),
@@ -7787,9 +7703,9 @@ class Step4AugmentationModal:
             tags=("aug_overlay", "wind_vector_panel"),
         )
         try:
-            wind_value_text = f"{float(self.dirt_flow_wind_strength_var.get() or 0.0):.1f}"
+            wind_value_text = f"{float(self.dirt_flow_wind_strength_var.get() or 0.0):.2f}".replace(".",",")
         except Exception:
-            wind_value_text = "0.0"
+            wind_value_text = "0,00"
         canvas.create_text(
             (fx1 + fx2) / 2.0,
             (fy1 + fy2) / 2.0,
@@ -7839,34 +7755,16 @@ class Step4AugmentationModal:
         canvas.create_text(dial_cx - radius - 5.0, dial_cy, text="-X", anchor=tk.E, fill="#ffb0b0", font=("Segoe UI", 8, "bold"), tags=("aug_overlay", "wind_vector_panel"))
         canvas.create_text(dial_cx, dial_cy - radius - 5.0, text="+Y", anchor=tk.S, fill="#a7f0c2", font=("Segoe UI", 8, "bold"), tags=("aug_overlay", "wind_vector_panel"))
         canvas.create_text(dial_cx, dial_cy + radius + 5.0, text="-Y", anchor=tk.N, fill="#a7f0c2", font=("Segoe UI", 8, "bold"), tags=("aug_overlay", "wind_vector_panel"))
-        canvas.create_line(
-            start[0],
-            start[1],
-            end[0],
-            end[1],
-            fill="#031015",
-            width=5,
-            arrow=tk.LAST,
-            arrowshape=(10, 12, 4),
-            tags=("aug_overlay", "wind_vector_panel"),
-        )
-        canvas.create_line(
-            start[0],
-            start[1],
-            end[0],
-            end[1],
-            fill="#76d9ff",
-            width=2,
-            arrow=tk.LAST,
-            arrowshape=(10, 12, 4),
-            tags=("aug_overlay", "wind_vector_panel"),
-        )
+        if start != end:
+            for tint,stroke in (("#031015",5),("#76d9ff",2)):
+                canvas.create_line(*start,*end,fill=tint,width=stroke,arrow=tk.LAST,
+                                   arrowshape=(10,12,4),tags=("aug_overlay","wind_vector_panel"))
         canvas.create_oval(start[0] - 4, start[1] - 4, start[0] + 4, start[1] + 4, fill="#071218", outline="#76d9ff", width=1, tags=("aug_overlay", "wind_vector_panel"))
         canvas.create_oval(end[0] - 4, end[1] - 4, end[0] + 4, end[1] + 4, fill="#76d9ff", outline="#071218", width=1, tags=("aug_overlay", "wind_vector_panel"))
         canvas.create_text(
             x1 + 10,
             y2 - 10,
-            text=f"siła/kąt: {label}",
+            text=label,
             anchor=tk.W,
             fill="#d7dde1",
             font=("Segoe UI", 7, "bold"),
@@ -7991,10 +7889,15 @@ class Step4AugmentationModal:
         defaults = (0.0, 0.0, 0.0) if handle == "target" else (0.0, 0.0, 0.95)
         try:
             x_var, y_var, z_var = self._headlight_world_var_triplet(index, handle)
+            z = self._read_float_var(z_var, defaults[2])
+            if handle == "source" and self._observer and self._observer.session:
+                scene = self._observer.session.scene
+                if scene.model:
+                    z = max(.01,z,(scene.model.crest+2.)/scene.dim[0])
             return (
                 self._read_float_var(x_var, defaults[0]),
                 self._read_float_var(y_var, defaults[1]),
-                self._read_float_var(z_var, defaults[2]),
+                z,
             )
         except Exception:
             return defaults
@@ -8009,6 +7912,8 @@ class Step4AugmentationModal:
         return points
 
     def _scene_3d_projection_context(self, width: int, height: int) -> dict | None:
+        if self._observer:
+            return self._observer.projection(width,height)
         try:
             _rect, body_rect = self._scene_viewport_rects(int(width), int(height))
             x1, y1, x2, y2 = [float(value) for value in body_rect]
@@ -8095,6 +8000,8 @@ class Step4AugmentationModal:
         width: int,
         height: int,
     ) -> tuple[float, float, float] | None:
+        if self._observer:
+            return self._observer.drag(index,handle,x,y,width,height)
         context = self._scene_3d_projection_context(width, height)
         if not context:
             return None
@@ -8327,6 +8234,13 @@ class Step4AugmentationModal:
         except Exception:
             pass
 
+    def _on_headlight_visibility_changed(self, index: int):
+        # The checkbutton already updated its variable. Keep its widget,
+        # focus and scrolled position while refreshing the representation.
+        self._select_headlight(index, reveal=False)
+        self._set_headlight_representation_visible(index, self._headlight_visibility_vars[index].get())
+        self._draw_vector_overlay()
+
     def _on_headlight_effect_checkbox_changed(self, index: int):
         try:
             index = int(index or 0)
@@ -8485,7 +8399,7 @@ class Step4AugmentationModal:
             max_w = max(1.0, canvas_w - 12.0)
             max_h = max(1.0, canvas_h - 12.0)
             base_scale = min(max_w / image_w, max_h / image_h)
-            scale = max(0.01, base_scale * max(0.25, min(6.0, float(zoom))))
+            scale = max(0.01, base_scale * max(0.01, min(6.0, float(zoom))))
             resized_w = max(1.0, round(image_w * scale))
             resized_h = max(1.0, round(image_h * scale))
 
@@ -8573,6 +8487,11 @@ class Step4AugmentationModal:
 
     def _headlight_points(self, index: int, width: int, height: int) -> tuple[tuple[int, int], tuple[int, int]]:
         sx_var, sy_var, tx_var, ty_var, _strength_var, _warmth_var = self._headlight_var_group(index)
+        if self._observer and self._scene_viewport_visible:
+            view = self._observer.camera(width,height)
+            source = view.project(self._headlight_scene_world_point(index,"source"))
+            target = view.project(self._observer.target(self._headlight_scene_world_point(index,"target")))
+            return tuple(map(round,source)), tuple(map(round,target))
         default_source, default_target = self._default_headlight_points(index, width, height)
         try:
             if bool(getattr(self, "_scene_viewport_visible", False)):
@@ -8666,114 +8585,44 @@ class Step4AugmentationModal:
             return self._headlight_color(0.35, strength)
 
     def _draw_headlight_toggle_bar(self, canvas: tk.Canvas, width: int, height: int, active_index: int):
-        label_w = 72
-        col_w = 42
-        row_h = 20
-        panel_w = label_w + col_w * 3 + 12
-        panel_h = min(68, max(58, height - 84))
-        x = 10
-        y = min(max(54, height - panel_h - 12), max(4, height - panel_h - 4))
-        canvas.create_rectangle(
-            x,
-            y,
-            x + panel_w,
-            y + panel_h,
-            fill="#0d1418",
-            outline="#344149",
-            width=1,
-            tags=("vector_overlay", "headlight_control"),
-        )
-        canvas.create_text(
-            x + 8,
-            y + 10,
-            text="Reflektory",
-            anchor=tk.W,
-            fill="#d7dde1",
-            font=("Segoe UI", 8),
-            tags=("vector_overlay", "headlight_control"),
-        )
-        header_y = y + 12
-        for offset, index in enumerate((1, 2, 3)):
-            cx = x + label_w + col_w * offset + col_w / 2
-            canvas.create_text(
-                cx,
-                header_y,
-                text=f"R{index}",
-                anchor=tk.CENTER,
-                fill="#fff3b0" if index == active_index else "#d7dde1",
-                font=("Segoe UI", 8, "bold" if index == active_index else "normal"),
-                tags=("vector_overlay", "headlight_control"),
-            )
-
-        rows = (
-            ("Widok", "headlight_cone_toggle"),
-            ("Efekt", "headlight_toggle"),
-        )
-        for row_index, (row_label, action_kind) in enumerate(rows):
-            row_y = y + 21 + row_index * row_h
-            canvas.create_text(
-                x + 8,
-                row_y + row_h / 2,
-                text=row_label,
-                anchor=tk.W,
-                fill="#d7dde1",
-                font=("Segoe UI", 8),
-                tags=("vector_overlay", "headlight_control"),
-            )
-            canvas.create_line(
-                x + 6,
-                row_y,
-                x + panel_w - 6,
-                row_y,
-                fill="#243039",
-                width=1,
-                tags=("vector_overlay", "headlight_control"),
-            )
-            for offset, index in enumerate((1, 2, 3)):
-                cell_x = x + label_w + col_w * offset + 4
-                cell_y = row_y + 2
-                cell_w = col_w - 8
-                cell_h = row_h - 4
-                if action_kind == "headlight_cone_toggle":
-                    active = self._headlight_cones_are_visible(index)
-                    outline = "#ff9f1c"
-                    fill = "#2a1a0d"
-                    text = "TAK" if active else "NIE"
-                    text_fill = "#ffd29a" if active else "#9aa7ad"
+        from tkinter.font import Font
+        font = Font(canvas,font=("Segoe UI",8))
+        bold = Font(canvas,font=("Segoe UI",8,"bold"))
+        label_w = max(bold.measure(E['headlight_name'].format(index=i)) for i in (1,2,3))+16
+        col_w = max(42,font.measure("Widok")+16,font.measure("Efekt")+16)
+        row_h = max(20,font.metrics('linespace')+7)
+        panel_w, panel_h = label_w+col_w*2+8, row_h*4+4
+        right = width-(132 if self._preview_fullscreen else 10)
+        x = max(10,right-panel_w)
+        y = 4 if x>=220 else max(4,height-panel_h-12)
+        tags = ("vector_overlay","headlight_switches")
+        canvas.create_rectangle(x,y,x+panel_w,y+panel_h,fill="#0d1418",outline="#344149",tags=tags)
+        canvas.create_text(x+8,y+row_h/2,text="Reflektory",anchor=tk.W,fill="#d7dde1",font=font,tags=tags)
+        actions = (("Widok","headlight_cone_toggle"),("Efekt","headlight_toggle"))
+        for column,(label,_) in enumerate(actions):
+            canvas.create_text(x+label_w+col_w*(column+.5),y+row_h/2,text=label,fill="#d7dde1",font=font,tags=tags)
+        for row,index in enumerate((1,2,3)):
+            top = y+row_h*(row+1)
+            canvas.create_line(x+6,top,x+panel_w-6,top,fill="#243039",tags=tags)
+            canvas.create_text(x+8,top+row_h/2,text=E['headlight_name'].format(index=index),anchor=tk.W,
+                               fill="#fff3b0" if index==active_index else "#d7dde1",font=bold if index==active_index else font,tags=tags)
+            for column,(_,action_kind) in enumerate(actions):
+                cell_x,cell_y = x+label_w+col_w*column+4,top+2
+                cell_w,cell_h = col_w-8,row_h-4
+                if action_kind=="headlight_cone_toggle":
+                    active=self._headlight_cones_are_visible(index)
+                    outline,fill="#ff9f1c","#2a1a0d"
+                    text="TAK" if active else "NIE"
+                    text_fill="#ffd29a" if active else "#9aa7ad"
                 else:
-                    enabled = self._headlight_effect_enabled(index)
-                    active = enabled
-                    outline = "#58d68d"
-                    fill = "#14291f"
-                    text = "ON" if active else "OFF"
-                    text_fill = "#bfffd6" if active else "#9aa7ad"
-                if not active:
-                    outline = "#4b555c"
-                    fill = "#151a1f"
-                canvas.create_rectangle(
-                    cell_x,
-                    cell_y,
-                    cell_x + cell_w,
-                    cell_y + cell_h,
-                    fill=fill,
-                    outline=outline,
-                    width=1,
-                    tags=("vector_overlay", "headlight_control"),
-                )
-                canvas.create_text(
-                    cell_x + cell_w / 2,
-                    cell_y + cell_h / 2,
-                    text=text,
-                    anchor=tk.CENTER,
-                    fill=text_fill,
-                    font=("Segoe UI", 7),
-                    tags=("vector_overlay", "headlight_control"),
-                )
-                self._register_canvas_overlay_region(
-                    action_kind,
-                    (cell_x, cell_y, cell_x + cell_w, cell_y + cell_h),
-                    index=index,
-                )
+                    active=self._headlight_effect_enabled(index)
+                    outline,fill="#58d68d","#14291f"
+                    text="ON" if active else "OFF"
+                    text_fill="#bfffd6" if active else "#9aa7ad"
+                if not active:outline,fill="#4b555c","#151a1f"
+                canvas.create_rectangle(cell_x,cell_y,cell_x+cell_w,cell_y+cell_h,fill=fill,outline=outline,tags=tags)
+                canvas.create_text(cell_x+cell_w/2,cell_y+cell_h/2,text=text,fill=text_fill,font=font,tags=tags)
+                self._register_canvas_overlay_region(action_kind,(cell_x,cell_y,cell_x+cell_w,cell_y+cell_h),index=index)
 
     def _headlight_config_lollipop_geometry(
         self,
@@ -8805,6 +8654,20 @@ class Step4AugmentationModal:
             limits.append(((float(width) - margin - sx) / ux) if ux > 0 else ((margin - sx) / ux))
         if abs(uy) > 0.001:
             limits.append(((float(height) - margin - sy) / uy) if uy > 0 else ((margin - sy) / uy))
+        if self._observer:
+            # At the outer edge rotate just the leader for the settings menu.
+            # The lamp itself, its beam and the camera stay in world space.
+            def visible(x, y):
+                return (29 <= x <= width-29 and 16 <= y <= height-21
+                        and not (y < 87 and (x < 224 or x > width-268))
+                        and not (x > width-164 and y > height-111))
+            for dx,dy in ((ux,uy),(-uy,ux),(uy,-ux),(-ux,-uy)):
+                ax,ay = sx+dx*end_dist,sy+dy*end_dist
+                if visible(ax,ay):
+                    return (sx+dx*start_dist,sy+dy*start_dist),(ax,ay)
+            ax = max(29.,min(width-29.,sx))
+            ay = max(88.,min(height-112.,sy+(-end_dist if sy>height*.5 else end_dist)))
+            return (sx,sy),(ax,ay)
         positive_limits = [value for value in limits if value > start_dist + 8.0]
         if positive_limits:
             end_dist = max(start_dist + 8.0, min(end_dist, min(positive_limits)))
@@ -8830,7 +8693,9 @@ class Step4AugmentationModal:
         hover = getattr(self, "_headlight_config_hover_index", None) == index
         outline = "#ffad33" if expanded or hover else "#ff8f1f"
         fill = "#111820"
-        button_w = 48 if hover or expanded else 44
+        from tkinter.font import Font
+        button_w = Font(canvas,font=("Segoe UI",8,"bold")).measure(E['headlight_name'].format(index=index))+32
+        cx=max(button_w/2+6,min(width-button_w/2-6,cx))
         button_h = 20 if hover or expanded else 18
         canvas.create_line(
             x1,
@@ -8855,7 +8720,7 @@ class Step4AugmentationModal:
         canvas.create_text(
             cx - button_w / 2 + 8,
             cy,
-            text=f"R{index}",
+            text=E['headlight_name'].format(index=index),
             anchor=tk.W,
             fill=outline,
             font=("Segoe UI", 8, "bold"),
@@ -8896,6 +8761,18 @@ class Step4AugmentationModal:
     ) -> bool:
         if not bool(getattr(self, "_scene_viewport_visible", False)):
             return False
+        if self._observer:
+            path = []
+            for _,end,valid in self._observer.cone(index,canvas_width,canvas_height):
+                if valid:
+                    path.extend(end)
+                else:
+                    if len(path)>3:
+                        canvas.create_line(*path,fill=outline,width=line_width,dash=dash,tags=("vector_overlay","headlight_control"))
+                    path.clear()
+            if len(path)>3:
+                canvas.create_line(*path,fill=outline,width=line_width,dash=dash,tags=("vector_overlay","headlight_control"))
+            return True
         context = self._scene_3d_projection_context(canvas_width, canvas_height)
         if not context:
             return False
@@ -8943,6 +8820,11 @@ class Step4AugmentationModal:
     ) -> bool:
         if not bool(getattr(self, "_scene_viewport_visible", False)):
             return False
+        if self._observer:
+            for start,end,_ in self._observer.cone(index,canvas_width,canvas_height)[:-1:16]:
+                canvas.create_line(*start,*end,fill=outline,width=line_width,dash=dash,
+                                   tags=("vector_overlay","headlight_control"))
+            return True
         context = self._scene_3d_projection_context(canvas_width, canvas_height)
         if not context:
             return False
@@ -8991,7 +8873,8 @@ class Step4AugmentationModal:
         if config_index not in (1, 2, 3):
             config_index = None
             self._headlight_config_index = None
-        self._draw_headlight_toggle_bar(canvas, width, height, active_index)
+        if not self._observer:
+            self._draw_headlight_toggle_bar(canvas, width, height, active_index)
 
         def _draw_one(index: int) -> None:
             is_active = index == active_index
@@ -9300,6 +9183,10 @@ class Step4AugmentationModal:
 
         for headlight_index in (1, 2, 3):
             _draw_one(headlight_index)
+        if self._observer:
+            if not canvas.find_withtag("headlight_switches"):
+                self._draw_headlight_toggle_bar(canvas, width, height, active_index)
+            canvas.tag_raise("headlight_switches")
         return
 
     def _set_headlight_radius_handle(self, region: dict, x: float, y: float):
@@ -9333,7 +9220,8 @@ class Step4AugmentationModal:
                 current = self._read_float_var(cone_var, 0.45)
                 if abs(current - next_value) > 0.002:
                     cone_var.set(next_value)
-            self._refresh_scene_summary()
+            if not self._observer:
+                self._refresh_scene_summary()
         except Exception:
             pass
 
@@ -9346,7 +9234,8 @@ class Step4AugmentationModal:
         index = int(region.get("index", 1) or 1)
         handle = str(region.get("handle") or "source")
         sx_var, sy_var, tx_var, ty_var, _strength_var, _warmth_var = self._headlight_var_group(index)
-        self._ensure_headlight_pair_defaults(index, width, height)
+        if not self._observer:
+            self._ensure_headlight_pair_defaults(index, width, height)
         def set_if_changed(variable, value: float) -> None:
             try:
                 if abs(self._read_float_var(variable, -1.0) - float(value)) > 0.0008:
@@ -9376,7 +9265,8 @@ class Step4AugmentationModal:
                     else:
                         set_if_changed(sx_var, nx)
                         set_if_changed(sy_var, ny)
-                    self._refresh_scene_summary()
+                    if not self._observer:
+                        self._refresh_scene_summary()
                     return
             if handle == "target":
                 clamped_x, clamped_y = self._clamp_canvas_point_to_preview_image(float(x), float(y))
@@ -9472,7 +9362,7 @@ class Step4AugmentationModal:
         canvas.create_rectangle(x, y, x + panel_w, y + panel_h, fill="#10161a", outline=panel_outline, width=1, tags=("aug_overlay",))
         self._register_canvas_overlay_region("headlight_panel", (x, y, x + panel_w, y + panel_h), index=index)
         canvas.create_rectangle(x + 7, y + 4, x + 130, y + 24, fill="#172027", outline="#584b25", width=1, tags=("aug_overlay",))
-        canvas.create_text(x + 12, y + 14, text=f"Reflektor R{index} {'ON' if enabled else 'OFF'}", anchor=tk.W, fill=panel_title, font=("Segoe UI", 9, "bold"), tags=("aug_overlay",))
+        canvas.create_text(x + 12, y + 14, text=f"{E['headlight_name'].format(index=index)} {'ON' if enabled else 'OFF'}", anchor=tk.W, fill=panel_title, font=("Segoe UI", 9, "bold"), tags=("aug_overlay",))
         for yy in (y + 9, y + 14, y + 19):
             canvas.create_line(x + panel_w - 34, yy, x + panel_w - 14, yy, fill="#9aa7ad", width=1, tags=("aug_overlay",))
         self._register_canvas_overlay_region("headlight_panel_drag", (x, y, x + panel_w, y + 27), index=index)
@@ -9726,10 +9616,24 @@ class Step4AugmentationModal:
             return canvas, float(getattr(event, "x", 0.0) or 0.0), float(getattr(event, "y", 0.0) or 0.0)
         return widget, float(getattr(event, "x", 0.0) or 0.0), float(getattr(event, "y", 0.0) or 0.0)
 
+    def _queue_preview_view(self):
+        """Coalesce navigation only. Never invoke a renderer or reroll a seed."""
+        if getattr(self,'_view_redraw_after',None) is not None:
+            return
+        def draw():
+            self._view_redraw_after=None
+            if self.window.winfo_exists():
+                self._refresh_preview(redraw_only=True)
+        self._view_redraw_after=self.window.after(12,draw)
+
     def _on_preview_mousewheel(self, event):
         try:
-            current = max(0.25, min(6.0, float(getattr(self, "_preview_zoom", self._default_preview_zoom()) or self._default_preview_zoom())))
+            current = max(0.01, min(6.0, float(getattr(self, "_preview_zoom", self._default_preview_zoom()) or self._default_preview_zoom())))
             canvas, event_x, event_y = self._preview_wheel_canvas_and_point(event)
+            if canvas is not None and hasattr(canvas, "tk"):
+                grab = canvas.tk.call("grab", "current", canvas)
+                if grab and str(canvas.tk.call("winfo", "toplevel", grab)) != str(canvas.winfo_toplevel()):
+                    return "break"
             try:
                 canvas_w = float(canvas.winfo_width() if canvas is not None else 1.0)
                 canvas_h = float(canvas.winfo_height() if canvas is not None else 1.0)
@@ -9759,12 +9663,18 @@ class Step4AugmentationModal:
             scene_visible = bool(getattr(self, "_scene_viewport_visible", False)) and canvas is getattr(self, "augmented_canvas", None)
             scene_current = max(0.20, min(8.0, float(getattr(self, "_scene_view_zoom", 1.0) or 1.0)))
             base_value = scene_current if scene_visible else current
-            next_value = max(0.20, min(8.0, base_value * (1.10 ** steps))) if scene_visible else max(0.25, min(6.0, current * (1.10 ** steps)))
+            if scene_visible:
+                next_value = max(.20, min(8., base_value * (1.10 ** steps)))
+            else:
+                minimum = .01 if current < .25 else .25
+                next_value = max(minimum, min(6., current * (1.10 ** steps)))
             if abs(next_value - base_value) > 0.001:
                 if scene_visible:
                     _rect, body_rect = self._scene_viewport_rects(int(canvas_w), int(canvas_h))
                     body_center_x = (float(body_rect[0]) + float(body_rect[2])) / 2.0
                     body_center_y = (float(body_rect[1]) + float(body_rect[3])) / 2.0
+                    if self._observer:
+                        body_center_x,body_center_y = canvas_w*.5,canvas_h*.5+18.
                     old_center_x = body_center_x + float(getattr(self, "_scene_view_pan_x", 0.0) or 0.0)
                     old_center_y = body_center_y + float(getattr(self, "_scene_view_pan_y", 0.0) or 0.0)
                     ratio = max(0.01, float(next_value) / max(0.01, float(scene_current)))
@@ -9775,6 +9685,7 @@ class Step4AugmentationModal:
                     self._scene_view_pan_y = new_center_y - body_center_y
                     self._draw_vector_overlay()
                     return "break"
+                self._native_pixels = False
                 self._preview_zoom = next_value
                 anchored = self._set_preview_pan_for_canvas_anchor(
                     canvas,
@@ -9787,7 +9698,7 @@ class Step4AugmentationModal:
                 if not anchored and next_value <= 1.01:
                     self._preview_pan_x = 0.0
                     self._preview_pan_y = 0.0
-                self._refresh_preview(redraw_only=True)
+                self._queue_preview_view()
             return "break"
         except Exception:
             return None
@@ -9813,7 +9724,7 @@ class Step4AugmentationModal:
         try:
             if active:
                 snapshot: dict[str, dict] = {}
-                for widget_name in ("header_frame", "controls_host", "preview_toolbar", "footer_frame", "left_preview_frame", "effect_inspector_shell"):
+                for widget_name in ("header_frame", "profile_bar", "footer_frame", "left_preview_frame", "effect_inspector_shell"):
                     widget = getattr(self, widget_name, None)
                     if widget is not None:
                         try:
@@ -9849,9 +9760,8 @@ class Step4AugmentationModal:
                             pass
 
                 _restore_grid("header_frame")
-                if not bool(getattr(self, "_effects_controls_panel_hidden", False)):
-                    _restore_grid("controls_host")
-                _restore_grid("preview_toolbar")
+                _restore_grid("profile_bar")
+                _restore_grid("preview_status_frame")
                 _restore_grid("footer_frame")
                 _restore_grid("left_preview_frame", {"row": 0, "column": 0, "sticky": tk.NSEW, "padx": (0, 5)})
                 if bool(getattr(self, "_effect_inspector_visible", True)):
@@ -9862,6 +9772,18 @@ class Step4AugmentationModal:
             pass
 
     def _on_escape_key(self, _event=None):
+        if getattr(self,"_editing_crop",None):
+            self._editing_crop.finish_edit(None)
+            return "break"
+        if getattr(self, '_effect_picker', None):
+            if self._effect_picker.deviation.current is not None:
+                self._effect_picker.deviation.hide()
+                return "break"
+            if self._effect_picker.direct:
+                self._cancel()
+            else:
+                self._effect_picker.back()
+            return "break"
         if bool(getattr(self, "_preview_fullscreen", False)):
             self._preview_fullscreen = False
             self._apply_preview_fullscreen_layout(False)
@@ -9877,14 +9799,21 @@ class Step4AugmentationModal:
         return None
 
     def _on_tab_key(self, _event=None):
+        if getattr(self, '_effect_picker', None):
+            return None
         widget = getattr(_event, "widget", None)
         try:
             widget_class = str(widget.winfo_class() or "")
-            if widget_class in {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox"}:
+            if widget_class in {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox",
+                                "TButton", "TCheckbutton", "TRadiobutton", "TScale", "Scale"} or isinstance(widget, ui.help_ui.Hint):
                 return None
         except Exception:
             pass
         self._finish_interrupted_preview_edit()
+        if self._observer and self._scene_viewport_visible:
+            self._observer.invalidate()
+            self._scene_viewport_visible = False
+            self._fullscreen_show_original = True
         self._fullscreen_show_original = False if self._rejected_preview() else not bool(getattr(self, "_fullscreen_show_original", False))
         try:
             self._scene_plate_texture_cache_key = None
@@ -9901,10 +9830,13 @@ class Step4AugmentationModal:
         return "break"
 
     def _on_enter_key(self, event=None):
+        if getattr(self, '_effect_picker', None):
+            return None
         widget = getattr(event, "widget", None)
         try:
             widget_class = str(widget.winfo_class() or "")
-            if widget_class in {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox"}:
+            if widget_class in {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox",
+                                "TButton", "TCheckbutton", "TRadiobutton", "TScale", "Scale"} or isinstance(widget, ui.help_ui.Hint):
                 return None
         except Exception:
             pass
@@ -9912,10 +9844,13 @@ class Step4AugmentationModal:
         return "break"
 
     def _on_space_key(self, event=None):
+        if getattr(self, '_effect_picker', None):
+            return None
         widget = getattr(event, "widget", None)
         try:
             widget_class = str(widget.winfo_class() or "")
-            if widget_class in {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox"}:
+            if widget_class in {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox",
+                                "TButton", "TCheckbutton", "TRadiobutton", "TScale", "Scale"} or isinstance(widget, ui.help_ui.Hint):
                 return None
         except Exception:
             pass
@@ -9934,10 +9869,13 @@ class Step4AugmentationModal:
         return "break"
 
     def _on_scene_keyboard_nudge(self, event=None):
+        if getattr(self, '_effect_picker', None):
+            return None
         widget = getattr(event, "widget", None)
         try:
             widget_class = str(widget.winfo_class() or "")
-            if widget_class in {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox"}:
+            if widget_class in {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox",
+                                "TButton", "TCheckbutton", "TRadiobutton", "TScale", "Scale"} or isinstance(widget, ui.help_ui.Hint):
                 return None
         except Exception:
             pass
@@ -10026,7 +9964,7 @@ class Step4AugmentationModal:
             return self._scene_drag_event_coords(event)
 
     def _scene_view_rotation_available(self) -> bool:
-        return True
+        return self.target != "plate" and (not self._observer or self._scene_viewport_visible)
 
     def _wind_panel_event_point(self, region: dict, event) -> tuple[float, float]:
         x = float(getattr(event, "x", 0) or 0)
@@ -10122,7 +10060,7 @@ class Step4AugmentationModal:
             value = max(0.0, min(1.0, float(self.dirt_flow_wind_strength_var.get() or 0.0)))
         except Exception:
             value = 0.0
-        var = tk.StringVar(value=f"{value:.1f}")
+        var = tk.StringVar(value=f"{value:.2f}".replace(".",","))
         entry = tk.Entry(
             canvas,
             textvariable=var,
@@ -10168,7 +10106,7 @@ class Step4AugmentationModal:
         if commit and var is not None:
             try:
                 raw = str(var.get() or "0").replace(",", ".").strip()
-                value = round(max(0.0, min(1.0, float(raw))), 1)
+                value = round(max(0.0, min(1.0, float(raw))), 2)
                 self.dirt_flow_wind_strength_var.set(value)
             except Exception:
                 pass
@@ -10188,13 +10126,16 @@ class Step4AugmentationModal:
             pass
 
     def _begin_scene_view_drag(self, event, mode: str | None = None) -> None:
+        if self.target == "plate":
+            return
         current_mode = self._active_scene_viewport_mode()
         requested_mode = self._scene_view_mode_from_projection(mode or current_mode) or current_mode
         if requested_mode != current_mode:
             self._scene_viewport_mode = requested_mode
         mode = requested_mode
         self._scene_projection_active = mode
-        self._active_toolbox = "illumination"
+        if not self._observer:
+            self._active_toolbox = "illumination"
         start_x, start_y = self._scene_drag_event_coords(event)
         center_x, center_y = self._scene_drag_view_center_coords(event)
         self._scene_view_drag = {
@@ -10293,8 +10234,9 @@ class Step4AugmentationModal:
             self._set_scene_view_value(self.scene_view_yaw_var, _drag_float("base_yaw", 0.0) + yaw_delta, -180.0, 180.0)
             self._set_scene_view_value(self.scene_view_pitch_var, _drag_float("base_pitch", 89.0) + pitch_delta, -89.0, 89.0)
             self._set_scene_view_rotation_matrix(next_matrix)
-        self._enforce_scene_invariants()
-        self._refresh_scene_summary()
+        if not self._observer:
+            self._enforce_scene_invariants()
+            self._refresh_scene_summary()
 
     def _end_scene_view_drag(self) -> None:
         self._scene_view_drag = None
@@ -10305,6 +10247,10 @@ class Step4AugmentationModal:
         if not region:
             return False
         kind = region.get("kind")
+        if self.target == "plate" and kind in {
+                "scene_viewport_mode", "scene_viewport_panel", "scene_plate_texture_toggle",
+                "scene_projection_panel", "scene_projection_toggle"}:
+            return True
         if kind in {'area_fit','area_auto'}:
             self._recover_work_area(kind[5:])
             return True
@@ -10421,7 +10367,8 @@ class Step4AugmentationModal:
                 self._scene_plate_texture_quad_photo_ref = None
             except Exception:
                 pass
-            self._active_toolbox = "illumination"
+            if not self._observer:
+                self._active_toolbox = "illumination"
             self._draw_vector_overlay()
             return True
         if kind == "scene_projection_panel":
@@ -10580,6 +10527,10 @@ class Step4AugmentationModal:
         return best_index
 
     def _on_vector_canvas_double_press(self, event):
+        # Tk replaces the second ButtonPress with a Double event. It can
+        # also begin another drag on the same handle.
+        if self._observer and self._scene_viewport_visible:
+            return self._on_vector_canvas_press(event)
         return None
 
     def _on_vector_canvas_press(self, event):
@@ -10703,7 +10654,7 @@ class Step4AugmentationModal:
             start_x, start_y, base_x, base_y = self._preview_pan_drag
             self._preview_pan_x = base_x + (int(event.x) - start_x)
             self._preview_pan_y = base_y + (int(event.y) - start_y)
-            self._refresh_preview(redraw_only=True)
+            self._queue_preview_view()
             return "break"
         if not self._vector_tool or self._vector_drag_start is None:
             return None
@@ -10751,12 +10702,9 @@ class Step4AugmentationModal:
         if self._headlight_drag is not None:
             self._set_headlight_handle(self._headlight_drag, getattr(event, "x", 0), getattr(event, "y", 0))
             self._headlight_drag = None
-            try:
-                canvas = getattr(self, "augmented_canvas", None)
-                if canvas is not None:
-                    canvas.grab_release()
-            except Exception:
-                pass
+            self._release_augmented_canvas_live_grab()
+            if self._observer:
+                self._refresh_scene_summary()
             self._end_canvas_live_edit(delay_ms=40)
             self._draw_vector_overlay()
             return "break"
@@ -10913,7 +10861,26 @@ class Step4AugmentationModal:
             justify=tk.CENTER,
         )
 
+    def _show_procedural_quality(self):
+        from ..synthetic_plates.render import format_quality_report
+        from .z4_sample_inspection import show_quality
+        completion=getattr(self,'_procedural_completion',None)
+        report=None;base_report=None
+        try:
+            expected=(self._effect_preview_request_id,Path(self._current_sample),self._profile_from_vars(),True)
+            if completion==expected:
+                payload=getattr(self,'_last_preview_payload',{})
+                report=payload.get('procedural_quality');base_report=payload.get('procedural_base_quality')
+        except (ValueError,TypeError,tk.TclError):pass
+        if report and getattr(self, "_presented_payload", None) is not None:
+            return show_quality(self.window, self.ui, report, base_report)
+        messagebox.showinfo(E["quality_title"], format_quality_report(None), parent=self.window)
+
     def _accept(self):
+        if getattr(self, "_effect_picker", None):
+            return self._effect_picker.apply()
+        if getattr(self, "_material_error", ""):
+            return
         self._release_augmented_canvas_live_grab()
         self._close_wind_strength_editor(commit=True)
         self._canvas_slider_drag = None
@@ -10927,8 +10894,44 @@ class Step4AugmentationModal:
         self._relief_profile_drag_index = None
         self._preview_refresh_suspended = False
         self._preview_refresh_dirty = False
-        self._cancel_pending_preview()
+        if getattr(self,"_create_preset",False):
+            return self._save_augmentation_profile_to_preset()
         profile = self._profile_from_vars()
+        if getattr(self,'_editing_crop',None):
+            return self._editing_crop.finish_edit(profile)
+        if getattr(self,'_preview_renderer',None) is not None:
+            expected=(self._effect_preview_request_id,Path(self._current_sample),profile,True)
+            completion=getattr(self,'_procedural_completion',None)
+            if completion!=expected:
+                if completion==expected[:-1]+(False,):
+                    self.preview_status_lbl.configure(text='Aktualny wariant odrzucony. Popraw ustawienia lub anuluj.')
+                else:
+                    if not self._effect_preview_worker_running and self._preview_after_id is None:
+                        self._refresh_preview()
+                    self.preview_status_lbl.configure(text='Najpierw musi powstać aktualny wariant tej próbki. Zastosuj po zakończeniu podglądu.')
+                return
+        self._commit_effects(profile, getattr(self, '_last_preview_payload', {}))
+
+    def _commit_effects(self, profile, payload, *, presets=None, counts=None):
+        if self._preview_renderer and payload.get('procedural_quality') and not payload.get('train_qualified'):
+            if not messagebox.askyesno('Próbka odrzucona jakościowo',
+                'Aktualny wariant nie spełnia progów jakości. Zapisać ustawienia efektów?\n'
+                'Nie oznacza to dopuszczenia tej próbki do datasetu.',parent=self.window):
+                return
+        if getattr(self,"_crop_pool",False):
+            self._procedural_settings.update(effect_presets=presets or [],requested_counts=counts)
+        elif getattr(self,'_procedural_settings',None) is not None:
+            try:
+                values=(dict(clean_percent=0,variants=1) if presets else
+                        {k:int(var.get()) for k,var in self._material_fields.items()})
+                if not 0<=values['clean_percent']<=100 or not 1<=values['variants']<=20:
+                    raise ValueError
+            except ValueError:
+                messagebox.showwarning(E["E01"], E["range_error"], parent=self.window)
+                return
+            self._procedural_settings.update(values, effect_presets=presets or [], requested_counts=counts)
+        self._close_picker()
+        self._cancel_pending_preview()
         # Dataset production values live in PZ1; this modal only stores effect settings.
         if False and bool(profile.enabled) and int(getattr(profile, "extra_count", 0) or 0) <= 0:
             messagebox.showwarning(
@@ -10939,12 +10942,19 @@ class Step4AugmentationModal:
             )
             return
         self.result = profile
-        self._unbind_fullscreen_preview_tab_toggle()
-        from ..training.augmentation_compute import clear_light_cache
-        clear_light_cache()
+        if self._preview_renderer is not None:
+            from ..training.augmentation_compute import clear_light_cache
+            clear_light_cache()
+        if self._delivery:
+            self.window.after_cancel(self._delivery)
+            self._delivery = None
         self.window.destroy()
 
     def _cancel(self):
+        if getattr(self,"_editing_crop",None):
+            self._editing_crop.close()
+            self._editing_crop=None
+        self._close_picker()
         self._release_augmented_canvas_live_grab()
         self._close_wind_strength_editor(commit=False)
         self._canvas_slider_drag = None
@@ -10960,22 +10970,17 @@ class Step4AugmentationModal:
         self._preview_refresh_dirty = False
         self._cancel_pending_preview()
         self.result = None
-        self._unbind_fullscreen_preview_tab_toggle()
-        from ..training.augmentation_compute import clear_light_cache
-        clear_light_cache()
+        if self._preview_renderer is not None:
+            from ..training.augmentation_compute import clear_light_cache
+            clear_light_cache()
+        if self._delivery:
+            self.window.after_cancel(self._delivery)
+            self._delivery = None
         self.window.destroy()
 
-    def _unbind_fullscreen_preview_tab_toggle(self):
-        tag = str(getattr(self, "_tab_toggle_bindtag", "") or "")
-        if not tag:
-            return
-        try:
-            for sequence in ("<Tab>", "<ISO_Left_Tab>", "<Shift-Tab>"):
-                self.window.bind_class(tag, sequence, "")
-        except Exception:
-            pass
-
     def _cancel_pending_preview(self):
+        if hasattr(self, '_effect_cancel'):
+            self._effect_cancel.set()
         self._raw_preview_request_id += 1
         self._raw_preview_pending = False
         self._effect_preview_request_id += 1
@@ -11004,7 +11009,14 @@ def ask_step4_augmentation_profile(
     annotation_source=None,
     sample_pool_limit: int | None = None,
     install_callback=None,
+    preview_renderer=None,
+    procedural_settings=None,
 ) -> AugmentationProfile | None:
+    if CONFIG.normalize_task_target(target) == "char" and preview_renderer is None and profile is not None:
+        try:
+            profile = scene_ui.review_crop(profile, master)
+        except scene_ui.MigrationCancelled:
+            return None
     return Step4AugmentationModal(
         master,
         target=target,
@@ -11013,4 +11025,6 @@ def ask_step4_augmentation_profile(
         annotation_source=annotation_source,
         sample_pool_limit=sample_pool_limit,
         install_callback=install_callback,
+        preview_renderer=preview_renderer,
+        procedural_settings=procedural_settings,
     ).show()

@@ -216,26 +216,11 @@ def refresh_device_options(host) -> None:
 
 def device_to_ultralytics(host, s: str):
     raw = str(s or "").strip().lower()
-    if not raw or raw.startswith("auto"):
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                return 0
-        except Exception:
-            pass
-        return "cpu"
+    if raw.startswith("cuda:"):
+        return int(raw.split(":")[1].split()[0])
     if raw.startswith("cpu"):
         return "cpu"
-    if raw.startswith("cuda:"):
-        try:
-            import torch
-            if not torch.cuda.is_available():
-                return "cpu"
-            return int(str(s).split(":")[1].split()[0])
-        except Exception:
-            return "cpu"
-    return "cpu"
+    return 0 if any(x.lower().startswith("cuda:") for x in get_available_devices(host)) else "cpu"
 
 
 def device_to_ocr(host, s: str) -> str:

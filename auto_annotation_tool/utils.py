@@ -25,24 +25,17 @@ _IMAGE_FILES_CACHE_TTL_SECONDS = 5.0
 
 
 def cleanup_gpu_memory():
-    """Zwalnia pamięć GPU."""
-    gc.collect()
-    torch = get_torch_module()
-    if is_cuda_available() and torch is not None:
-        try:
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-                try:
-                    torch.cuda.ipc_collect()
-                except Exception:
-                    pass
-                try:
-                    torch.cuda.reset_peak_memory_stats()
-                except Exception:
-                    pass
-                torch.cuda.synchronize()
-        except Exception as e:
-            logger.debug(f"Błąd czyszczenia GPU: {e}")
+    """Release unused tensors only after the actual runtime finished work."""
+    import sys
+    torch = sys.modules.get("torch")
+    if torch is None or not torch.cuda.is_initialized():
+        return
+    try:
+        torch.cuda.synchronize()
+        gc.collect()
+        torch.cuda.empty_cache()
+    except Exception as exc:
+        logger.debug(f"Błąd czyszczenia GPU: {exc}")
 
 
 def safe_load_yaml(yaml_path: Path) -> Dict[str, Any]:

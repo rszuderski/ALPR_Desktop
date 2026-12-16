@@ -19,8 +19,15 @@ def freeze(trainer, native, *, context=None, transport=True):
     from auto_annotation_tool.config import CONFIG
     run = trainer.current_run
     folder = Path(run.output_dir) / "_ipc" / "compute"
+    from . import dynamic_mz
+    run_data=run.to_dict();proof=None
+    if dynamic_mz.enabled(run_data):
+        spec=run_data['training_protocol_requested']['dynamic_mz']
+        proof=dynamic_mz.source_proof(native['dataset_path'],CONFIG.WORKSPACE_DIR,spec.get('recipe'),
+                                      readout=spec.get('schema') in ('alpr.dynamic_mz_request.v2','alpr.dynamic_mz_request.v3'),
+                                      research_series=(spec.get('experiment') or {}).get('purpose')=='research')
     dataset, paths = prepare_dataset(native["dataset_path"], folder / "dataset_metadata",
-        target=run.training_target, workspace=CONFIG.WORKSPACE_DIR, transfer=transport)
+        target=run.training_target, workspace=CONFIG.WORKSPACE_DIR, transfer=transport,dynamic_source_proof=proof)
     weights = Path(native["model_file"]).resolve()
     model = dict(sha256=sha256(weights), size=weights.stat().st_size, name=weights.name)
     paths[model["sha256"]] = str(weights)
@@ -32,7 +39,8 @@ def freeze(trainer, native, *, context=None, transport=True):
     context = dict(context or {})
     context.setdefault("dataset_id", (run.training_dataset_input_snapshot or run.training_dataset_snapshot or {}).get("dataset_id", ""))
     context.setdefault("model_sha256", model["sha256"])
-    contract = build(run.to_dict(), native, dataset, model, context=context, resume=resume, transport=transport)
+    dynamic=dynamic_mz.freeze(run_data,native,dataset,proof,paths) if proof else None
+    contract = build(run_data, native, dataset, model, context=context, resume=resume, transport=transport,dynamic_mz=dynamic)
     atomic_json(folder / "contract.json", contract)
     atomic_json(folder / "local_resources.json", paths)
     return contract, paths
@@ -144,13 +152,21 @@ def receive(client, contract, local_run, history_dir, receipt_root, *, register=
             source = inside(folder, row["path"])
             dest = inside(local_output, row["path"][4:])
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.exists() and sha256(dest) != row["sha256"]:
+            previous=(contract.get('dynamic_mz') or {}).get('previous_outputs',{}).get(row['path'][4:])
+            current=sha256(dest) if dest.exists() else None
+            if current is not None and current != row["sha256"] and current!=previous:
                 # Never replace an unrelated locally modified result.
                 raise ValueError("Lokalny plik wynikowy już istnieje i ma inną zawartość: " + str(dest))
-            if not dest.exists():
+            if current!=row['sha256']:
                 shutil.copyfile(source, dest)
             if sha256(dest) != row["sha256"]:
                 raise ValueError("Błąd integralności przy zapisie wyników.")
+    if contract.get('dynamic_mz') and (local_output/'dynamic_mz/frozen.json').is_file():
+        from auto_annotation_tool.training.dynamic_mz_data import materialize_views
+        materialize_views(local_output/'dynamic_mz')
+    elif contract.get('dynamic_mz') and (local_output/'mz_series.json').is_file():
+        from .dynamic_mz import relocate_series
+        relocate_series(local_output,local_run['dataset_path'],local_run['base_model'])
     for key in ("best_weights", "last_weights", "report_html", "plots_dir", "resource_report"):
         value = result.get(key, "")
         if value:
@@ -197,6 +213,9 @@ class RemoteExecution:
     def submit(self, trainer, native, *, progress=None):
         self.trainer = trainer
         self.contract, paths = freeze(trainer, native, context=self.context)
+        if self.contract.get('dynamic_mz'):
+            from .dynamic_mz import validate_capability
+            validate_capability(self.contract,self.client.request('GET','/v1/capabilities'))
         self.context = self.contract["context"]
         self.local_run = trainer.current_run.to_dict()
         execution = dict(mode="remote", schema="alpr.execution.v1", job_id=self.contract["job_id"],

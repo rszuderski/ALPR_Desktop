@@ -1,5 +1,6 @@
 import csv
 import tempfile
+import sys
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -26,6 +27,11 @@ class TrainingFinalizationTests(unittest.TestCase):
         run = history.create_run("plate_project_training", epochs=150, training_target=target,
                                  dataset_path=str(root / "dataset"),
                                  base_model=str(root / "pose_project" / "custom.pt"))
+        # Finalization is reached through the same complete, versioned recipe
+        # used by a new GUI run; the production admission gate remains active.
+        from auto_annotation_tool.training.online_augmentation import make_recipe
+        history.update_run(run.id,training_protocol_requested=make_recipe(target=target))
+        run=history.get_run(run.id)
         trainer = YOLOPoseTrainer(history)
         trainer.current_run = run
         trainer.is_training = True
@@ -43,21 +49,39 @@ class TrainingFinalizationTests(unittest.TestCase):
                 self.callbacks = {}
 
             def add_callback(self, name, callback):
-                self.callbacks[name] = callback
+                self.callbacks.setdefault(name,[]).append(callback)
+
+            def emit(self,name):
+                for callback in tuple(self.callbacks.get(name,())):callback(self)
 
             def train(self, **kwargs):
-                self.callbacks["on_pretrain_routine_end"](self)
+                # The current lifecycle observes a built loader and real
+                # optimizer hooks. Keep this finalization fixture minimal,
+                # but implement that contract instead of bypassing observers.
+                from ultralytics.data.augment import Compose
+                class Loader(list):pass
+                self.args=SimpleNamespace(**kwargs);self.epoch=-1;self.device='cpu'
+                self.train_loader=Loader([None])
+                self.train_loader.dataset=SimpleNamespace(augment=True,rect=False,use_segments=False,transforms=Compose([]))
+                self.preprocess_batch=lambda batch:batch
+                parameter=torch.nn.Parameter(torch.zeros(1))
+                self.optimizer=torch.optim.SGD([parameter],lr=.01)
+                self.emit("on_pretrain_routine_end")
                 output = Path(kwargs["project"]) / "train"
                 weights = output / "weights"
                 weights.mkdir(parents=True)
                 rows = []
                 for epoch in range(1, completed + 1):
+                    self.epoch=epoch-1;self.emit('on_train_epoch_start');self.emit('on_train_batch_start')
+                    self.preprocess_batch({'img':torch.zeros(2,3,64,64)})
+                    parameter.grad=torch.ones_like(parameter);self.optimizer.step()
                     score = 0.8 if epoch == max(1, completed - 1) else 0.7
                     metrics = {"metrics/mAP50(B)": 0.9, "metrics/mAP50-95(B)": score}
                     if target == "plate":
                         metrics.update({"metrics/mAP50(P)": 0.85, "metrics/mAP50-95(P)": score})
                     rows.append({"epoch": epoch, **metrics})
-                    self.callbacks["on_fit_epoch_end"](SimpleNamespace(epoch=epoch - 1, metrics=metrics, loss=1.0))
+                    self.metrics=metrics;self.loss=1.0
+                    self.emit('on_train_batch_end');self.emit('on_fit_epoch_end')
                 with (output / "results.csv").open("w", newline="", encoding="utf-8") as handle:
                     writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
                     writer.writeheader()
@@ -68,8 +92,7 @@ class TrainingFinalizationTests(unittest.TestCase):
                                 "train_metrics": {k: v for k, v in row.items() if k != "epoch"},
                                 "train_results": results}, weights / name)
                 # Ultralytics emits another fit callback for best.pt validation.
-                self.callbacks["on_fit_epoch_end"](SimpleNamespace(
-                    epoch=completed - 1, metrics=rows[max(0, completed - 2)], loss=1.0))
+                self.metrics=rows[max(0,completed-2)];self.emit('on_fit_epoch_end')
                 if fault == "validation":
                     raise RuntimeError("final validation failed")
                 if fault == "missing_weights":
@@ -82,8 +105,15 @@ class TrainingFinalizationTests(unittest.TestCase):
             return out
 
         with ExitStack() as stack:
-            stack.enter_context(patch.dict("sys.modules", {
-                "auto_annotation_tool.campaign_manager": SimpleNamespace(CAMPAIGN=campaign)}))
+            # Only replace the campaign module. Restoring all of sys.modules
+            # removes lazy Torch imports but cannot undo native registrations.
+            module_name='auto_annotation_tool.campaign_manager'
+            previous_module=sys.modules.get(module_name);had_module=module_name in sys.modules
+            def restore_campaign():
+                if had_module:sys.modules[module_name]=previous_module
+                else:sys.modules.pop(module_name,None)
+            stack.callback(restore_campaign)
+            sys.modules[module_name]=SimpleNamespace(CAMPAIGN=campaign)
             stack.enter_context(patch("auto_annotation_tool.training.trainer.YOLO_AVAILABLE", True))
             stack.enter_context(patch("auto_annotation_tool.training.trainer.get_yolo_class", return_value=FakeYOLO))
             stack.enter_context(patch("auto_annotation_tool.training.trainer._patch_ultralytics_save_model_closed_file_bug"))
@@ -159,6 +189,7 @@ class TrainingFinalizationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             trainer, run, campaign, _ = self._run_training(Path(tmp), completed=3, fault="missing_weights")
             self.assertEqual(run.status, "failed")
+            self.assertIn('nie zapisał pliku best.pt ani last.pt',run.error_message)
             self.assertFalse(trainer.on_training_end.call_args.args[0])
             campaign.set_global_model.assert_not_called()
 
@@ -187,6 +218,10 @@ def test_training_finalization_avoids_heavy_checkpoint_reload():
 
     assert "inspect_checkpoint_epoch=False" in body
     assert "allow_heavy_load=True" not in body
-    assert "metadata_scope" in body
-    assert "lightweight_completed_training_output" in body
+    register = next(node for node in trainer_cls.body if isinstance(node,ast.FunctionDef) and node.name=='register_completed_model')
+    registration = ast.get_source_segment(source, register) or ''
+    assert 'self.register_completed_model(' in body
+    assert "metadata_scope" in registration
+    assert "lightweight_completed_training_output" in registration
+    assert 'allow_heavy_load=True' not in registration
     assert body.index("self._reset_runtime_state()") < body.index("build_output_checkpoint_training_snapshot(")

@@ -30,5 +30,6 @@ def hardware(root):
 
 
 def software():
-    return dict(api=1, versions=versions(), runtime=runtime_signature(), platform=platform.platform())
+    from .dynamic_mz import capability,FEATURE
+    return dict(api=1, versions=versions(), runtime=runtime_signature(), platform=platform.platform(),features={FEATURE:capability()})
 

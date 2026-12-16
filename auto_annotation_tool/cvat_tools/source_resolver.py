@@ -24,7 +24,7 @@ def _digest(path,mtime,size,ctime,inode):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def resolve_xml_images(xml_path, candidates=(), *, verify=True, fresh=False):
+def resolve_xml_images(xml_path, candidates=(), *, verify=True, fresh=False, selected_dir=None):
     xml_path=Path(xml_path).resolve();stat=xml_path.stat()
     root=_xml(str(xml_path),stat.st_mtime_ns,stat.st_size)
     images=root.findall('.//image'); best=None;seen=set()
@@ -42,7 +42,9 @@ def resolve_xml_images(xml_path, candidates=(), *, verify=True, fresh=False):
         from ..ranking.scene_classification import validate
         validate(classification)
     population=set(classification.get('population_sha256') or [])
-    for candidate in (xml_path.parent/'images',xml_path.parent,*candidates):
+    # An explicit browser choice is a binding, not another auto-discovery hint.
+    folders=(selected_dir,) if selected_dir is not None else (xml_path.parent/'images',xml_path.parent,*candidates)
+    for candidate in folders:
         if not candidate:continue
         folder=Path(candidate).resolve()
         if folder in seen:continue

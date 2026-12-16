@@ -470,6 +470,9 @@ def _refresh_step4_creator_decision_summary(self):
         only_synthetic = getattr(profile, 'train_composition', 'mixed') == 'synthetic_only'
         fixed_split = normalized == 'plate' and self._get_creator_source_mode() == 'ready'
         originals = 0 if only_synthetic else counts.get('train')
+        proc_plan=getattr(self,'_pz1_procedural_plan',None) if normalized=='char' else None
+        common_goals=getattr(self,'_pz1_class_goals',None) if normalized=='char' else None
+        proc_budget=proc_plan['planned_requests'] if proc_plan else 0
         final_train = extra + originals if originals is not None else None
         qualifier = 'zapisany podział' if fixed_split else 'po podziale scen'
         values = {
@@ -479,6 +482,10 @@ def _refresh_step4_creator_decision_summary(self):
             "test": f"{counts.get('test', '—')} {unit}\n{qualifier}",
             "augmentation": f"{extra}\ntylko train",
         }
+        if proc_plan or common_goals:
+            values['train']='Po kwalifikacji\n'+('bez oryginałów' if only_synthetic else 'oryginały + dodatki')
+            values['augmentation']=f'Wycinki do {extra}\nNowe do {proc_budget} prób'
+            augmentation_enabled=bool(extra or proc_budget)
         for key, text in values.items():
             value_var = getattr(self, f"{prefix}_decision_{key}_var", None)
             if value_var is not None:
@@ -1345,26 +1352,27 @@ def _collect_saved_dataset_browser_rows(self):
         raw=row.get('path') or row.get('dataset_path')
         if raw and (Path(raw)/'data.yaml').is_file():candidates[str(Path(raw).resolve())]=Path(raw)
     from ..training.train_composition import read_json
+    from ..training.pz1_composition import read_composition
     rows=[]
     for root in candidates.values():
         try:
             cfg=safe_load_yaml(root/'data.yaml') or {}
             aug=read_json(root/'augmentation_manifest.json');composition=read_json(root/'train_composition.json')
-            split=read_json(root/'scene_split_assignment.json') or read_json(root/'split_assignment_manifest.json')
-            counts=dict(split.get('counts') or {})
-            if composition:counts.update(composition['counts'])
-            elif aug:counts['train']=aug.get('stats',{}).get('train_after')
-            synthetic=len(aug['generated_files']) if isinstance(aug.get('generated_files'),list) else None
-            original=(counts.get('originals_in_train',0)+counts.get('val',0)+counts.get('test',0)) if composition else None
-            if aug and synthetic is not None and all(isinstance(counts.get(k),int) for k in ('train','val','test')):
-                original=sum(counts[k] for k in ('train','val','test'))-synthetic
+            population=read_composition(root);counts=population['counts'];origins=population['origins']
+            synthetic=origins['augmentation']+origins['procedural']
+            original=origins['real']
             role='MT' if cfg.get('kpt_shape') else 'MZ'
-            title={'mixed':'mieszany','synthetic_only':'tylko syntetyki'}.get(composition.get('policy'), 'mieszany' if aug else '')
+            from .z4_pz1_copy import DOMAINS, LABELS
+            protocol=composition.get('protocol') or aug.get('protocol')
+            title=LABELS[protocol] if role=='MZ' and protocol in DOMAINS else {
+                'mixed':'mieszany','synthetic_only':'tylko syntetyczny TRAIN'}.get(composition.get('policy'), '')
             row=dict(path=str(root),canonical_id=root.name,ui_id='',role=role+(' / '+title if title else ''),
-                     created=aug.get('created_at') or read_json(root/'metadata_manifest.json').get('created_at') or '—',
+                     created=population['created'],
                      run_ids=[],models=[],snapshot_ids=[],base_dataset=str(aug.get('source_dataset_dir') or ''),display_path=str(root),
-                     originals=original,synthetic=synthetic,
-                     **{k:counts.get(k,'—') for k in ('train','val','test')})
+                     originals=original,synthetic=synthetic,procedural=origins['procedural'],
+                     plain=population['plain'],effects=population['effects'],unclassified=population['unclassified'],
+                     augmentation=origins['augmentation'],unknown=origins['unknown'],
+                     **{k:counts[k] if counts.get(k) is not None else '—' for k in ('train','val','test')})
             row['search_blob']=(root.name+' '+role+' '+str(root)).lower();rows.append(row)
         except (OSError,ValueError,TypeError):
             continue
@@ -1373,6 +1381,9 @@ def _collect_saved_dataset_browser_rows(self):
 
 def _open_ready_plate_dataset_browser(self, *, browse_only=False):
     """Otwórz aplikacyjną przeglądarkę gotowych datasetów tablic."""
+    if not browse_only or getattr(self,'_step4_dataset_mode','plate')=='plate':
+        from .z4_mt_source_browser import open_browser
+        return open_browser(self,mode='ready',browse_only=browse_only)
     window_attr = '_saved_dataset_browser' if browse_only else '_ready_plate_dataset_browser'
     existing = getattr(self, window_attr, None)
     try:
@@ -1475,16 +1486,16 @@ def _open_ready_plate_dataset_browser(self, *, browse_only=False):
     headings = {
         "id": "ID datasetu",
         "role": "Rodzaj / skład" if browse_only else "Wariant",
-        "train": "Train",
-        "val": "Val",
-        "test": "Test",
+        "train": "TRAIN" if browse_only else "Train",
+        "val": "VAL" if browse_only else "Val",
+        "test": "TEST" if browse_only else "Test",
         "runs": "Użyty przez run",
         "created": "Utworzono",
         "folder": "Folder",
     }
     widths = {
         "id": 190,
-        "role": 180 if browse_only else 90,
+        "role": round(282*tree.winfo_fpixels('1i')/96) if browse_only else 90,
         "train": 70,
         "val": 60,
         "test": 60,
@@ -1539,8 +1550,12 @@ def _open_ready_plate_dataset_browser(self, *, browse_only=False):
             detail_var.set("Zaznacz dataset, aby zobaczyć szczegóły.")
             return
         if browse_only:
-            detail_var.set(f"{row['display_path']}\nOryginały: {row.get('originals') if row.get('originals') is not None else 'brak danych'} · "
-                           f"Syntetyki: {row.get('synthetic') if row.get('synthetic') is not None else 'brak danych'} · Utworzono: {row['created']}")
+            description=(f"{row['display_path']}\nOryginały: {row.get('originals','—')} · "
+                         f"Augmentacje: {row.get('augmentation','—')} · Nieustalone pochodzenie: {row.get('unknown','—')}")
+            if row['role'].startswith('MZ'):
+                description+=(f"\nTablice proceduralne: {row['procedural']} · Bez efektów: {row['plain']} · Z efektami: {row['effects']}")
+                if row.get('unclassified'):description+=f" · Nieustalone efekty: {row['unclassified']}"
+            detail_var.set(description)
             return
         snapshots = row.get("canonical_id") or "-"
         ui_id = row.get("ui_id") or "-"
@@ -1677,6 +1692,13 @@ def _open_ready_plate_dataset_browser(self, *, browse_only=False):
             selected=filedialog.askdirectory(parent=dialog,title="Wskaż zgodny dataset YOLO")
             if selected:open_yolo_dataset_preview(self,selected)
         ttk.Button(button_row,text="Dataset spoza listy…",command=external).pack(side=tk.LEFT,padx=(8,0))
+        if getattr(self,'_pz1_compact_ui',False) and getattr(self,'_step4_dataset_mode','')=='char' and not resolve_work_context(self).project:
+            def use_verified():
+                row=_selected_row()
+                if not row:return
+                from .z4_procedural_plan import use_saved
+                use_saved(self,row['path']);dialog.destroy()
+            ttk.Button(button_row,text='Użyj zweryfikowanego wariantu',command=use_verified).pack(side=tk.RIGHT,padx=(0,8))
 
     tree.bind("<<TreeviewSelect>>", _update_details, add="+")
     tree.bind("<Double-Button-1>", _choose, add="+")
@@ -1743,9 +1765,9 @@ def _resolve_ready_plate_dataset_source(self) -> dict:
     val_count = int(counts.get("val", 0) or 0)
     test_count = int(counts.get("test", 0) or 0)
     if train_count <= 0 or val_count <= 0 or test_count <= 0:
+        from .z4_pz1_copy import MT_INCOMPLETE
         result["message"] = (
-            "Gotowy split musi zawierać niepuste train, val i test. "
-            f"Rozpoznano: train={train_count}, val={val_count}, test={test_count}."
+            f"{MT_INCOMPLETE} TRAIN {train_count} · VAL {val_count} · TEST {test_count}."
         )
         return result
 
@@ -1868,7 +1890,7 @@ def _create_ready_plate_dataset_variant_thread(self):
             )
         finally:
             self.dataset_build_is_running = False
-            self._end_step4_operation("z4.dataset.build")
+            self._ui(lambda: self._end_step4_operation("z4.dataset.build"))
             self._ui(self._refresh_dataset_creator_cta_state)
             self._ui(self._refresh_training_start_state)
 
@@ -1896,7 +1918,7 @@ def _resolve_dataset_creator_inputs(self) -> dict:
 
     try:
         from ..cvat_tools.source_resolver import resolve_xml_images
-        resolved = resolve_xml_images(xml_raw, [images_raw])
+        resolved = resolve_xml_images(xml_raw, selected_dir=images_raw)
         if not resolved or not resolved['total'] or resolved['matched'] != resolved['total']:
             raise ValueError('Nie znaleziono fotografii wskazanych w XML. Wskaż właściwy katalog obrazów.')
         validation.raw['images_dir'] = resolved['images_dir']
@@ -1914,12 +1936,8 @@ def _resolve_dataset_creator_inputs(self) -> dict:
             "training_source": validation.source,
         }
     )
-    classified=resolved.get('scene_classification') or {}
-    reviewed=sum(v=='REVIEWED' for v in classified.get('classification_by_sha256',{}).values())
-    groups={tuple(sorted(v.items())) for v in classified.get('groups_by_sha256',{}).values() if v}
-    classification_text=(f"{reviewed}/{len(classified.get('population_sha256',[]))} opisanych fotografii" if classified else 'nie zapisano')
-    result['message']=(f"Materiał: {resolved['matched']} fotografii · {resolved['object_count']} obiektów. "
-                       f"Klasyfikacja scen: {classification_text} · zapisane grupy scen: {len(groups)}.")
+    from .z4_pz1_copy import mt_source_status
+    result["message"] = mt_source_status(resolved)
     return result
 
 def _normalize_xml_image_name(image_name: str) -> str:
@@ -1995,6 +2013,13 @@ def _validate_dataset_creator_xml_images_alignment(self, images_dir: Path) -> di
     return result
 
 def _refresh_dataset_creator_cta_state(self):
+    _refresh_dataset_creator_cta_state_legacy(self)
+    if getattr(self,'_pz1_mt_funnel',False):
+        from .z4_pz1_mt_view import refresh
+        refresh(self)
+
+
+def _refresh_dataset_creator_cta_state_legacy(self):
     btn = getattr(self, "btn_step4_create", None)
     if btn is None:
         return
@@ -2043,7 +2068,7 @@ def _refresh_dataset_creator_cta_state(self):
                 self._set_training_widget_text(
                     status,
                     (
-                        "Gotowy do utworzenia wariantu potomnego z zachowaniem splitu."
+                        "Gotowy do utworzenia wariantu z zachowaniem podziału."
                         if enabled and requested_extra > 0
                         else (
                             "Gotowy split może zostać użyty bez ponownego losowania train / val / test."
@@ -2095,6 +2120,12 @@ def _refresh_dataset_creator_cta_state(self):
         pass
 
 def _resolve_dataset_split_inputs(self) -> dict:
+    state=getattr(self,'_pz1_protocol_state',None)
+    if state and state['protocol']=='synthetic_experiment':
+        campaign=bool(resolve_work_context(self).project)
+        return dict(ok=not campaign,src=None,prepared_split=False,has_generated=False,
+            message='Całkowicie proceduralny dataset jest dostępny wyłącznie w trybie swobodnym.' if campaign else
+                    'Program tworzy tablice dla TRAIN, VAL i TEST osobno.')
     result = {
         "ok": False,
         "src": None,
@@ -2106,6 +2137,18 @@ def _resolve_dataset_split_inputs(self) -> dict:
     }
 
     src_raw = str(getattr(self, "split_src_var", tk.StringVar()).get() or "").strip()
+    cache_key=None
+    if getattr(self,'_pz1_compact_ui',False) and src_raw:
+        cache_root=Path(src_raw);cache_root=cache_root.parent if cache_root.is_file() else cache_root
+        stamps=[]
+        for rel in ('data.yaml','metadata_manifest.json','augmentation_manifest.json','images/train','images/val','images/test'):
+            try:
+                stat=(cache_root/rel).stat();stamps.append((rel,stat.st_mtime_ns,stat.st_size))
+            except OSError:stamps.append((rel,None))
+        context=resolve_work_context(self)
+        cache_key=(str(cache_root),context.project,context.iteration,tuple(stamps))
+        cached=getattr(self,'_pz1_source_info_cache',None)
+        if cached and cached[0]==cache_key:return dict(cached[1])
     adapter = CharYoloDatasetSourceAdapter(
         validator=self._validate_char_yolo_split_source,
         provenance=self._format_training_source_provenance("Źródło PZ1"),
@@ -2121,8 +2164,10 @@ def _resolve_dataset_split_inputs(self) -> dict:
     # Split the recorded original pool, never derivatives of an existing train.
     from ..training.train_composition import read_json, resolve_base_dataset
     source_root = Path(validation.source.dataset_dir)
-    has_generated = bool(read_json(source_root/'augmentation_manifest.json').get('generated_files'))
-    if has_generated and _step4_profile_requests_augmentation(self._get_step4_augmentation_profile('char')):
+    has_generated = bool(read_json(source_root/'augmentation_manifest.json').get('generated_files')
+        or (source_root/'procedural_composition.json').is_file() or (source_root/'procedural_manifest.json').is_file()
+        or (source_root/'pz1_train_composition.json').is_file())
+    if has_generated and not getattr(self,'_pz1_compact_ui',False) and _step4_profile_requests_augmentation(self._get_step4_augmentation_profile('char')):
         try:
             base = resolve_base_dataset(source_root, verify=False)
             detail = f"Wskaż materiał źródłowy: {base}."
@@ -2141,10 +2186,34 @@ def _resolve_dataset_split_inputs(self) -> dict:
     )
     result['prepared_split']=(source_root/'images/train').is_dir() and (source_root/'images/val').is_dir()
     result['has_generated']=has_generated
+    result['counts']=self._get_dataset_split_image_counts(source_root) if result['prepared_split'] else {}
+    if result['prepared_split'] and getattr(self,'_pz1_compact_ui',False):
+        from ..training.pz1_protocol import real_train_origins
+        try:
+            result['active_synthetic_train_count']=sum(origin!='original' for origin in real_train_origins(source_root).values())
+        except (OSError,ValueError,KeyError,TypeError):
+            result['active_synthetic_train_count']=None
     from ..project_cache import PROJECT_CACHE
     source_root=Path(result['src'])
     if source_root.is_file():source_root=source_root.parent
     metadata=PROJECT_CACHE.load_json(source_root/'metadata_manifest.json',default={}) or {}
+    from .z4_crop_presets import sources as crop_sources
+    try:
+        parents=crop_sources(source_root,result['prepared_split'],metadata)
+    except (OSError,ValueError,TypeError,KeyError):
+        parents=[]
+    result['real_parent_count']=len(parents)
+    result['real_preview']=tuple(parents[:80])
+    if not result['real_parent_count']:
+        if not (source_root/'metadata_manifest.json').is_file():
+            reason='Brak pliku z danymi o pochodzeniu wycinków.'
+        elif not metadata.get('items'):
+            reason='Brak zapisów o pochodzeniu wycinków.'
+        elif result['prepared_split'] and not any(row.get('split')=='train' for row in metadata['items']):
+            reason='W danych o pochodzeniu nie ma wycinków przypisanych do TRAIN.'
+        else:
+            reason='Brak oryginalnych wycinków TRAIN dopuszczonych do augmentacji.'
+        result['parent_reason']='Wycinki do augmentacji: 0. '+reason
     classification=PROJECT_CACHE.load_json(source_root/'scene_classification.json',default={}) or {}
     count=int(validation.source.stats.total)
     chars=metadata.get('character_count') if metadata.get('plate_count')==count else None
@@ -2156,9 +2225,15 @@ def _resolve_dataset_split_inputs(self) -> dict:
                        f"Klasyfikacja fotografii: {classification_text} · zapisane grupy scen: {len(groups)}.")
     if result['prepared_split']:
         result['message']+=' Zapisany podział zostanie zachowany; bez nowych syntetyków przejdziesz do treningu tego wariantu.'
+    if cache_key is not None:
+        result['source_revision']=[list(row) for row in stamps]
+        self._pz1_source_info_cache=(cache_key,dict(result))
     return result
 
 def _refresh_dataset_split_cta_state(self):
+    if getattr(self,'_pz1_compact_ui',False):
+        from .z4_procedural_plan import refresh_cta
+        return refresh_cta(self)
     btn = getattr(self, "btn_step4_split", None)
     if btn is None:
         return
@@ -2184,12 +2259,18 @@ def _refresh_dataset_split_cta_state(self):
 
     enabled = bool(info.get("ok")) and not busy
     profile = self._get_step4_augmentation_profile('char')
-    if profile.train_composition == 'synthetic_only' and profile.extra_count <= 0 and not info.get('prepared_split'):
+    if profile.train_composition == 'synthetic_only' and profile.extra_count <= 0 and not info.get('prepared_split') and not getattr(self,'_pz1_procedural_plan',None):
         enabled = False
         info['message'] = 'Tylko syntetyki: podaj liczbę większą od zera. Train nie może być pusty.'
+    from .z4_procedural_plan import capture_plan,update_summary
+    procedural=None;plan_error=None
+    try:procedural=capture_plan(self,info,profile)
+    except (ValueError,OSError,RuntimeError,tk.TclError) as exc:
+        enabled=False;plan_error=str(exc);info['message']=plan_error
+    update_summary(self,info,plan_error)
     try:
         btn.configure(state=(tk.NORMAL if enabled else tk.DISABLED),
-            text='Użyj gotowego splitu' if info.get('prepared_split') and not _step4_profile_requests_augmentation(profile) else 'Przygotuj wariant do treningu')
+            text='Użyj gotowego splitu' if info.get('prepared_split') and not _step4_profile_requests_augmentation(profile) and procedural is None else 'Przygotuj wariant do treningu')
     except Exception:
         pass
 
@@ -2326,6 +2407,10 @@ def _show_step4_dataset_result_modal(
 
     rows = [(str(k or "").strip(), str(v or "").strip()) for k, v in (summary_rows or []) if str(k or "").strip()]
     if rows:
+        from tkinter import font as tkfont
+        key_font=tkfont.Font(root=dialog,family='Segoe UI Semibold',size=8)
+        unit=max(1,key_font.measure('0'))
+        key_width=max(16,min(30,max(key_font.measure(k) for k,_ in rows)//unit+2))
         table = tk.Frame(
             container,
             bg=field_bg,
@@ -2344,9 +2429,11 @@ def _show_step4_dataset_result_modal(
                 text=label,
                 bg=row_bg,
                 fg=muted,
-                font=("Segoe UI Semibold", 8),
+                font=key_font,
                 anchor=tk.W,
-                width=16,
+                width=key_width,
+                justify=tk.LEFT,
+                wraplength=key_width*unit,
                 padx=10,
                 pady=6,
             ).pack(side=tk.LEFT, fill=tk.Y)
@@ -2506,9 +2593,8 @@ def _show_step4_dataset_result_modal(
     try:
         dialog.update_idletasks()
         if root is not None:
-            x = root.winfo_rootx() + max(40, (root.winfo_width() - dialog.winfo_width()) // 2)
-            y = root.winfo_rooty() + max(40, (root.winfo_height() - dialog.winfo_height()) // 2)
-            dialog.geometry(f"+{x}+{y}")
+            from .z4_dialog_geometry import fit_dialog
+            fit_dialog(dialog,root)
     except Exception:
         pass
 
@@ -2692,6 +2778,10 @@ def _format_step4_dataset_result_path(self, dataset_path: str | Path | None) -> 
 
 def _open_pz2_from_dataset_result(self, dataset_path: str | Path | None = None, target: str | None = None):
     dataset_text = str(dataset_path or "").strip()
+    candidate=Path(dataset_text);candidate=candidate.parent if candidate.is_file() else candidate
+    if resolve_work_context(self).project and (candidate/'pz1_experiment.json').exists():
+        messagebox.showwarning('Protokół kampanii','Ocena syntetyczna jest dostępna wyłącznie w trybie swobodnym.',parent=self.frame)
+        return
     normalized_target = ""
     try:
         normalized_target = CONFIG.normalize_task_target(target or getattr(self, "_step4_dataset_mode", "char"))
@@ -2711,6 +2801,9 @@ def _open_pz2_from_dataset_result(self, dataset_path: str | Path | None = None, 
         except Exception:
             accepted = False
         if not accepted:
+            if normalized_target=='char' and getattr(self,'_pz1_compact_ui',False):
+                messagebox.showwarning('Wariant PZ1','Wariant nie przeszedł natywnej bramki gotowości PZ2.',parent=self.frame)
+                return
             try:
                 self.dataset_var.set(dataset_text)
             except Exception:
@@ -3281,7 +3374,7 @@ def _refresh_step4_augmentation_summary(self, target: str | None = None):
             configure_button = getattr(self, f"{prefix}_aug_configure_button", None)
             if configure_button is not None:
                 configure_button.configure(
-                    state=(tk.NORMAL if extra_count > 0 else tk.DISABLED)
+                    state=(tk.NORMAL if normalized=='char' or extra_count > 0 else tk.DISABLED)
                 )
             self._refresh_step4_creator_decision_summary()
             if normalized == "plate":
@@ -3295,6 +3388,10 @@ def _get_step4_augmentation_preview_images(self, target: str) -> list[Path]:
     normalized = CONFIG.normalize_task_target(target)
     roots: list[Path] = []
     source_count = 0
+    if normalized=="char" and getattr(self,"_pz1_compact_ui",False):
+        info=self._resolve_dataset_split_inputs()
+        self.split_aug_source_count=info.get('real_parent_count',0)
+        return list(info.get('real_preview',()))
     if normalized == "plate":
         try:
             ready_mode = self._get_creator_source_mode() == "ready"
@@ -3450,11 +3547,12 @@ def _open_step4_augmentation_modal(self, target: str):
             enabled_var.set(extra_count > 0)
         except Exception:
             pass
-    if extra_count <= 0:
+    if extra_count <= 0 and normalized!='char':
+        from .z4_pz1_copy import LABELS, MT_EFFECTS_DISABLED
         try:
             messagebox.showinfo(
-                "Syntetyczne powiększenie train",
-                "Wpisz liczbę syntetycznych obrazów train większą od zera. Wartość 0 oznacza wariant bez augmentacji.",
+                LABELS['mt_effects'],
+                MT_EFFECTS_DISABLED,
                 parent=getattr(self, "frame", None),
             )
         except Exception:
@@ -3462,6 +3560,8 @@ def _open_step4_augmentation_modal(self, target: str):
         return
     profile = self._get_step4_augmentation_profile(normalized)
     sample_images = self._get_step4_augmentation_preview_images(normalized)
+    if normalized=='char' and not sample_images:
+        messagebox.showinfo('Efekty wycinków','Wskaż materiał bazowy MZ z próbką podglądu.',parent=self.frame);return
     try:
         source_count = int(getattr(self, f"{prefix}_aug_source_count", len(sample_images)) or 0)
     except Exception:
@@ -3479,7 +3579,20 @@ def _open_step4_augmentation_modal(self, target: str):
     )
     if result is not None:
         saved_profile = self._clamp_step4_augmentation_profile_to_pool(normalized, result, pool_limit)
+        if normalized=='char':
+            saved_profile=replace(saved_profile,extra_count=extra_count,enabled=extra_count>0,
+                train_composition=profile.train_composition).normalized()
+        if normalized=='plate' and getattr(self,'_pz1_mt_funnel',False):
+            from ..training.mt_scene_profile import frame
+            saved_profile=frame(saved_profile,mt_presets=getattr(profile,'mt_presets',[]),
+                extra_count=profile.extra_count,enabled=profile.extra_count>0,
+                train_composition=profile.train_composition)
+            self._set_step4_augmentation_profile(normalized,saved_profile)
+            self._refresh_dataset_creator_cta_state()
+            return
         self._set_step4_augmentation_profile(normalized, saved_profile)
+        if normalized=='char':
+            self._set_training_widget_text(self.split_status,'Zapisano profil efektów wycinków. Budżet i wspólne cele pozostają bez zmian.');return
         requested_extra = max(0, int(getattr(saved_profile, "extra_count", 0) or 0))
         status = getattr(self, "ds_status", None) if normalized == "plate" else getattr(self, "split_status", None)
         if _step4_profile_requests_augmentation(saved_profile):
@@ -4738,6 +4851,11 @@ def _handle_step4_dataset_success_result(
 ):
     counts = counts or {}
     result_meta = dict(result_meta or {})
+    result_context=resolve_work_context(self)
+    result_signature=None
+    if target=='char' and getattr(self,'_pz1_compact_ui',False):
+        from .z4_procedural_plan import recipe_signature
+        result_signature=recipe_signature(self)
     try:
         dataset_root = Path(dataset_path)
         yaml_path = dataset_root / "data.yaml" if dataset_root.is_dir() else dataset_root
@@ -4783,9 +4901,9 @@ def _handle_step4_dataset_success_result(
     split_text = ""
     if counts:
         split_text = (
-            f"train {train_count}  |  "
-            f"val {val_count}  |  "
-            f"test {test_count}"
+            f"TRAIN {train_count}  |  "
+            f"VAL {val_count}  |  "
+            f"TEST {test_count}"
         )
 
     summary_rows: list[tuple[str, str]] = []
@@ -4794,8 +4912,30 @@ def _handle_step4_dataset_success_result(
     if dataset_name:
         summary_rows.append(("Wariant", dataset_name))
     if split_text:
-        summary_rows.append(("Split", split_text))
-    if augmented:
+        summary_rows.append(("Podział", split_text))
+    unified=result_meta.get('unified_pz1') or {}
+    is_synthetic_experiment=unified.get('protocol')=='synthetic_experiment'
+    if is_synthetic_experiment:
+        from .z4_pz1_copy import LABELS
+        from ..training.pz1_composition import read_composition
+        saved=read_composition(Path(dataset_path))
+        summary_rows.append(('Rodzaj',LABELS['synthetic_experiment']))
+        if saved['complete']:
+            origins=saved['origins']
+            summary_rows.extend([
+                ('Pochodzenie',f"Oryginały {origins['real']} · Augmentacje wycinków {origins['augmentation']}"),
+                (LABELS['procedural'],str(origins['procedural'])),
+                (LABELS['plain'],str(saved['plain'])),
+                ('Tablice z efektami',str(saved['effects'])),
+            ])
+            if origins['unknown'] or saved['unclassified']:
+                summary_rows.append(('Nieustalone',f"Pochodzenie {origins['unknown']} · Efekty {saved['unclassified']}"))
+        else:
+            summary_rows.append(('Pochodzenie','Brak pełnych danych o zapisanych obrazach.'))
+        if unified.get('unmet_goals'):summary_rows.append(('Pozostałe cele',str(unified['unmet_goals'])))
+        warnings=(result_meta.get('train_composition') or {}).get('warnings')
+        if warnings:summary_rows.append(('Uwaga','\n'.join(warnings)))
+    elif augmented:
         composition = result_meta.get('train_composition') or {}
         only_synthetic = composition.get('policy') == 'synthetic_only'
         augmentation_text = f"{generated} syntetycznych obrazów train"
@@ -4815,7 +4955,24 @@ def _handle_step4_dataset_success_result(
             ])
             if composition.get('warnings'):
                 summary_rows.append(('Uwaga', '\n'.join(composition['warnings'])))
-        summary_rows.append(("Zakres syntetyków", "tylko train tego wariantu; nie baza kolejnej iteracji"))
+        summary_rows.append(("Zakres", "tylko TRAIN tego wariantu"))
+        if unified:
+            from .z4_pz1_copy import LABELS
+            from ..training.pz1_composition import read_composition
+            c=unified['counts']
+            summary_rows.append((LABELS['augment']+' · TRAIN',str(c['real_augmentation_in_train'])))
+            summary_rows.append((LABELS['procedural']+' · TRAIN',str(c['procedural_in_train'])))
+            if c['procedural_in_train']:
+                saved=read_composition(Path(dataset_path))
+                if saved['complete']:
+                    values=f"Bez efektów {saved['plain']} · Z efektami {saved['effects']}"
+                    if saved['unclassified']:values+=f" · Nieustalone {saved['unclassified']}"
+                    summary_rows.append(('Tablice proceduralne łącznie',values))
+            if unified.get('unmet_goals'):summary_rows.append(('Pozostałe wspólne cele',str(unified['unmet_goals'])))
+        procedural=result_meta.get('procedural_pz1')
+        if procedural:
+            summary_rows.append(('Nowe tablice',f"{procedural['accepted']} przyjętych / {procedural['planned']} prób · {procedural['rejected']} odrzuconych"))
+            if procedural.get('unmet_targets'):summary_rows.append(('Pozostałe cele proceduralne',str(procedural['unmet_targets'])))
     elif total_count > 0:
         summary_rows.append(("Razem", f"{total_count} obrazów"))
     mz_manifest = result_meta.get("mz_training_variant_manifest") if isinstance(result_meta, dict) else None
@@ -4876,6 +5033,8 @@ def _handle_step4_dataset_success_result(
         )
 
     body = "Wariant jest gotowy. Sprawdź podział i ewentualne ostrzeżenia."
+    if is_synthetic_experiment:
+        hero_subtitle=f"Zapisano łącznie {total_count} obrazów. Przy rozbudowie TRAIN zbiory VAL i TEST pozostaną bez zmian."
     if source_only_variant and source_only_has_warning:
         guidance = (
             "Niepełne pokrycie znaków jest ostrzeżeniem jakościowym i nie blokuje treningu. "
@@ -4900,13 +5059,18 @@ def _handle_step4_dataset_success_result(
         hero_text=hero_text,
         hero_subtitle=hero_subtitle,
         guidance_text=guidance,
-        allow_delete=True,
+        allow_delete=not result_meta.get('reused_existing',False),
         delete_text="Usuń wariant",
         return_action=True,
     )
 
     if result_action == "deleted":
         return
+    if result_signature is not None:
+        from .z4_procedural_plan import recipe_signature
+        if resolve_work_context(self)!=result_context or recipe_signature(self)!=result_signature:
+            messagebox.showwarning('Wariant zapisany','Zmieniono kontekst lub plan. Wybierz zapisany wariant ponownie w bibliotece.',parent=self.frame)
+            return
 
     if CONFIG.normalize_task_target(target) == "plate" and resolve_work_context(self).project:
         try:
@@ -4915,6 +5079,12 @@ def _handle_step4_dataset_success_result(
             pass
 
     self._mark_step4_dataset_ready(dataset_path, target=target)
+    if target=='plate' and getattr(self,'_pz1_mt_funnel',False):
+        from .z4_pz1_mt_view import remember
+        remember(self,dataset_path,counts,result_meta)
+    if target=='char' and getattr(self,'_pz1_compact_ui',False):
+        from .z4_procedural_plan import remember_result
+        remember_result(self,dataset_path,counts,result_meta)
     try:
         self._pending_step4_input_training_source = None
     except Exception:
@@ -4938,10 +5108,16 @@ def _handle_step4_dataset_failure_result(
         if allow_pz2_override is None
         else bool(allow_pz2_override)
     )
+    if target=='char' and getattr(self,'_pz1_compact_ui',False):allow_pz2=False
     reason = str(message or "Nieznany błąd").strip()
+    display_reason=reason
+    if target=='char' and getattr(self,'_pz1_compact_ui',False):
+        from .z4_procedural_plan import record_failure,operator_message
+        record_failure(self,reason)
+        display_reason=operator_message(reason)
     body = (
         "Dataset nie został utworzony.\n\n"
-        f"Przyczyna niepowodzenia: {reason}"
+        f"Przyczyna niepowodzenia: {display_reason}"
     )
 
     if self._show_step4_dataset_result_modal(
@@ -4986,7 +5162,7 @@ def _create_dataset_thread(self):
     images_dir = Path(source_info["images_dir"])
     from ..cvat_tools.source_resolver import resolve_xml_images
     try:
-        resolve_xml_images(xml,[images_dir],fresh=True)
+        resolve_xml_images(xml,selected_dir=images_dir,fresh=True)
     except (OSError,ValueError) as exc:
         self._handle_step4_dataset_failure_result(message=str(exc),target='plate',critical=False)
         return
@@ -5233,40 +5409,70 @@ def _create_dataset_thread(self):
 
         finally:
             self.dataset_build_is_running = False
-            self._end_step4_operation("z4.dataset.build")
+            self._ui(lambda: self._end_step4_operation("z4.dataset.build"))
             self._ui(self._refresh_dataset_creator_cta_state)
             self._ui(self._refresh_training_start_state)
 
     threading.Thread(target=worker, daemon=True).start()
 
-def _use_existing_char_split(self, source, profile):
+def _use_existing_char_split(self, source, profile, procedural=None):
+    expected_context=resolve_work_context(self)
+    expected_signature=None
+    if getattr(self,'_pz1_compact_ui',False):
+        from .z4_procedural_plan import recipe_signature
+        expected_signature=recipe_signature(self)
+    if procedural is not None:
+        from ..training.pz1_procedural_plan import allocate_paths
+        parts,_,destination=allocate_paths(self._get_datasets_base_dir())
+        workspace=Path(CONFIG.WORKSPACE_DIR)
     if not self._begin_step4_operation('z4.dataset.split','Z4: użycie gotowego splitu znaków'):
         return
     self.dataset_split_is_running=True
+    self._refresh_dataset_split_cta_state()
+    if procedural is not None:
+        self.split_out_var.set(str(destination));self._set_split_feedback_visibility(True)
+        self.split_progress_var.set(0)
     def worker():
         try:
+            if procedural is not None:
+                from .z4_procedural_plan import run_in_native_worker,finish_native
+                result=run_in_native_worker(self,source,procedural,parts,destination,workspace)
+                self._ui(lambda r=result,p=procedural:finish_native(self,r,p))
+                return
             if _step4_profile_requests_augmentation(profile):
                 result=self._create_step4_augmented_dataset_variant(source_dataset_path=source,target='char',
                     profile=profile,progress_var_name='split_progress_var',status_attr_name='split_status')
                 if not result.get('ok',True):raise ValueError(result.get('message'))
             else:
+                from ..training.pz1_protocol import verify_real_evaluation
+                verify_real_evaluation(source,workspace=CONFIG.WORKSPACE_DIR)
                 result=dict(dataset_path=str(source),counts=self._get_dataset_split_image_counts(source),
                     message='Wybrano gotowy split znaków. Obrazy, etykiety i podział pozostają bez zmian.',reused_existing=True)
             def finish():
+                from ..workflow_context import require_same_context
+                try:
+                    require_same_context(self,expected_context)
+                    if expected_signature is not None and recipe_signature(self)!=expected_signature:
+                        raise ValueError('Zmieniono plan podczas sprawdzania wariantu; wybierz go ponownie.')
+                except ValueError as exc:
+                    messagebox.showwarning('Wariant PZ1',str(exc),parent=self.frame);return
                 self.split_out_var.set(result['dataset_path'])
                 self._handle_step4_dataset_success_result(dataset_path=result['dataset_path'],message=result['message'],
                     target='char',counts=result.get('counts'),result_meta=result)
             self._ui(finish)
         except Exception as exc:
-            self._ui(lambda message=str(exc):self._handle_step4_dataset_failure_result(message=message,target='char',critical=False))
+            self._ui(lambda message=str(exc):self._handle_step4_dataset_failure_result(message=message,target='char',critical=False,
+                allow_pz2_override=False if procedural is not None else None))
         finally:
             self.dataset_split_is_running=False
-            self._end_step4_operation('z4.dataset.split')
+            self._ui(lambda:self._end_step4_operation('z4.dataset.split'))
             self._ui(self._refresh_dataset_split_cta_state)
     threading.Thread(target=worker,daemon=True).start()
 
 
 def _split_dataset_thread(self):
+    compact=bool(getattr(self,'_pz1_compact_ui',False))
+    if compact:self._pz1_protocol_state.pop('operation_error',None)
     profile = self._get_step4_augmentation_profile('char')
     source_info = self._resolve_dataset_split_inputs()
     if not bool(source_info.get("ok")):
@@ -5283,13 +5489,29 @@ def _split_dataset_thread(self):
     except Exception:
         pass
 
+    from .z4_procedural_plan import capture_plan
+    try:procedural=capture_plan(self,source_info,profile)
+    except (ValueError,OSError,RuntimeError,tk.TclError) as exc:
+        self._handle_step4_dataset_failure_result(message=str(exc),target='char',critical=False,allow_pz2_override=False)
+        return
+    operation_binding=None
+    if compact:
+        from .z4_procedural_plan import current_binding
+        operation_binding=current_binding(self,source_info)
+        from .z4_image_counts import submit
+        submit(self,source_info)
+    if procedural and procedural.get('protocol')=='synthetic_experiment':
+        _use_existing_char_split(self,None,profile,procedural)
+        return
     src = Path(source_info["src"])
+    if src.is_file():src=src.parent
 
     # A selected prepared split is an input, not a request to reshuffle holdouts.
     if (src/'data.yaml').is_file() and (src/'images/train').is_dir() and (src/'images/val').is_dir():
-        _use_existing_char_split(self, src, profile)
+        if procedural is None:_use_existing_char_split(self, src, profile)
+        else:_use_existing_char_split(self, src, profile, procedural)
         return
-    if profile.train_composition == 'synthetic_only' and profile.extra_count <= 0:
+    if profile.train_composition == 'synthetic_only' and profile.extra_count <= 0 and procedural is None:
         self._handle_step4_dataset_failure_result(message='Tylko syntetyki: podaj liczbę większą od zera.', target='char')
         return
 
@@ -5301,9 +5523,13 @@ def _split_dataset_thread(self):
     # Keep native variants within Windows path limits even when imported crop
     # filenames contain full SHA identities. Provenance retains the source name.
     out = base_datasets_dir / f"Chars_Split_{timestamp}"
+    if procedural is not None or compact:
+        from ..training.pz1_procedural_plan import allocate_paths
+        parts,out,destination=allocate_paths(base_datasets_dir)
+        workspace=Path(CONFIG.WORKSPACE_DIR)
 
-    # Pokaż użytkownikowi docelową ścieżkę splitu.
-    self.split_out_var.set(str(out))
+    # Pokaż użytkownikowi docelową ścieżkę wariantu, nie wewnętrznej bazy.
+    self.split_out_var.set(str(destination if procedural is not None or compact else out))
     self._set_split_feedback_visibility(True)
 
     train = float(self.train_pct.get()) / 100.0
@@ -5346,6 +5572,7 @@ def _split_dataset_thread(self):
     if not self._begin_step4_operation("z4.dataset.split", "Z4: przygotowanie wariantu treningowego znaków"):
         return
     self.dataset_split_is_running = True
+    self._refresh_dataset_split_cta_state()
 
     self._set_split_feedback_visibility(True)
     self.split_progress_var.set(0)
@@ -5385,7 +5612,34 @@ def _split_dataset_thread(self):
 
                 self._ui(apply_progress)
 
-            ok, msg, split_stats = self.splitter.split_dataset(src, out, ratios, prog)
+            split_options={'allow_known_derivatives':True} if getattr(self,'_pz1_compact_ui',False) else {}
+            ok, msg, split_stats = self.splitter.split_dataset(src, out, ratios, prog,**split_options)
+
+            if ok and procedural is not None:
+                from .z4_procedural_plan import run_in_native_worker,finish_native
+                result=run_in_native_worker(self,out,procedural,parts,destination,workspace)
+                self._ui(lambda r=result,p=procedural:finish_native(self,r,p))
+                return
+
+            if ok and getattr(self,'_pz1_compact_ui',False):
+                from ..training.pz1_protocol import verify_real_evaluation
+                from ..workflow_context import require_same_context,WorkContext
+                from ..training.pz1_unified_plan import _portable_config
+                from ..synthetic_plates.batch import atomic
+                from alpr_worker.common import file_lock
+                import yaml
+                verify_real_evaluation(out,workspace=CONFIG.WORKSPACE_DIR)
+                dataset_counts=self._get_dataset_split_image_counts(out)
+                atomic(out/'data.yaml',yaml.safe_dump(_portable_config(out),allow_unicode=True,sort_keys=False).encode())
+                with file_lock(destination.parent/'.procedural_writer.lock'):
+                    require_same_context(self,WorkContext(**operation_binding['context']))
+                    if destination.exists():raise ValueError('Katalog wyniku już istnieje.')
+                    out.rename(destination)
+                result=dict(dataset_path=str(destination),counts=dataset_counts,reused_existing=False,
+                    message='Utworzono podział grup fotografii. VAL i TEST są rzeczywiste i nieaugmentowane.')
+                from .z4_procedural_plan import finish_native
+                self._ui(lambda r=result,b=operation_binding:finish_native(self,r,{'binding':b}))
+                return
 
             if ok:
                 dataset_counts = dict(split_stats or {})
@@ -5638,7 +5892,7 @@ def _split_dataset_thread(self):
 
         finally:
             self.dataset_split_is_running = False
-            self._end_step4_operation("z4.dataset.split")
+            self._ui(lambda:self._end_step4_operation("z4.dataset.split"))
             self._ui(self._refresh_dataset_split_cta_state)
             self._ui(self._refresh_training_start_state)
 

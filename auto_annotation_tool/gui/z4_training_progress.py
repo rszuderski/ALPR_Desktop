@@ -278,8 +278,9 @@ def _get_training_gpu_memory_snapshot(self, device_value: str | None = None) -> 
     except Exception:
         device_index = 0
 
-    torch = get_torch_module()
-    if is_cuda_available() and torch is not None:
+    import sys
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_initialized():
         try:
             if torch.cuda.is_available():
                 free_bytes, total_bytes = torch.cuda.mem_get_info(device_index)
@@ -313,7 +314,10 @@ def _get_training_gpu_memory_snapshot(self, device_value: str | None = None) -> 
         if completed.returncode == 0 and output:
             rows = [row.strip() for row in output.splitlines() if row.strip()]
             if rows:
-                chosen_row = rows[min(device_index, len(rows) - 1)]
+                matched = [row for row in rows if row.split(',')[0].strip().casefold() == device_name.casefold()]
+                if len(matched) != 1:
+                    return snapshot
+                chosen_row = matched[0]
                 parts = [part.strip() for part in chosen_row.split(",")]
                 if len(parts) >= 4:
                     snapshot.update(

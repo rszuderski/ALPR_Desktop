@@ -40,6 +40,11 @@ def _set_pack_visible(widget, visible: bool, **pack_kwargs):
 
 
 def _configure_step4_next_button(host: "TrainingTab", label: str, *, state=None):
+    if getattr(host,'_pz1_compact_ui',False) and getattr(host,'_step4_dataset_mode','')=='char':
+        from .z4_procedural_plan import ready_result
+        label='Dalej do treningu'
+        permitted=not resolve_work_context(host).project or getattr(host,'_step4_train_unlocked',False)
+        state=tk.NORMAL if ready_result(host) and permitted and not host._step4_has_active_operation() else tk.DISABLED
     button = getattr(host, "btn_step4_next", None)
     if button is None:
         return
@@ -209,7 +214,19 @@ def _build_char_pz3_source_provenance(path_like) -> dict:
 
 
 def refresh_step4_campaign_builder_inputs_ui(host: "TrainingTab"):
+    _refresh_step4_campaign_builder_inputs_legacy(host)
+    if getattr(host,'_pz1_mt_funnel',False):
+        from .z4_pz1_mt_view import apply_layout
+        apply_layout(host)
+
+
+def _refresh_step4_campaign_builder_inputs_legacy(host: "TrainingTab"):
     vm = host._get_step4_dataset_workflow_view_model()
+    if getattr(host,'_pz1_compact_ui',False) and vm.mode=='char':
+        from .z4_procedural_plan import apply_compact_layout
+        apply_compact_layout(host)
+        host._refresh_dataset_split_cta_state()
+        return
 
     def _dataset_ref_id(path_like, *, target_hint: str, counts: dict | None = None) -> str:
         raw = str(path_like or "").strip()
@@ -1089,7 +1106,7 @@ def refresh_step4_training_inputs_mode_ui(host: "TrainingTab"):
 
     if custom_row is not None:
         try:
-            if not bool(vm.show_custom_model):
+            if not bool(vm.show_custom_model) or (getattr(host,'_pz2_design',None) and not host._is_custom_base_model_key(host.base_model_var.get())):
                 custom_row.pack_forget()
             elif not str(custom_row.winfo_manager()):
                 custom_row.pack(fill=tk.X, pady=2, after=getattr(host,'training_model_choice_row',base_combo))
@@ -1140,6 +1157,7 @@ def _contrast_text_for_badge(bg_color: str, fallback: str = "#ffffff") -> str:
 
 
 def _step4_route_panel_copy(campaign_active: bool) -> dict[str, str]:
+    from .z4_pz1_copy import MT_DESCRIPTION, MZ_DESCRIPTION
     if campaign_active:
         return {
             "panel_title": " Wybór toru treningowego ",
@@ -1156,9 +1174,9 @@ def _step4_route_panel_copy(campaign_active: bool) -> dict[str, str]:
         "header_title": " Aktywny typ datasetu ",
         "intro": "Wybierz typ datasetu. PZ1 buduje wariant treningowy YOLO, a PZ2 uruchamia trening na wybranym wariancie.",
         "plate_title": "Dataset tablic",
-        "plate_desc": "YOLO Pose. Źródłem jest XML + zgodny katalog zdjęć albo gotowy dataset; po wyborze XML system spróbuje dobrać katalog zdjęć.",
+        "plate_desc": MT_DESCRIPTION,
         "char_title": "Dataset znaków",
-        "char_desc": "YOLO Detect. Źródłem jest gotowy dataset znaków, z którego PZ1 utworzy wariant splitu.",
+        "char_desc": MZ_DESCRIPTION,
     }
 
 
@@ -1173,6 +1191,23 @@ def _step4_route_surface_colors(host):
             accent if selected else palette.get('panel_border', palette['border']))
 
 
+def _fit_plate_card_spacing(cards):
+    """Absorb an extra line of free-mode copy in the existing card margins."""
+    from .z4_pz1_copy import MT_DESCRIPTION
+    plate, chars = cards['plate'], cards['char']
+    pad = int(chars['frame'].cget('pady'))
+    gap = int(chars['desc'].pack_info()['pady'][0])
+    if plate['desc'].cget('text') == MT_DESCRIPTION:
+        extra = max(0, plate['desc'].winfo_reqheight() - chars['desc'].winfo_reqheight())
+        room = 2 * pad + gap - extra
+        pad = max(2, min(pad, (room - 2) // 2))
+        gap = max(2, min(gap, room - 2 * pad))
+    if int(plate['frame'].cget('pady')) != pad:
+        plate['frame'].configure(pady=pad)
+    if int(plate['desc'].pack_info()['pady'][0]) != gap:
+        plate['desc'].pack_configure(pady=(gap,0))
+
+
 def layout_step4_route_surface(host):
     """Paint the tab/content contour around the existing, stationary widgets."""
     if not hasattr(host, '_step4_route_surface_items') or getattr(host, '_step4_route_layout_active', False):
@@ -1183,6 +1218,7 @@ def layout_step4_route_surface(host):
         palette = host.app.palette
         fill, edge = _step4_route_surface_colors(host)
         width, rw, rh = left.winfo_width(), right.winfo_width(), right.winfo_height()
+        if not left.winfo_manager():width=left.winfo_reqwidth()
         if min(width, rw, rh) < 2:
             return
         left.configure(bg=palette['panel'], highlightthickness=0)
@@ -1191,8 +1227,16 @@ def layout_step4_route_surface(host):
         host.step4_route_intro_lbl.configure(wraplength=width - 40)
         for widgets in host._step4_route_choice_cards.values():
             widgets['desc'].configure(wraplength=width - 40)
-        y = host.step4_route_intro_host.winfo_reqheight() + 10
+        _fit_plate_card_spacing(host._step4_route_choice_cards)
+        intro=host.step4_route_intro_host
+        content_height=intro.winfo_reqheight()-2*int(intro.cget('pady'))
         height = max(w['frame'].winfo_reqheight() for w in host._step4_route_choice_cards.values()) + 2
+        # Reduce only whitespace on a short high-DPI canvas. Let the introduction
+        # request its natural text height, including the final wrapped line.
+        spare=rh-content_height-2*height-12-2
+        padding=max(4,min(10,(spare-2)//2))
+        if int(intro.cget('pady'))!=padding:intro.configure(pady=padding)
+        y=content_height+2*padding+max(0,min(10,spare-2*padding))
         selected = bool(getattr(host, '_step4_route_selected', False))
         mode = str(getattr(host, '_step4_dataset_mode', 'char'))
         gap = None
@@ -1248,7 +1292,10 @@ def style_step4_route_surface(host):
             name = 'Step4Route.' + base
             style.configure(name, background=fill)
             if kind == 'TLabelframe':
-                style.configure(name + '.Label', background=fill, foreground=palette['fg'])
+                heading_color = palette['accent'] if base == 'Step4PZ1Section.TLabelframe' else palette['fg']
+                style.configure(name + '.Label', background=fill, foreground=heading_color)
+                if base == 'Step4PZ1Section.TLabelframe':
+                    style.configure(name, borderwidth=1, relief='solid')
             widget.configure(style=name)
         for child in widget.winfo_children():visit(child)
     host.step4_mode_body.configure(bg=fill)
@@ -1300,7 +1347,7 @@ def refresh_step4_route_choice_cards(host: "TrainingTab"):
         pass
     try:
         header = getattr(host, "ds_mode_header_frame", None)
-        if header is not None:
+        if header is not None and 'text' in header.keys():
             header.configure(text=copy["header_title"])
     except Exception:
         pass
@@ -1457,12 +1504,13 @@ def refresh_step4_dataset_mode_ui(host: "TrainingTab", *, lightweight: bool = Fa
             pass
     else:
         try:
-            if mode_header is not None and str(mode_header.winfo_manager()) != "pack":
-                summary_frame = getattr(host, "step4_dataset_summary_frame", None)
-                if summary_frame is not None:
-                    mode_header.pack(fill=tk.X, before=summary_frame)
-                else:
-                    mode_header.pack(fill=tk.X)
+            if mode_header is not None:
+                # The summary can be hidden. Packing before an unmanaged widget
+                # used to fail, appending the header below the scrolling form.
+                anchors = (getattr(host, "step4_dataset_summary_frame", None),
+                           getattr(host, "ds_mode_scroll_host", None))
+                anchor = next((w for w in anchors if w is not None and w.winfo_manager() == 'pack'), None)
+                mode_header.pack(fill=tk.X, **({'before': anchor} if anchor is not None else {}))
         except Exception:
             try:
                 if mode_header is not None and str(mode_header.winfo_manager()) != "pack":
@@ -1536,6 +1584,9 @@ def refresh_step4_dataset_mode_ui(host: "TrainingTab", *, lightweight: bool = Fa
         host._sync_dataset_mode_scrollregion()
     except Exception:
         pass
+    if getattr(host,'_pz1_compact_ui',False):
+        from .z4_procedural_plan import apply_compact_layout
+        apply_compact_layout(host)
 
 
 def refresh_step4_campaign_navigation_ui(host: "TrainingTab"):
@@ -2124,7 +2175,32 @@ def set_step4_dataset_mode(host: "TrainingTab", mode: str, *, show_locked_messag
             pass
 
 
+    # PZ2 may already exist when its PZ1 selector changes tracks. Refresh its
+    # optional controls immediately, independently of deferred dataset scans.
+    from .z4_dynamic_mz import refresh as refresh_dynamic
+    refresh_dynamic(host)
+    from .z4_training_design import refresh as refresh_design
+    refresh_design(host)
+
+
 def step4_dataset_go_next(host: "TrainingTab"):
+    if resolve_work_context(host).project and not getattr(host, "_step4_train_unlocked", False):return
+    if getattr(host,'_pz1_compact_ui',False) and getattr(host,'_step4_dataset_mode','')=='char':
+        from .z4_procedural_plan import ready_result
+        result=ready_result(host)
+        if not result:
+            messagebox.showinfo('Wariant PZ1','Najpierw utwórz lub zatwierdź gotowy, zweryfikowany wariant.',parent=host.frame)
+            return
+        if not host._accept_training_input_context(source='pz1',target='char',dataset_path=result['path'],select_training=False):
+            messagebox.showwarning('Wariant PZ1','Nie udało się potwierdzić gotowości wybranego wariantu.',parent=host.frame)
+            return
+    elif getattr(host,'_pz1_mt_funnel',False) and getattr(host,'_step4_dataset_mode','')=='plate':
+        from .z4_pz1_mt_view import ready_result
+        result=ready_result(host)
+        if not result:return
+        if not host._accept_training_input_context(source='pz1',target='plate',dataset_path=result['path'],select_training=False):
+            messagebox.showwarning('Dataset MT','Nie udało się potwierdzić gotowości wybranego datasetu tablic.',parent=host.frame)
+            return
     if resolve_work_context(host).project and not getattr(host, "_step4_train_unlocked", False):
         return
 

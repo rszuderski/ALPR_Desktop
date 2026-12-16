@@ -296,9 +296,17 @@ class Assistant:
         revision=repr(annotation);run=str(h.current_annotation_run_dir);project=CAMPAIGN.get_active_project_name();generation=self.generation
         key=(sha,config,revision,tuple(bounds) if bounds else None)
         if key in self.seen:return False
-        seed=copy.deepcopy(annotation);self.busy=True;self.status.set(self.caption()+(' · ROI' if bounds else ' · ANALIZA'))
+        seed=copy.deepcopy(annotation)
+        gate = getattr(h.app, "try_begin_exclusive_operation", None)
+        if callable(gate):
+            ok, reason = gate("z2.assist", "Z2: przygotowanie anotacji")
+            if not ok:
+                self.status.set(reason)
+                return False
+        self.busy=True;self.status.set(self.caption()+(' · ROI' if bounds else ' · ANALIZA'))
         def worker():
             started=time.perf_counter()
+            runtime = None
             try:
                 from ..annotators.runtime_factory import reuse_plate_annotator
                 from ..annotators.runtime_lock import PLATE_RUNTIME_LOCK
@@ -321,22 +329,37 @@ class Assistant:
                 memory={}
                 try:
                     import torch
-                    if torch.cuda.is_available():memory=dict(vram_allocated_mib=round(torch.cuda.memory_allocated()/2**20,1),vram_reserved_mib=round(torch.cuda.memory_reserved()/2**20,1))
+                    if torch.cuda.is_initialized():memory=dict(vram_allocated_mib=round(torch.cuda.memory_allocated()/2**20,1),vram_reserved_mib=round(torch.cuda.memory_reserved()/2**20,1))
                 except Exception:pass
-                self.results.put(dict(annotation=annotation,predicted=predicted,revision=revision,project=project,run=run,generation=generation,config=config,key=key,load=loaded,seconds=time.perf_counter()-started,memory=memory))
-            except Exception as exc:self.results.put(dict(error=str(exc)))
+                packet = dict(annotation=annotation,predicted=predicted,revision=revision,project=project,run=run,generation=generation,config=config,key=key,load=loaded,seconds=time.perf_counter()-started,memory=memory)
+            except Exception as exc:
+                packet = dict(error=str(exc))
             finally:
-                if generation!=self.generation:
-                    runtime=getattr(h,'annotator',None)
+                try:
                     if runtime is not None:
-                        h.annotator=None;runtime.unload_models()
-        threading.Thread(target=worker,daemon=True,name='Z2-MT-assist').start();return True
+                        if h.annotator is runtime:
+                            h.annotator = None
+                        runtime.unload_models()
+                except Exception as exc:
+                    packet = dict(error=str(exc))
+                self.results.put(packet)
+        try:
+            threading.Thread(target=worker,daemon=True,name='Z2-MT-assist').start()
+        except Exception:
+            self.busy = False
+            if callable(gate):
+                h.app.end_exclusive_operation("z2.assist")
+            raise
+        return True
 
     def poll(self):
         h=self.host
         try:
             while True:
                 result=self.results.get_nowait();self.busy=False
+                end = getattr(h.app, "end_exclusive_operation", None)
+                if callable(end):
+                    end("z2.assist")
                 if 'error' in result:self.status.set('MT · '+result['error']);continue
                 from ..campaign_manager import CAMPAIGN
                 old=result['annotation']

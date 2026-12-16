@@ -2209,6 +2209,7 @@ class TrainingTab:
         except Exception:
             selected_target = "char"
         should_show = selected_target == "char"
+        if getattr(self,'_pz2_design',None):should_show=should_show and bool(self.dataset_var.get().strip())
         is_visible = bool(getattr(self, "_character_class_distribution_button_visible", False))
         if should_show == is_visible:
             return
@@ -2279,6 +2280,9 @@ class TrainingTab:
                     )
                 except Exception:
                     pass
+
+        from .z4_training_design import quality
+        quality(self)
 
     def _update_training_dataset_hint(self):
         label = getattr(self, "train_dataset_hint_lbl", None)
@@ -2422,6 +2426,10 @@ class TrainingTab:
         return spacer
 
     def _init_train_pane_layout(self):
+        design=getattr(self,'_pz2_design',None)
+        if design:
+            design.pane_resize()
+            return
         pane = getattr(self, "train_pane", None)
         if pane is None or bool(getattr(self, "_train_pane_layout_initialized", False)):
             return

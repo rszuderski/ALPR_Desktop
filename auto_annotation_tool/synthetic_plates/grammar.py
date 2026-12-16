@@ -134,7 +134,8 @@ def canonical_hash(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 
-def plan_numbers(counts, seed, *, mode="random", targets=None, train_histogram=None, allowed_prefixes=None, target_scope="number",entries=None):
+def plan_numbers(counts, seed, *, mode="random", targets=None, train_histogram=None, allowed_prefixes=None, target_scope="number",entries=None,
+                 reserved_texts=(), unique_text=False, reserved_hashes=()):
     """Finite search; category quotas never change to meet a character target."""
     if mode not in {"random","balanced","targeted"}:raise ValueError("Nieznany sposób doboru.")
     if target_scope not in {"number","suffix"}:raise ValueError("Cel dotyczy całego numeru albo wyróżnika pojazdu.")
@@ -164,7 +165,8 @@ def plan_numbers(counts, seed, *, mode="random", targets=None, train_histogram=N
         if target_scope=="number":possible.update("".join(available_prefixes(c,row['prefixes'],row['geometry'])))
         possible.update("".join(words()["approved_terms"]) if c=="individual" else SUFFIX_LETTERS+"0123456789")
     unreachable={c:n for c,n in targets.items() if c not in possible}
-    rng=random.Random(int(seed));seen=set();actual=Counter();target_actual=Counter();position_counts={};out=[]
+    rng=random.Random(int(seed));seen=set();reserved=set(reserved_texts);reserved_hashes=set(reserved_hashes)
+    actual=Counter();target_actual=Counter();position_counts={};out=[]
     category_order=[row for row in entries for _ in range(row['count'])]
     rng.shuffle(category_order)
     for row in category_order:
@@ -173,7 +175,7 @@ def plan_numbers(counts, seed, *, mode="random", targets=None, train_histogram=N
         for _ in range(64 if mode!="random" else 24):
             number=generate_number(category,rng,allowed_prefixes=row['prefixes'],geometry=geometry)
             key=(geometry,category,number.text) if mixed else number.text
-            if key in seen:continue
+            if key in seen or number.text in reserved or (reserved_hashes and canonical_hash(number.text) in reserved_hashes):continue
             h=Counter(number.text if target_scope=="number" else number.suffix)
             if mode=="targeted":
                 score=sum(min(n,max(0,targets.get(c,0)-target_actual[c])) for c,n in h.items())
@@ -186,6 +188,7 @@ def plan_numbers(counts, seed, *, mode="random", targets=None, train_histogram=N
             raise ValueError("Osiągnięto limit różnorodnych numerów dla wybranych wyróżników. Zmniejsz partię lub poszerz wybór.")
         number=max(candidates,key=lambda v:v[0])[1]
         seen.add((geometry,category,number.text) if mixed else number.text);actual.update(number.text);out.append(number)
+        if unique_text:reserved.add(number.text)
         target_actual.update(number.text if target_scope=="number" else number.suffix)
         for i,c in enumerate(number.text):
             key=f"{category}:{i}:{c}";position_counts[key]=position_counts.get(key,0)+1

@@ -158,6 +158,16 @@ class OpenGLRenderer:
     kind='gpu'
 
     def __init__(self):
+        # On hybrid Windows hosts WGL can select the integrated device before
+        # CUDA is loaded. Give Optimus the same hint as the main Tk process.
+        # This only loads the system driver. No CUDA context or OS preference.
+        import sys
+        if sys.platform == "win32":
+            import ctypes
+            try:
+                self._driver = ctypes.WinDLL("nvcuda.dll", winmode=0x800)
+            except OSError:
+                self._driver = None
         import moderngl
         self.gl=moderngl;self.owner=threading.get_ident();self.targets={};self.scenes=OrderedDict()
         self.closed=False;self.allocated_bytes=0;self.peak_bytes=0;self.timings={};self.multisample=None
@@ -167,7 +177,7 @@ class OpenGLRenderer:
             self.ctx.release();raise RuntimeError('OpenGL działa programowo. Dostępny jest renderer CPU.')
         self.description=dict(kind='gpu',name=info['GL_RENDERER'],vendor=info['GL_VENDOR'],
             version=VERSION,api=info['GL_VERSION'],library=moderngl.__version__,
-            mask_sampling='per-character coverage; never class IDs',effects='CPU native material + OpenGL geometry')
+            mask_sampling='per-character coverage; never class IDs',effects='CPU native material + OpenGL rain optics and geometry')
         self.description['dependencies']={name:importlib.metadata.version(name) for name in ('moderngl','glcontext','mapbox-earcut')}
         if 'nvidia' in info['GL_VENDOR'].lower():
             from ..training.resource_monitor import sample_system_gpu_memory
@@ -210,9 +220,19 @@ class OpenGLRenderer:
         self.vbo.write(np.array([[x1,y1],[x2,y1],[x1,y2],[x2,y2]],dtype='f4').tobytes())
         self.vaos[program].render(self.gl.TRIANGLE_STRIP)
 
-    def _read(self,texture):
-        start=time.perf_counter();data=texture.read(alignment=1)
-        result=np.frombuffer(data,dtype=np.float32 if texture.dtype=='f4' else np.uint8).reshape(texture.height,texture.width,texture.components).copy()
+    def _read(self, texture, *, framebuffer=None, viewport=None, attachment=0):
+        """One owned NumPy allocation. Read only the occupied region of small meshes."""
+        start = time.perf_counter()
+        width, height = texture.size if viewport is None else viewport[2:]
+        result = np.empty((height, width, texture.components),
+                          dtype=np.float32 if texture.dtype == 'f4' else np.uint8)
+        if viewport is None:
+            texture.read_into(result, alignment=1)
+        else:
+            framebuffer.read_into(result, viewport=viewport, components=texture.components,
+                                  attachment=attachment, dtype=texture.dtype, alignment=1)
+        self.timings["readbacks"] = self.timings.get("readbacks", 0) + 1
+        self.timings["readback_bytes"] = self.timings.get("readback_bytes", 0) + result.nbytes
         self.timings['readback_ms']=self.timings.get('readback_ms',0)+(time.perf_counter()-start)*1000
         return result[:,:,0] if texture.components==1 else result
 
@@ -294,6 +314,50 @@ class OpenGLRenderer:
         fbo.use();source.use(0);p=self.programs['reduce'];p['source'].value=0;p['factor'].value=factor
         self._quad('reduce',texture.size);return texture
 
+    def raster_mesh(self, mesh, dimensions, shape, *, check_faces=False, distance=3.5):
+        self._check()
+        if not hasattr(self, "_mesh_pass"):
+            from .gpu_mesh import MeshPass
+            self._mesh_pass = MeshPass(self)
+        return self._mesh_pass.draw(mesh, dimensions, shape, check_faces, distance)
+
+    def lens(self, *args):
+        from .gpu_lens import render
+        return render(self, *args)
+
+    def photo_particles(self, image, rows, scene_z, *, physical=False):
+        self._check()
+        if not hasattr(self, '_photo_pass'):
+            from types import SimpleNamespace
+            from .gpu_view import SurfaceView
+            self._photo_pass = SurfaceView(SimpleNamespace(backend=self,
+                stats=dict(uploads=0,upload_bytes=0)))
+        from .gpu_air import photo_particles
+        return photo_particles(self._photo_pass,image,rows,scene_z,physical=physical)
+
+    def photo_volume(self, image, material, depths, lights, sky, gain, far, distance, rows, scene_z):
+        self._check()
+        if not hasattr(self, '_photo_pass'):
+            from types import SimpleNamespace
+            from .gpu_view import SurfaceView
+            self._photo_pass = SurfaceView(SimpleNamespace(backend=self,
+                stats=dict(uploads=0,upload_bytes=0)))
+        if self._photo_pass.air_pass is None:
+            from .gpu_air import AirPass
+            self._photo_pass.air_pass = AirPass(self._photo_pass)
+        return self._photo_pass.air_pass.photo(image,material,depths,lights,sky,gain,far,distance,rows,scene_z)
+
+    def photo_depths(self,sigma,lights):
+        self._check()
+        if not hasattr(self,'_photo_pass'):
+            from types import SimpleNamespace
+            from .gpu_view import SurfaceView
+            self._photo_pass=SurfaceView(SimpleNamespace(backend=self,stats=dict(uploads=0,upload_bytes=0)))
+        if self._photo_pass.air_pass is None:
+            from .gpu_air import AirPass
+            self._photo_pass.air_pass=AirPass(self._photo_pass)
+        return self._photo_pass.air_pass.photo_depths(sigma,lights)
+
     def clean(self,sample,scale):
         self.timings['readback_ms']=0
         w,h=sample.reference['image_preparation']['output_size']
@@ -342,6 +406,10 @@ class OpenGLRenderer:
     def close(self):
         if self.closed:return
         if threading.get_ident()!=self.owner:raise RuntimeError('Zwolnij GPU w jego własnym wątku.')
+        if hasattr(self, "_mesh_pass"):
+            self._mesh_pass.close()
+        if hasattr(self, "_photo_pass"):
+            self._photo_pass.close()
         for _,texture,fbo,_ in self.targets.values():fbo.release();texture.release()
         for texture,_,vbo,vao in self.scenes.values():vao.release();vbo.release();texture.release()
         if self.multisample:self.multisample[2].release();self.multisample[1].release()

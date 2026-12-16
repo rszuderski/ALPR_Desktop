@@ -7,6 +7,14 @@ import pytest
 from auto_annotation_tool.training import dataset_augmentation as aug
 
 
+def _rain_on_explicit_surface(scene, profile, torch):
+    """Test the CUDA kernel with a known contact map, before synthetic weather."""
+    lit = aug._apply_mt_scene_night_cuda(scene, profile, torch)
+    noisy = aug._apply_mt_scene_coarse_noise_cuda(lit, profile, torch, seed=123)
+    assert np.any(noisy != scene)
+    return aug._apply_mt_scene_rain_cuda(noisy, profile, torch, seed=123, collision_source=scene)
+
+
 def noisy_rain_profile():
     return aug.AugmentationProfile(
         task_target="plate", rain_strength=.65, rain_edge_mist_strength=.7,
@@ -27,12 +35,13 @@ def test_zero_to_positive_splash_does_not_stop_rain_on_added_noise(backend):
         if not torch.cuda.is_available():
             pytest.skip("CUDA unavailable")
         def render(profile):
-            result, engine = aug._apply_mt_scene_postprocess_cuda(scene, profile, seed=123)
-            assert engine == "CUDA/Torch scene fastpath"
-            return result
+            return _rain_on_explicit_surface(scene, profile, torch)
     else:
         def render(profile):
-            return aug._apply_image_postprocess(scene, profile, random.Random(123))
+            noisy = aug._apply_coarse_noise(scene, profile, random.Random(123))
+            geometry = aug._rain_collision_geometry(scene, aug._contour_detection_sensitivity(profile))
+            return aug._apply_rain_effect(noisy, profile, random.Random(123),
+                                          base_surface={"rain_collision_geometry": geometry})
     disabled = render(replace(profile, rain_edge_mist_strength=0))
     enabled = render(profile)
     assert np.any(disabled != scene)
@@ -49,11 +58,11 @@ def test_cuda_collision_geometry_uses_the_scene_before_weather(monkeypatch):
     sources = []
     builder = aug._rain_collision_geometry_cuda
     def capture(torch, image, sensitivity):
+        assert image.is_cuda
         sources.append(image.cpu().numpy())
         return builder(torch, image, sensitivity)
     monkeypatch.setattr(aug, "_rain_collision_geometry_cuda", capture)
-    _, backend = aug._apply_mt_scene_postprocess_cuda(scene, noisy_rain_profile(), seed=123)
-    assert backend == "CUDA/Torch scene fastpath"
+    _rain_on_explicit_surface(scene, noisy_rain_profile(), torch)
     assert len(sources) == 1
     assert np.array_equal(sources[0], original)
     assert np.array_equal(scene, original)
@@ -75,6 +84,8 @@ def test_preview_overlay_matches_cuda_collision_map_with_noise_and_night(tmp_pat
     monkeypatch.setattr(aug, "_clip_rain_paths_at_first_contact", capture)
     ok, message, preview = aug.preview_augmentation_image(path, noisy_rain_profile(), include_contours=True)
     assert ok, message
-    assert "CUDA/Torch scene fastpath" in message
+    assert "CPU/OpenCV/NumPy" in message and "deszcz" in message
+    assert not gates
+    _rain_on_explicit_surface(scene, noisy_rain_profile(), torch)
     assert len(gates) == 1
     assert np.array_equal(gates[0] > .05, preview["rain_edge_debug_mask"] > 0)

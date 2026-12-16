@@ -54,6 +54,11 @@ def open_character_class_distribution_dialog(
     context: str = "pz2",
 ) -> None:
     parent = getattr(host, "frame", None) or getattr(getattr(host, "app", None), "root", None)
+    state=getattr(host,'_pz1_protocol_state',None)
+    if context=='pz1_shared' and state and state['protocol']=='synthetic_experiment':
+        dialog=_CharacterClassDistributionDialog(host,None,None,read_only=False,context=context)
+        host._pz1_histogram_dialog=dialog;dialog.show()
+        return
     if dataset_root is None:
         target = "char"
         try:
@@ -103,13 +108,15 @@ def open_character_class_distribution_dialog(
         if read_only is None:
             read_only = False
 
-    _CharacterClassDistributionDialog(
+    dialog=_CharacterClassDistributionDialog(
         host,
         Path(dataset_root),
         Path(yaml_path) if yaml_path is not None else None,
         read_only=bool(read_only),
         context=context,
-    ).show()
+    )
+    if context=='pz1_shared':host._pz1_histogram_dialog=dialog
+    dialog.show()
 
 
 class _CharacterClassDistributionDialog:
@@ -123,7 +130,7 @@ class _CharacterClassDistributionDialog:
         context: str = "pz2",
     ):
         self.host = host
-        self.dataset_root = Path(dataset_root)
+        self.dataset_root = Path(dataset_root) if dataset_root is not None else None
         self.yaml_path = Path(yaml_path) if yaml_path is not None else None
         self.read_only = bool(read_only)
         self.context = str(context or "pz2")
@@ -138,6 +145,13 @@ class _CharacterClassDistributionDialog:
         self.synthetic_total_var = tk.StringVar(value="Syntetyki train: +0")
         self.threshold_policy_var = tk.StringVar(value=f"AUTO ({CHARACTER_REPRESENTATION_THRESHOLD_POLICY})")
         self.requested_extra_by_symbol: dict[str, int] = {}
+        self._shared_binding=None
+        if self.context=='pz1_shared':
+            from .z4_procedural_plan import current_binding
+            self._shared_binding=current_binding(host,host._resolve_dataset_split_inputs())
+            old=getattr(host,'_pz1_class_goals',None)
+            if old and old['binding']==self._shared_binding:
+                self.requested_extra_by_symbol=dict(old['increments'])
         self._chart_bar_slots: dict[str, tuple[float, float, float, float, float, float, float]] = {}
         self._chart_reference_line_slot: tuple[float, ...] | None = None
         self._chart_press: dict | None = None
@@ -169,7 +183,7 @@ class _CharacterClassDistributionDialog:
         root = getattr(self.app, "root", None) or (parent.winfo_toplevel() if parent is not None else None)
         self.window = tk.Toplevel(root or parent)
         title_suffix = "raport" if self.read_only else "uzupełnienie PZ1"
-        self.window.title(f"Uzupełnianie reprezentacji znaków MZ - {title_suffix}")
+        self.window.title('Histogram TRAIN i równoważenie klas' if self.context=='pz1_shared' else f"Uzupełnianie reprezentacji znaków MZ - {title_suffix}")
         self.window.minsize(980, 620)
         self.window.geometry("1160x740")
         try:
@@ -179,11 +193,16 @@ class _CharacterClassDistributionDialog:
             pass
 
         self._build()
-        self._center()
+        if self.context=='pz1_shared':
+            from .z4_dialog_geometry import fit_dialog
+            fit_dialog(self.window,root,width=1240,height=780,scale=True)
+        else:self._center()
         self._start_analysis()
 
     def _build(self) -> None:
         assert self.window is not None
+        if self.context=='pz1_shared':
+            self._build_pz1_histogram();return
         bg = self.palette.get("bg", "#1e1f22")
         fg = self.palette.get("fg", "#f3f3f3")
         muted = self.palette.get("muted", "#b7bcc6")
@@ -201,7 +220,7 @@ class _CharacterClassDistributionDialog:
 
         title = tk.Label(
             root,
-            text="Uzupełnianie reprezentacji znaków MZ",
+            text="Histogram TRAIN i równoważenie klas" if self.context=='pz1_shared' else "Uzupełnianie reprezentacji znaków MZ",
             bg=bg,
             fg=fg,
             font=("Segoe UI Semibold", 15),
@@ -212,9 +231,13 @@ class _CharacterClassDistributionDialog:
         intro = tk.Label(
             root,
             text=(
-                "Sprawdzamy, które znaki 0-9 i A-Z są za rzadkie w train. "
-                "Celem nie jest idealnie równy rozkład, tylko doprowadzenie słabych znaków do progu, "
-                "żeby model MZ miał z czego się ich nauczyć."
+                ('Wpisz dodatkową liczbę wystąpień znaku, np. A: 100. Limity metod ustawiasz w PZ1. '
+                 'Odrzucenia i dostępne numery mogą ograniczyć wynik. Klasa Q istnieje w MZ, '
+                 'ale obecne reguły polskich numerów nie generują Q.')
+                if self.context=='pz1_shared' else
+                ("Sprawdzamy, które znaki 0-9 i A-Z są za rzadkie w train. "
+                 "Celem nie jest idealnie równy rozkład, tylko doprowadzenie słabych znaków do progu, "
+                 "żeby model MZ miał z czego się ich nauczyć.")
             ),
             bg=bg,
             fg=muted,
@@ -268,7 +291,7 @@ class _CharacterClassDistributionDialog:
         ).grid(row=0, column=0, sticky="w")
         tk.Label(
             reference_shell,
-            text="przykładów znaku w train; przesuń poziomą linię na histogramie",
+            text="miarka orientacyjna; nie zamawia znaków" if self.context=='pz1_shared' else "przykładów znaku w train; przesuń poziomą linię na histogramie",
             bg=panel_alt,
             fg=muted,
             font=("Segoe UI", 8),
@@ -404,7 +427,7 @@ class _CharacterClassDistributionDialog:
         self.save_before_btn = None
         self.plan_btn = ttk.Button(
             actions,
-            text="Zatwierdź",
+            text="Zastosuj równoważenie" if self.context=='pz1_shared' else "Zatwierdź",
             command=self._accept_current_settings,
             state=tk.DISABLED,
         )
@@ -420,6 +443,98 @@ class _CharacterClassDistributionDialog:
         self.export_json_btn.grid(row=0, column=1, sticky="e", padx=(0, 6))
         if self.read_only:
             ttk.Button(actions, text="Zamknij", command=self.window.destroy).grid(row=0, column=2, sticky="e")
+
+    def _build_pz1_histogram(self):
+        bg=self.palette['bg'];panel=self.palette['panel'];fg=self.palette['fg'];muted=self.palette['muted']
+        self.window.configure(bg=bg);self.window.rowconfigure(0,weight=1);self.window.columnconfigure(0,weight=1)
+        root=tk.Frame(self.window,bg=bg,padx=12,pady=10);root.grid(sticky='nsew');root.columnconfigure(0,weight=1);root.rowconfigure(3,weight=1)
+        tk.Label(root,text='Histogram TRAIN i równoważenie klas',font=('Segoe UI Semibold',14),bg=bg,fg=fg,anchor='w').grid(row=0,column=0,sticky='ew')
+        self._pz1_scope_var=tk.StringVar(value=self._dataset_label())
+        tk.Label(root,textvariable=self._pz1_scope_var,bg=bg,fg=muted,anchor='w',font=('Segoe UI',9),wraplength=1100).grid(row=1,column=0,sticky='ew',pady=(2,6))
+        cards=tk.Frame(root,bg=bg);cards.grid(row=2,column=0,sticky='ew',pady=(0,10))
+        for col,(key,title) in enumerate((('total_labels','Aktualne wystąpienia'),('requested','Dodatkowe wystąpienia'),('classes','Klasy do uzupełnienia'))):
+            cards.columnconfigure(col,weight=1,uniform='counts')
+            card=tk.Frame(cards,bg=panel,highlightthickness=1,highlightbackground=self._border(),padx=12,pady=8)
+            card.grid(row=0,column=col,sticky='nsew',padx=(0,8) if col<2 else 0)
+            tk.Label(card,text=title,bg=panel,fg=muted,font=('Segoe UI',9),anchor='w').pack(fill='x')
+            value=tk.Label(card,text='—',bg=panel,fg=self._chart_synthetic_color(panel) if col==1 else fg,font=('Segoe UI Semibold',17),anchor='w')
+            value.pack(fill='x',pady=(3,0));self.summary_value_labels[key]=value
+        content_parent=root
+        history=getattr(self.host,'_pz1_protocol_state',{}).get('last_balance')
+        history_source=self.dataset_root or getattr(self.host,'_pz1_protocol_state',{}).get('evaluation',{}).get('reuse_from')
+        if history and (not history_source or Path(history['path'])!=Path(history_source)):history=None
+        if history:
+            tabs=ttk.Notebook(root);tabs.grid(row=3,column=0,sticky='nsew')
+            current=ttk.Frame(tabs);current.rowconfigure(0,weight=1);current.columnconfigure(0,weight=1)
+            previous=ttk.Frame(tabs,padding=10);previous.columnconfigure(0,weight=1);previous.rowconfigure(1,weight=1)
+            tabs.add(current,text='Aktualny TRAIN i nowe cele');tabs.add(previous,text='Wynik ostatniej operacji')
+            content_parent=current
+            ttk.Label(previous,text='Rzeczywiste wystąpienia z etykiet TRAIN. Poprzednie żądania są historią; nie wykonają się ponownie.',padding=0).grid(row=0,column=0,sticky='w',pady=(0,8))
+            columns=('symbol','before','requested','gained','after','remaining')
+            report=ttk.Treeview(previous,columns=columns,show='headings',selectmode='none')
+            for key,title in zip(columns,('Znak','Przed','Żądano dodatkowych','Uzyskano dodatkowych','Po','Pozostało')):
+                report.heading(key,text=title,anchor='w' if key=='symbol' else 'e')
+                report.column(key,width=65 if key=='symbol' else 150,minwidth=60,anchor='w' if key=='symbol' else 'e')
+            for row in sorted(history['rows'],key=lambda r:(not r['requested'],r['symbol'])):
+                report.insert('','end',iid=row['symbol'],values=tuple(row[k] for k in columns))
+            report.grid(row=1,column=0,sticky='nsew')
+            scrollbar=ttk.Scrollbar(previous,orient='vertical',command=report.yview);scrollbar.grid(row=1,column=1,sticky='ns');report.configure(yscrollcommand=scrollbar.set)
+            self._pz1_history_table=report
+            if any(row['requested'] for row in history['rows']):tabs.select(previous)
+        body=tk.Frame(content_parent,bg=bg);body.grid(row=0 if history else 3,column=0,sticky='nsew');body.rowconfigure(0,weight=1)
+        body.columnconfigure(0,weight=4);body.columnconfigure(1,weight=6)
+        self.content_frame=body
+        self.table_shell=tk.LabelFrame(body,text=' Klasy — dwuklik lub Enter, aby zmienić dodatek ',bg=panel,fg=fg,font=('Segoe UI Semibold',9),padx=8,pady=8)
+        self.table_shell.grid(row=0,column=0,sticky='nsew',padx=(0,10));self.table_shell.rowconfigure(1,weight=1);self.table_shell.columnconfigure(0,weight=1)
+        self._build_table(self.table_shell);self._table_visible=True
+        self._pz1_table_columns=('symbol','train','deficit')
+        self.table.configure(displaycolumns=self._pz1_table_columns,height=14)
+        for key,title,width in (('symbol','Znak',55),('train','Aktualne',110),('deficit','Dodatkowe',120)):
+            self.table.heading(key,text=title,anchor='w' if key=='symbol' else 'e')
+            self.table.column(key,width=width,minwidth=width,stretch=True,anchor='w' if key=='symbol' else 'e')
+        self._pz1_table_filters.grid_remove()
+        self._pz1_table_hscroll.grid_remove()
+        def edit_selected(event=None):
+            row=self.table.identify_row(event.y) if event is not None and getattr(event,'num',None)==1 else ''
+            row=row or next(iter(self.table.selection()),'')
+            if row:self._open_symbol_extra_editor(self.table.item(row,'values')[0],event)
+        self.table.bind('<Double-1>',edit_selected);self.table.bind('<Return>',edit_selected)
+        chart=tk.LabelFrame(body,text=' Aktualne i żądane — osobne serie ',bg=panel,fg=fg,font=('Segoe UI Semibold',9),padx=8,pady=8)
+        chart.grid(row=0,column=1,sticky='nsew');chart.rowconfigure(1,weight=1);chart.columnconfigure(0,weight=1)
+        tk.Label(chart,text='Wpisz, ile dodatkowych wystąpień danego znaku potrzebujesz.\nLiczbę nowych obrazów ustawiasz w PZ1.',bg=panel,fg=muted,font=('Segoe UI',9),justify='left',anchor='w',wraplength=650).grid(row=0,column=0,sticky='ew',pady=(0,8))
+        self.chart=tk.Canvas(chart,bg=panel,highlightthickness=0,bd=0,width=500,height=220);self.chart.grid(row=1,column=0,sticky='nsew')
+        self.chart.bind('<Configure>',lambda e:self._draw_chart())
+        self.chart.bind('<Button-1>',self._on_chart_mouse_down);self.chart.bind('<B1-Motion>',self._on_chart_mouse_drag);self.chart.bind('<ButtonRelease-1>',self._on_chart_mouse_up)
+        tk.Label(chart,text='Żądania nie są wynikiem generowania. Liczba obrazów i kontrola jakości mogą ograniczyć realizację.\nQ nie jest generowane proceduralnie; potrzebuje uprawnionych wycinków Q.',bg=panel,fg=muted,font=('Segoe UI',9),justify='left',anchor='w',wraplength=650).grid(row=2,column=0,sticky='ew',pady=(8,0))
+        footer=tk.Frame(root,bg=bg);footer.grid(row=4,column=0,sticky='ew',pady=(10,0));footer.columnconfigure(0,weight=1)
+        self._pz1_hist_status=ttk.Label(footer,textvariable=self.status_var,wraplength=1100)
+        self._pz1_hist_status.grid(row=0,column=0,sticky='ew',pady=(0,7))
+        self.progress=ttk.Progressbar(footer,mode='indeterminate');self.progress.grid(row=1,column=0,sticky='ew',pady=(0,6))
+        actions=ttk.Frame(footer);actions.grid(row=2,column=0,sticky='ew')
+        self._pz1_hist_buttons=[]
+        def button(text,command,column):
+            w=ttk.Button(actions,text=text,command=command,width=16,takefocus=True)
+            w.grid(row=0,column=column,padx=(0,8) if column!=5 else 0,sticky='e');self._pz1_hist_buttons.append(w);return w
+        button('Statystyki TRAIN…',self._show_pz1_details,0)
+        self.export_json_btn=button('Eksport',self._export_distribution,1);self.export_json_btn.configure(state='disabled')
+        actions.columnconfigure(2,weight=1)
+        self.plan_btn=button('Zastosuj',self._accept_current_settings,3);self.plan_btn.configure(state='disabled')
+        self.save_close_btn=button('Zapisz i zamknij',self._save_and_close,4);self.save_close_btn.configure(state='disabled')
+        button('Anuluj',self.window.destroy,5)
+        self.save_before_btn=None;self.export_csv_btn=None
+        self.window.protocol('WM_DELETE_WINDOW',self.window.destroy)
+
+    def _show_pz1_details(self):
+        if self.result is None:return
+        from tkinter import messagebox
+        visible=tuple(self.table.cget('displaycolumns'))==self._pz1_table_columns
+        self.table.configure(displaycolumns=tuple(self.table.cget('columns')) if visible else self._pz1_table_columns)
+        self._pz1_table_filters.grid() if visible else self._pz1_table_filters.grid_remove()
+        self._pz1_table_hscroll.grid() if visible else self._pz1_table_hscroll.grid_remove()
+        if visible:messagebox.showinfo('Statystyki TRAIN',json.dumps(self.result.summary,ensure_ascii=False,indent=2),parent=self.window)
+
+    def _save_and_close(self):
+        if self._accept_current_settings():self.window.destroy()
 
     def _toggle_table_section(self) -> None:
         if self.table_shell is None:
@@ -485,6 +600,7 @@ class _CharacterClassDistributionDialog:
 
     def _build_table(self, parent: tk.Widget) -> None:
         filters=ttk.Frame(parent);filters.grid(row=0,column=0,columnspan=2,sticky='ew',pady=(0,5))
+        self._pz1_table_filters=filters
         ttk.Label(filters,text='Pochodzenie próbek:').pack(side='left')
         self.origin_var=tk.StringVar(value='Wszystkie')
         origin=ttk.Combobox(filters,textvariable=self.origin_var,state='readonly',width=22,
@@ -551,11 +667,12 @@ class _CharacterClassDistributionDialog:
         scrollbar.grid(row=1, column=1, sticky="ns")
         parent.rowconfigure(0,weight=0);parent.rowconfigure(1,weight=1)
         horizontal=ttk.Scrollbar(parent,orient='horizontal',command=self.table.xview)
+        self._pz1_table_hscroll=horizontal
         horizontal.grid(row=2,column=0,sticky='ew');self.table.configure(xscrollcommand=horizontal.set)
         for status, color in _STATUS_COLORS.items():
             tag = _status_tag(status)
             try:
-                self.table.tag_configure(tag, foreground=color)
+                self.table.tag_configure(tag, foreground=self.palette['fg'] if self.context=='pz1_shared' else color)
             except Exception:
                 pass
 
@@ -571,11 +688,22 @@ class _CharacterClassDistributionDialog:
         def worker() -> None:
             source_pool: tuple[tuple, dict[str, int]] | None = None
             try:
-                result = analyze_character_class_distribution(
-                    self.dataset_root,
-                    target_ratio=target_ratio,
-                )
-                if not self.read_only:
+                state=getattr(self.host,'_pz1_protocol_state',{})
+                unassigned=bool(self.context=='pz1_shared' and self.dataset_root is not None and not (self.dataset_root/'labels/train').is_dir())
+                if unassigned or self.dataset_root is None or (self.context=='pz1_shared' and state.get('protocol')=='synthetic_train_real_evaluation'):
+                    from ..training.character_class_distribution import analyze_synthetic_train_population
+                    source=state.get('evaluation',{}).get('reuse_from') if self.dataset_root is None else self.dataset_root
+                    result=analyze_synthetic_train_population(None if unassigned else source)
+                else:
+                    result = analyze_character_class_distribution(self.dataset_root,target_ratio=target_ratio)
+                if self.context=='pz1_shared':
+                    # Restrict the existing analysis projection; never present
+                    # the unsplit source pool as already assigned TRAIN.
+                    from dataclasses import replace
+                    summary=dict(result.summary,scope='active_train_only',train_unassigned=unassigned,
+                        total_labels=sum(row.train_count for row in result.classes),total_labels_all_splits=None)
+                    result=replace(result,summary=summary,diagnostic_split='train',layout='unsplit' if unassigned else result.layout)
+                if not self.read_only and self.context!='pz1_shared':
                     try:
                         source_pool = collect_character_train_augmentation_source_pool(
                             self.dataset_root,
@@ -645,21 +773,29 @@ class _CharacterClassDistributionDialog:
             self.progress.stop()
             self.progress.grid_remove()
         if self.save_before_btn is not None:
-            self.save_before_btn.configure(state=tk.NORMAL)
+            self.save_before_btn.configure(state=tk.NORMAL if self.dataset_root is not None else tk.DISABLED)
         if self.plan_btn is not None:
             self.plan_btn.configure(state=(tk.DISABLED if self.read_only else tk.NORMAL))
+        if getattr(self,'save_close_btn',None) is not None:self.save_close_btn.configure(state=tk.NORMAL)
         if self.export_csv_btn is not None:
             self.export_csv_btn.configure(state=tk.NORMAL)
         if self.export_json_btn is not None:
-            self.export_json_btn.configure(state=tk.NORMAL)
+            self.export_json_btn.configure(state=tk.DISABLED if result.summary.get('train_unassigned') else tk.NORMAL)
         if self.read_only:
             self.status_var.set("Raport gotowy. To tylko podgląd reprezentacji znaków MZ.")
         else:
             self.status_var.set("Analiza gotowa. Kliknij słupek, wpisz +N albo przeciągnij uchwyt dodatku, a potem kliknij Zatwierdź.")
+        if result.summary.get('scope')=='active_train_only':
+            parents=sum(result.summary.get('available_real_parent_histogram',{}).values())
+            self.status_var.set('Histogram dotyczy aktywnego TRAIN. '+
+                (f'Wycinki do augmentacji: {parents} wystąpień znaków (poza TRAIN). ' if parents else '')+
+                'Ustaw dodatkowe wystąpienia w tabeli lub na wykresie.')
+            if result.summary.get('train_unassigned'):
+                self.status_var.set('TRAIN nie został jeszcze wyznaczony. Możesz ustawić dodatkowe wystąpienia znaków w tabeli.')
         self._fill_summary(result)
         self._fill_table(result)
         self._draw_chart()
-        if not self.read_only and not self._source_pool_ready:
+        if not self.read_only and not self._source_pool_ready and self.context!='pz1_shared':
             self._start_source_pool_preview_cache()
         self._schedule_synthetic_preview()
 
@@ -784,6 +920,9 @@ class _CharacterClassDistributionDialog:
     def _schedule_synthetic_preview(self) -> None:
         if self.read_only or self.result is None or self.window is None:
             return
+        if getattr(self,'context','')=='pz1_shared':
+            self.synthetic_total_var.set('Dodatkowe wystąpienia: '+str(sum(self.requested_extra_by_symbol.values()))+'; wynik zależy od limitów i kwalifikacji.')
+            return
         if self._preview_after_id is not None:
             try:
                 self.window.after_cancel(self._preview_after_id)
@@ -863,6 +1002,7 @@ class _CharacterClassDistributionDialog:
         return result
 
     def _display_synthetic_counts_by_symbol(self) -> dict[str, int]:
+        if getattr(self,'context','')=='pz1_shared':return dict(self.requested_extra_by_symbol)
         planned = self._planned_synthetic_counts_by_symbol()
         if planned:
             return planned
@@ -893,7 +1033,9 @@ class _CharacterClassDistributionDialog:
         row = self._row_for_symbol(symbol)
         if row is None:
             return
-        if self._diagnostic_count_for_row(row) <= 0:
+        if self.context=='pz1_shared' and (not isinstance(value,int) or isinstance(value,bool) or not 0<=value<=20000000):
+            self.status_var.set('Wpisz nieujemną, całkowitą liczbę dodatkowych wystąpień (maks. 20000000).');return
+        if not self._can_edit_symbol_extra(symbol):
             self.requested_extra_by_symbol.pop(symbol, None)
             self._preview_plan = None
             self._quick_preview_cache_key = None
@@ -914,7 +1056,10 @@ class _CharacterClassDistributionDialog:
         self._preview_plan = None
         self._quick_preview_cache_key = None
         self._quick_preview_cache = {}
-        self.status_var.set(f"Znak {symbol}: ustawiono +{extra}. Zatwierdź, aby przenieść liczbę syntetyków do PZ1.")
+        self.status_var.set(f"Niezastosowane zmiany. Dodatkowe wystąpienia {symbol}: {extra}." if getattr(self,'context','')=='pz1_shared' else
+            f"Znak {symbol}: ustawiono +{extra}. Zatwierdź, aby przenieść liczbę syntetyków do PZ1.")
+        if self.context=='pz1_shared' and symbol=='Q' and extra:
+            self.status_var.set(f'Dodatkowe wystąpienia Q: {extra}. Nowe tablice nie generują Q; potrzebne są wycinki z tym znakiem.')
         self._fill_summary(self.result)
         self._fill_table(self.result)
         self._draw_chart()
@@ -962,11 +1107,21 @@ class _CharacterClassDistributionDialog:
             "diversity": _symbols(summary.get("low_diversity_classes")),
             "files": f"{int(summary.get('files_read', 0) or 0)} plików, błędy: {file_errors}",
         }
+        if self.context=='pz1_shared':
+            values['target']=f'dodatkowe wystąpienia: {requested_total}'
+            values['layout']='Źródło przed podziałem' if summary.get('train_unassigned') else 'TRAIN wybranego źródła'
+            if summary.get('train_unassigned'):
+                for key in ('total_labels','range','ratio','zero','low','diversity','files'):values[key]='—'
+            values['requested']=str(requested_total)
+            values['classes']=str(sum(int(n)>0 for n in self.requested_extra_by_symbol.values()))
+            if hasattr(self,'_pz1_scope_var'):
+                self._pz1_scope_var.set('Źródło przed podziałem — wystąpienia TRAIN są jeszcze nieustalone.' if summary.get('train_unassigned') else self._dataset_label())
         for key, value in values.items():
             label = self.summary_value_labels.get(key)
             if label is None:
                 continue
             color = self.palette.get("fg", "#f3f3f3")
+            if self.context=='pz1_shared' and key=='requested':color=self._chart_synthetic_color(self.palette['panel'])
             if key == "zero" and value != "brak":
                 color = _STATUS_COLORS["CRITICAL"]
             elif key == "target" and requested_total > 0:
@@ -988,8 +1143,13 @@ class _CharacterClassDistributionDialog:
         origin={'Oryginały':'original','Syntetyki':'synthetic','Nieustalone':'unknown'}.get(self.origin_var.get())
         metric={'Wystąpienia znaków':'occurrences','Próbki ze znakiem':'samples','Znane fotografie źródłowe':'known_source_photographs'}[self.measure_var.get()]
         def count(row,split):
+            if result.summary.get('train_unassigned'):return '—'
+            if result.summary.get('scope')=='active_train_only' and split!='train':return 'N/A'
             cells=row.origin_breakdown.get(split,{})
-            if origin:return cells.get(origin,{}).get(metric,0)
+            if origin:
+                value=cells.get(origin,{}).get(metric,0)
+                return 'N/A' if value is None else value
+            if result.summary.get('scope')=='active_train_only' and metric!='occurrences':return 'N/A'
             if metric=='known_source_photographs':return row.photograph_counts.get(split,0)
             return sum(c.get(metric,0) for c in cells.values())
         for row in result.classes:
@@ -1008,16 +1168,16 @@ class _CharacterClassDistributionDialog:
                 values=(
                     row.symbol,
                     count(row,'train'),
-                    row.unique_train_plate_count,
-                    _STATUS_LABELS.get(row.count_status, row.count_status),
-                    _STATUS_LABELS.get(row.diversity_status, row.diversity_status),
-                    target_count,
+                    'N/A' if result.summary.get('scope')=='active_train_only' else row.unique_train_plate_count,
+                    '—' if result.summary.get('train_unassigned') else _STATUS_LABELS.get(row.count_status, row.count_status),
+                    '—' if result.summary.get('train_unassigned') else _STATUS_LABELS.get(row.diversity_status, row.diversity_status),
+                    '—' if result.summary.get('train_unassigned') else target_count,
                     f"+{synthetic_count}" if synthetic_count > 0 else "0",
                     count(row,'val'),
                     count(row,'test'),
-                    ('—' if metric=='known_source_photographs' else sum(count(row,s) for s in ('train','val','test','unsplit'))),
-                    _format_percent(row.train_share),
-                    _STATUS_LABELS.get(status, status),
+                    ('N/A' if result.summary.get('scope')=='active_train_only' else '—' if metric=='known_source_photographs' else sum(count(row,s) for s in ('train','val','test','unsplit'))),
+                    '—' if result.summary.get('train_unassigned') else _format_percent(row.train_share),
+                    'TRAIN nieustalony' if result.summary.get('train_unassigned') else _STATUS_LABELS.get(status, status),
                     getattr(self,'real_source_candidates',{}).get(row.symbol,{}).get('available_unused_real_sources','—'),
                 ),
                 tags=(_status_tag(status),),
@@ -1063,6 +1223,9 @@ class _CharacterClassDistributionDialog:
             return
 
         result = self.result
+        if self.context=='pz1_shared':
+            self._draw_pz1_chart(width,height)
+            return
         use_train = result.diagnostic_split == "train"
         values = [row.train_count if use_train else row.total_count for row in result.classes]
         targets = [self._effective_target_for_row(row) for row in result.classes]
@@ -1217,7 +1380,7 @@ class _CharacterClassDistributionDialog:
                     font=("Segoe UI Semibold", 7),
                     justify=tk.CENTER,
                 )
-            if value > 0:
+            if value > 0 or getattr(self,'context','')=='pz1_shared':
                 handle_color = synthetic_color if (requested_extra > 0 or synthetic_count > 0) else reference_color
                 handle_pad = max(3, min(7, slot * 0.12))
                 self.chart.create_rectangle(
@@ -1242,6 +1405,33 @@ class _CharacterClassDistributionDialog:
         self.chart.create_text(8, top, anchor=tk.W, text=str(max_value), fill=muted, font=("Segoe UI", 7))
         self.chart.create_text(8, base_y, anchor=tk.W, text="0", fill=muted, font=("Segoe UI", 7))
 
+    def _draw_pz1_chart(self,width,height):
+        panel=self.palette['panel'];muted=self.palette['muted'];actual=self.palette['accent'];wanted=self._chart_synthetic_color(panel)
+        rows=self.result.classes;unknown=self.result.summary.get('train_unassigned')
+        current=[row.train_count for row in rows]
+        extra=[self.requested_extra_by_symbol.get(row.symbol,0) for row in rows]
+        maximum=max([*current,*extra,1]);maximum=max(1,int(maximum*1.1))
+        left=42;right=12;top=52;bottom=max(top+30,height-38);plot_h=bottom-top
+        for x,color,label in ((8,actual,'Aktualne'),(145,wanted,'Żądane dodatkowe')):
+            self.chart.create_rectangle(x,12,x+11,23,fill=color,outline='')
+            self.chart.create_text(x+17,18,text=label,anchor='w',fill=muted,font=('Segoe UI',9))
+        if unknown:self.chart.create_text(left,35,text='Aktualny TRAIN: jeszcze nieustalony',anchor='w',fill=muted,font=('Segoe UI',9))
+        for tick in (0,maximum):
+            y=bottom-tick/maximum*plot_h
+            self.chart.create_line(left,y,width-right,y,fill=self._border())
+            self.chart.create_text(left-6,y,text=str(tick),anchor='e',fill=muted,font=('Segoe UI',8))
+        slot=max(1,(width-left-right)/max(1,len(rows)))
+        for i,row in enumerate(rows):
+            center=left+(i+.5)*slot;bar=max(2,slot*.28)
+            if not unknown:
+                y=bottom-current[i]/maximum*plot_h
+                self.chart.create_rectangle(center-bar-1,y,center-1,bottom,fill=actual,outline='')
+            y=bottom-extra[i]/maximum*plot_h
+            self.chart.create_rectangle(center+1,y,center+bar+1,bottom,fill=wanted,outline='')
+            self.chart.create_line(center+1,y,center+bar+1,y,fill=wanted,width=2)
+            self.chart.create_text(center,bottom+13,text=row.symbol,fill=muted,font=('Segoe UI',8))
+            self._chart_bar_slots[row.symbol]=(center-slot/2,center+slot/2,top,bottom,plot_h,float(maximum),0.)
+
     def _diagnostic_count_for_row(self, row) -> int:
         if self.result is not None and str(self.result.diagnostic_split or "") == "train":
             return int(getattr(row, "train_count", 0) or 0)
@@ -1261,7 +1451,7 @@ class _CharacterClassDistributionDialog:
 
     def _can_edit_symbol_extra(self, symbol: str) -> bool:
         row = self._row_for_symbol(symbol)
-        return row is not None and self._diagnostic_count_for_row(row) > 0
+        return row is not None and (getattr(self,'context','')=='pz1_shared' or self._diagnostic_count_for_row(row)>0)
 
     def _announce_zero_symbol_locked(self, symbol: str) -> None:
         symbol = str(symbol or "").strip().upper()
@@ -1297,7 +1487,7 @@ class _CharacterClassDistributionDialog:
         if not selected_symbol:
             self._chart_press = None
             return
-        if selected_current <= 0 or not self._can_edit_symbol_extra(selected_symbol):
+        if not self._can_edit_symbol_extra(selected_symbol):
             self._chart_press = None
             self._announce_zero_symbol_locked(selected_symbol)
             return "break"
@@ -1331,7 +1521,7 @@ class _CharacterClassDistributionDialog:
             if slot is None:
                 return "break"
             _x0, _x1, top, base_y, plot_h, max_value, current_count = slot
-            if float(current_count) <= 0 or not self._can_edit_symbol_extra(symbol):
+            if not self._can_edit_symbol_extra(symbol):
                 self._announce_zero_symbol_locked(symbol)
                 return "break"
             y = max(float(top), min(float(base_y), float(event.y)))
@@ -1370,7 +1560,7 @@ class _CharacterClassDistributionDialog:
         row = self._row_for_symbol(symbol)
         if row is None:
             return
-        if self._diagnostic_count_for_row(row) <= 0:
+        if not self._can_edit_symbol_extra(symbol):
             self._announce_zero_symbol_locked(symbol)
             return
         try:
@@ -1431,11 +1621,16 @@ class _CharacterClassDistributionDialog:
         entry.grid(row=2, column=1, sticky="w", padx=(6, 0))
 
         def accept(_event=None):
-            raw = str(value_var.get() or "").strip().replace(",", ".")
+            raw = str(value_var.get() or "").strip()
             try:
-                value = int(round(float(raw)))
+                if self.context=='pz1_shared':
+                    if not raw.isascii() or not raw.isdecimal():raise ValueError()
+                    value=int(raw)
+                    if value>20000000:raise ValueError()
+                else:value=int(round(float(raw.replace(',','.'))))
             except Exception:
-                value = 0
+                self.status_var.set('Nie zapisano: wpisz nieujemną, całkowitą liczbę wystąpień.')
+                entry.focus_set();return 'break'
             self._set_symbol_extra(symbol, max(0, value))
             try:
                 editor.destroy()
@@ -1497,6 +1692,22 @@ class _CharacterClassDistributionDialog:
             self._fill_summary(self.result)
             self._fill_table(self.result)
             self._draw_chart()
+        if getattr(self,'context','')=='pz1_shared':
+            from .z4_procedural_plan import save_class_goals
+            try:
+                if any(not isinstance(n,int) or isinstance(n,bool) or not 0<=n<=20000000 for n in self.requested_extra_by_symbol.values()):
+                    raise ValueError('Wpisz nieujemne, całkowite liczby wystąpień.')
+                goals={c:n for c,n in self.requested_extra_by_symbol.items() if n>0}
+                if getattr(self,'recipe_goals',None):
+                    self.recipe_goals(goals)
+                else:
+                    save_class_goals(self.host,self._shared_binding,goals)
+            except (ValueError,OSError,RuntimeError,tk.TclError) as exc:
+                self.status_var.set(str(exc));return False
+            self._fill_summary(self.result);self._fill_table(self.result);self._draw_chart()
+            self.status_var.set(f'Zapisano uzupełnianie {len(goals)} klas; żądane dodatkowe wystąpienia: {sum(goals.values())}. Dobór: wg niedoborów.' if goals else
+                                'Zapisano dobór losowy; bez dodatkowych wystąpień.')
+            return True
         self.status_var.set("Liczenie syntetyków dla ustawionego rozkładu...")
         if self.plan_btn is not None:
             self.plan_btn.configure(state=tk.DISABLED)
@@ -1858,7 +2069,8 @@ class _CharacterClassDistributionDialog:
         if not selected:
             return
         try:
-            plan = self._preview_plan or self._build_current_balance_plan()
+            shared=getattr(self,'context','')=='pz1_shared'
+            plan = None if shared else self._preview_plan or self._build_current_balance_plan()
             payload = {
                 "schema": "alpr.mz.character_distribution_export.v2",
                 "created_at": datetime.now().isoformat(timespec="seconds"),
@@ -1869,7 +2081,8 @@ class _CharacterClassDistributionDialog:
                     str(symbol): int(count)
                     for symbol, count in sorted(dict(self.requested_extra_by_symbol).items())
                 },
-                "planned_synthetic_train_images": max(0, int(getattr(plan, "planned_images", 0) or 0)),
+                "goal_mode": "shared_additional_occurrences" if shared else "legacy_real_augmentation",
+                "planned_synthetic_train_images": None if shared else max(0, int(getattr(plan, "planned_images", 0) or 0)),
                 "remaining_deficit_by_symbol": dict(getattr(plan, "predicted_deficit_after", {}) or {}),
                 "distribution": self.result.to_dict(),
                 'real_source_candidates':getattr(self,'real_source_candidates',{}),
@@ -1885,6 +2098,9 @@ class _CharacterClassDistributionDialog:
         self.status_var.set(f"Zapisano rozkład: {output}")
 
     def _dataset_label(self) -> str:
+        if self.dataset_root is None:
+            frozen=getattr(self.host,'_pz1_protocol_state',{}).get('evaluation',{}).get('reuse_from')
+            return 'Całkowicie proceduralny dataset · '+('zapisany TRAIN z '+Path(frozen).name if frozen else 'brak obrazów TRAIN przed generowaniem')
         try:
             counts = self.host._get_dataset_split_image_counts(self.dataset_root)
         except Exception:
@@ -2001,6 +2217,7 @@ def _symbols(values) -> str:
 
 
 def _layout_label(layout: str) -> str:
+    if layout=='synthetic_plan':return 'TRAIN syntetyczny; ocena poza histogramem'
     if layout == "split":
         return "train / val / test"
     if layout == "flat":

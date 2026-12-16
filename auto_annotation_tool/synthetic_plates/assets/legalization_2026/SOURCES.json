@@ -1,0 +1,23 @@
+{
+  "model": "pl_legalization_2026_v1",
+  "source_url": "https://eli.gov.pl/api/acts/DU/2026/1387/text/O/D20261387.pdf",
+  "source_sha256": "27598ba54e1a3e4b56de7418b16e345f4d0450561aa541859b47f27673f6db84",
+  "annex": "figure 1, parts A/B, page 5",
+  "foil_mm": [
+    18,
+    30
+  ],
+  "clear_film_mm": [
+    22,
+    34
+  ],
+  "number_height_mm": 2.5,
+  "number_colour": "dark navy",
+  "origin": "Local rasterization of statutory text, numbering alphabet and stylized RP; procedural optical lines",
+  "font": "Arial / Arial Bold Italic, system font rendered to masks; no font binary distributed",
+  "optics": "Approximate angular diffraction; statutory document describes changing patterns, not measured BRDF",
+  "images": {
+    "numbering.png": "ad3fda82c0d3afd055677cc21b3d9c8ce25dce17ff6a30d856c85d581bedebaf",
+    "pattern.png": "76bc568a56e4609252a98cb4c20eba17e9b94969b3cf835c22ddc3e0a350e61d"
+  }
+}

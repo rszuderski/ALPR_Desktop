@@ -36,7 +36,8 @@ def test_browser_exposes_split_counts_preview_and_selection():
 def test_browser_has_filter_and_no_raw_folder_picker_as_primary_action():
     source = read("auto_annotation_tool/gui/z4_dataset_builder.py")
     assert 'text="Filtr:"' in source
-    assert 'text="Wybierz dataset"' in source
+    from auto_annotation_tool.gui.z4_pz1_copy import MT_BROWSER
+    assert MT_BROWSER['choose_ready']=='Wybierz dataset'
     panel = read("auto_annotation_tool/gui/z4_dataset_panels.py")
     start = panel.index("self.btn_pick_creator_ready_dataset = ttk.Button")
     end = panel.index("self.btn_pick_creator_ready_dataset.pack", start)

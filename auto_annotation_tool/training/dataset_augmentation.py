@@ -8,8 +8,11 @@ annotated object; clipping, reflections and degenerate projections are rejected.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
+from functools import lru_cache
 import hashlib
 import importlib
 import importlib.util
@@ -24,11 +27,12 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+from ..desktop_device import cuda_device, cuda_allowed
 from ..config import CONFIG, CV2_AVAILABLE, YAML_AVAILABLE, cv2, logger, np, yaml, get_torch_module, is_cuda_available
 from ..utils import safe_load_yaml
 from .train_composition import normalize_policy as _normalize_train_composition
 from .augmentation_ranges import (
-    GROUP_LABELS, SPEC_BY_KEY, LEGACY_SPEC_BY_KEY, TYPED_RANGE_SCHEMA, is_range_config, normalize_range_config, sample_explicit_ranges, sampling_receipt,
+    GROUP_LABELS, _spec_by_key, LEGACY_SPEC_BY_KEY, TYPED_RANGE_SCHEMA, is_range_config, normalize_range_config, sample_explicit_ranges, sampling_receipt,
 )
 
 
@@ -617,7 +621,8 @@ def normalize_manual_randomness_config(value: object, target: str | None = None)
 def describe_manual_randomness_config(value: object, target: str | None = None) -> dict:
     normalized = normalize_manual_randomness_config(value, target)
     if is_range_config(normalized):
-        registry=SPEC_BY_KEY if normalized['schema']==TYPED_RANGE_SCHEMA else LEGACY_SPEC_BY_KEY
+        registry = ({key: _spec_by_key(key) for key in normalized["overrides"]}
+                    if normalized["schema"] == TYPED_RANGE_SCHEMA else LEGACY_SPEC_BY_KEY)
         summary = describe_manual_randomness_config(normalized.get('inherited',normalized.get('legacy',{})), normalized["target"])
         overridden = {field for key in normalized["overrides"] for field in registry[key].fields}
         for group in summary["groups"]:
@@ -906,6 +911,16 @@ def describe_augmentation_components(profile: "AugmentationProfile") -> dict:
         component(7, "illumination", "Światło", "Noc, światło bazowe, reflektory, odbicia wtórne i przesłonięcia światła.", illumination_controls),
         component(8, "sensor", "Kamera i optyka", "Utrata informacji: blur, szum, poświata, glare i artefakty optyczne.", sensor_controls),
     ]
+    if hasattr(profile,'frame_version'):
+        from .mt_scene_profile import PARAMETERS
+        components = [item for item in components if item["id"] not in ("relief","material","dirt")]
+        for group,label in (('atmosphere','Atmosfera'),('precipitation','Opady'),('glass','Szyba'),
+                            ('optics','Optyka'),('sensor','Ruch kamery')):
+            if group=='glass' and not profile.mt_glass_enabled:
+                continue
+            names = [s.label for s in PARAMETERS if s.group==group and s.primary and getattr(profile,s.key)]
+            if names:
+                components.append(component(0,'mt_'+group,label,'MT',names))
     for order, item in enumerate(components, start=1):
         item["order"] = order
     active_count = sum(1 for item in components if item.get("active"))
@@ -1334,8 +1349,33 @@ def augmentation_profile_from_mapping(
     raw_profile = payload.get("profile") if isinstance(payload.get("profile"), dict) else payload
     source_profile = (base or AugmentationProfile(task_target=target or "")).normalized()
     data = asdict(source_profile)
-    for key in AugmentationProfile.__dataclass_fields__:
-        if key in raw_profile:
+    profile_type = AugmentationProfile
+    if hasattr(source_profile, "frame_version"):
+        data = {k:v for k,v in data.items() if k in AugmentationProfile.__dataclass_fields__}
+    if "frame_version" in raw_profile:
+        from .mt_scene_profile import FrameProfile
+        if (target and _normalize_task_target_value(target) != "plate") or "scene_version" in raw_profile:
+            raise ValueError("Niezgodny profil efektów MT.")
+        profile_type = FrameProfile
+        data = {k:v for k,v in data.items() if k in AugmentationProfile.__dataclass_fields__}
+        data["task_target"] = "plate"
+        if raw_profile.get('frame_version')=='mt_frame_v1' and 'mt_glass_shape' not in raw_profile:
+            data.update(mt_glass_shape='flat',mt_glass_tilt=0.,mt_glass_curve=0.)
+    elif "scene_version" in raw_profile:
+        from .plate_scene_profile import PlateSceneProfile, UNIFIED, retired_fields
+        if raw_profile["scene_version"] in UNIFIED:
+            retired = retired_fields(raw_profile["scene_version"])
+            defaults = AugmentationProfile(task_target="char")
+            forbidden = {k for k in retired.intersection(raw_profile)
+                         if raw_profile[k] != getattr(defaults, k)}
+            if forbidden:
+                raise ValueError("Niezgodne ustawienia profilu · " + ", ".join(sorted(forbidden)))
+            data = {k: v for k, v in data.items() if k not in retired}
+        profile_type = PlateSceneProfile
+    elif hasattr(source_profile, "scene_version"):
+        data = {k:v for k,v in data.items() if k in AugmentationProfile.__dataclass_fields__}
+    for key in profile_type.__dataclass_fields__:
+        if key in raw_profile and key != "mt_presets":
             data[key] = raw_profile[key]
     if 'mz_work_area_mode' not in raw_profile:
         data['mz_work_area_mode'] = 'original'
@@ -1346,7 +1386,13 @@ def augmentation_profile_from_mapping(
         data["task_target"] = _normalize_task_target_value(target)
     if "manual_randomness" not in data and isinstance(payload.get("manual_randomness"), dict):
         data["manual_randomness"] = payload["manual_randomness"]
-    return AugmentationProfile(**data).normalized()
+    result = profile_type(**data).normalized()
+    if hasattr(result, "scene_version"):
+        from .plate_scene_profile import conflicts, unified
+        issues = conflicts(result, result.scene_version) if unified(result) else {}
+        if issues:
+            raise ValueError("Niezgodne ustawienia profilu · " + ", ".join(issues.values()))
+    return result
 
 
 def is_albumentations_available() -> bool:
@@ -1987,7 +2033,40 @@ def _scene_headlight_field(profile: AugmentationProfile, index: int, height: int
         return None
 
 
+_PHASE_LIGHTS = ContextVar("procedural_phase_lights", default=None)
+
+
+@contextmanager
+def procedural_lighting(enabled):
+    """Reuse lighting only between native subpixel passes of one v4 image."""
+    token = _PHASE_LIGHTS.set({} if enabled else None)
+    try:
+        yield
+    finally:
+        _PHASE_LIGHTS.reset(token)
+
+
 def _combined_scene_headlight_fields(profile: AugmentationProfile, height: int, width: int, *, arrays=None) -> dict | None:
+    cache = _PHASE_LIGHTS.get()
+    if cache is not None and not _has_active_traffic_headlight(profile):
+        return None
+    mt = _profile_task_target(profile)=='plate'
+    if cache is None or (not mt and (arrays is not None or height*width > 65536)) or height*width>1_048_576:
+        return _compute_scene_headlights(profile, height, width, arrays=arrays)
+    # The emitter maps depend on the lamp, the reference plane, camera and
+    # native size, not glyph coverage or the receiving subpixel. No GPU
+    # objects or mutable per-phase fields survive this operation.
+    key = (height, width, bool(arrays is not None and arrays.cuda), tuple((name, value) for name, value in vars(profile).items()
+                                if name.startswith(("traffic_headlight", "scene_", "night_light"))
+                                or name in ("task_target", "plate_reflect_curve_strength")))
+    if key not in cache:
+        if len(cache) >= 2:
+            cache.clear()
+        cache[key] = _compute_scene_headlights(profile, height, width,arrays=arrays)
+    return cache[key]
+
+
+def _compute_scene_headlights(profile, height, width, *, arrays=None):
     if np is None or height <= 1 or width <= 1:
         return None
     from .augmentation_compute import NumpyArrays
@@ -2051,35 +2130,37 @@ def _combined_scene_headlight_fields(profile: AugmentationProfile, height: int, 
         return None
 
 
-def _average_scene_light_direction(scene: dict | None) -> tuple[float, float, float] | None:
+def _average_scene_light_direction(scene: dict | None, *, arrays=None) -> tuple[float, float, float] | None:
     """Return weighted XY light travel direction from a scene light field."""
     if np is None or not scene:
         return None
     try:
-        field = np.clip(np.asarray(scene.get("field"), dtype="float32"), 0.0, 1.0)
-        hotspot = np.clip(np.asarray(scene.get("hotspot"), dtype="float32"), 0.0, 1.0)
-        ray_x = np.asarray(scene.get("ray_x"), dtype="float32")
-        ray_y = np.asarray(scene.get("ray_y"), dtype="float32")
+        from .augmentation_compute import NumpyArrays
+        xp=arrays or NumpyArrays()
+        field = xp.clip(xp.asarray(scene.get("field"), dtype="float32"), 0.0, 1.0)
+        hotspot = xp.clip(xp.asarray(scene.get("hotspot"), dtype="float32"), 0.0, 1.0)
+        ray_x = xp.asarray(scene.get("ray_x"), dtype="float32")
+        ray_y = xp.asarray(scene.get("ray_y"), dtype="float32")
         if field.shape != ray_x.shape or field.shape != ray_y.shape:
             return None
-        weight = np.clip(field + hotspot * 0.65, 0.0, 1.0)
-        weight_sum = float(np.sum(weight) or 0.0)
+        weight = xp.clip(field + hotspot * 0.65, 0.0, 1.0)
+        weight_sum = float(weight.sum())
         if weight_sum <= 0.0001:
             return None
-        direction_x = float(np.sum(ray_x * weight) / weight_sum)
-        direction_y = float(np.sum(ray_y * weight) / weight_sum)
+        direction_x = float((ray_x * weight).sum() / weight_sum)
+        direction_y = float((ray_y * weight).sum() / weight_sum)
         length = math.hypot(direction_x, direction_y)
         if length <= 0.0001:
             return None
-        strength = max(float(np.max(field) or 0.0), float(np.max(hotspot) or 0.0))
+        strength = max(float(field.max()), float(hotspot.max()))
         return direction_x / length, direction_y / length, max(0.0, min(1.0, strength))
     except Exception:
         return None
 
 
-def _scene_or_fallback_light_direction(profile: AugmentationProfile, height: int, width: int) -> tuple[float, float, float]:
-    scene = _combined_scene_headlight_fields(profile, height, width)
-    averaged = _average_scene_light_direction(scene)
+def _scene_or_fallback_light_direction(profile: AugmentationProfile, height: int, width: int, *, arrays=None) -> tuple[float, float, float]:
+    scene = _combined_scene_headlight_fields(profile, height, width,arrays=arrays)
+    averaged = _average_scene_light_direction(scene,arrays=arrays)
     if averaged is not None:
         return averaged
     angle = math.radians(_effective_light_angle_degrees(profile))
@@ -2094,6 +2175,21 @@ def _scene_or_fallback_light_direction(profile: AugmentationProfile, height: int
 
 
 def _active_relief_light_context(profile: AugmentationProfile, height: int, width: int) -> dict | None:
+    cache = _PHASE_LIGHTS.get()
+    if cache is None or height*width > 65536:
+        return _relief_emitters(profile, height, width)
+    # One immutable profile per phase stack. Avoid retaining sessions or fields
+    # across images, including changes in camera, lamp colour and source height.
+    key = (height, width, profile)
+    saved = cache.get("emitters")
+    if saved is not None and saved[0] == key:
+        return saved[1]
+    value = _relief_emitters(profile, height, width)
+    cache["emitters"] = (key, value)
+    return value
+
+
+def _relief_emitters(profile, height, width):
     """Return explicit lighting for material relief, or None when relief is only geometry."""
     if np is None:
         return None
@@ -2732,6 +2828,15 @@ def _build_symbol_contour_height_map(image, sensitivity: float = 0.55) -> object
         return None
 
 
+def _smooth_closed_curve(points):
+    """Five-point stencil in the original summation order, with wrapped ends."""
+    for _ in range(2 if len(points) < 64 else 3):
+        ring = np.concatenate((points[-2:], points, points[:2]))
+        points = (points * .46 + ring[1:-3] * .24 + ring[3:-1] * .24
+                  + ring[:-4] * .03 + ring[4:] * .03)
+    return points
+
+
 def _build_smooth_symbol_contour_edge_mask(height_map) -> object:
     """Return a curve-smoothed contour mask for raised symbol shadows."""
     if np is None or cv2 is None or height_map is None:
@@ -2815,15 +2920,7 @@ def _build_smooth_symbol_contour_edge_mask(height_map) -> object:
             if len(points) >= 7:
                 # A few closed-curve averaging passes remove pixel stairs but
                 # preserve the glyph contour better than a heavy polygon fit.
-                passes = 2 if len(points) < 64 else 3
-                for _pass in range(passes):
-                    points = (
-                        points * 0.46
-                        + np.roll(points, 1, axis=0) * 0.24
-                        + np.roll(points, -1, axis=0) * 0.24
-                        + np.roll(points, 2, axis=0) * 0.03
-                        + np.roll(points, -2, axis=0) * 0.03
-                    )
+                points = _smooth_closed_curve(points)
             points = np.round(points).astype("int32").reshape(-1, 1, 2)
             cv2.polylines(canvas, [points], True, 255, thickness=thickness, lineType=cv2.LINE_AA)
 
@@ -2944,6 +3041,25 @@ def _build_enclosed_symbol_hole_mask(binary_mask) -> object:
         return None
 
 
+def _formed_symbol_profile(solid_symbol, solid_u8, inside_distance, outside_distance,
+                           profile_radius, relief_curve):
+    """Same continuous Bézier crown and outer shoulder for a segmented or vector glyph."""
+    inside_ratio = np.clip(inside_distance / max(0.001, profile_radius), 0.0, 1.0)
+    outside_ratio = np.clip(outside_distance / max(0.001, profile_radius * 0.72), 0.0, 1.0)
+    inside_cap = _relief_profile_height_from_center_ratio(inside_ratio, relief_curve)
+    inside_cap = np.where(solid_u8 > 0, inside_cap, 0.0).astype("float32")
+    outside_bevel = (0.5 + 0.5 * np.cos(outside_ratio * math.pi)).astype("float32")
+    outside_bevel = np.where((solid_u8 <= 0) & (outside_distance <= profile_radius * 0.72), outside_bevel * 0.12, 0.0)
+    rounded_cap = np.clip(np.maximum(inside_cap, outside_bevel), 0.0, 1.0)
+    rounded_cap = np.maximum(rounded_cap, np.clip(solid_symbol, 0.0, 1.0) * 0.06)
+    rounded_cap = cv2.GaussianBlur(
+        rounded_cap, (0, 0), sigmaX=0.24 + 0.08 * profile_radius, sigmaY=0.24 + 0.08 * profile_radius)
+    peak = float(rounded_cap.max() or 0.0)
+    if peak <= 0.001:
+        return None
+    return np.clip(rounded_cap / peak, 0.0, 1.0)
+
+
 def _build_contour_profile_surface(height_map, profile: AugmentationProfile | None = None) -> dict:
     """Build a rounded relief profile orthogonal to the smoothed glyph contour."""
     if np is None or cv2 is None or height_map is None:
@@ -2991,8 +3107,6 @@ def _build_contour_profile_surface(height_map, profile: AugmentationProfile | No
                 mesh_square_cap,
             ),
         )
-        inside_ratio = np.clip(inside_distance / max(0.001, profile_radius), 0.0, 1.0)
-        outside_ratio = np.clip(outside_distance / max(0.001, profile_radius * 0.72), 0.0, 1.0)
         relief_curve = relief_profile_curve_for_preset(
             getattr(profile, "relief_profile_preset", DEFAULT_RELIEF_PROFILE_PRESET) if profile is not None else DEFAULT_RELIEF_PROFILE_PRESET,
             getattr(profile, "relief_profile_curve", DEFAULT_RELIEF_PROFILE_CURVE) if profile is not None else DEFAULT_RELIEF_PROFILE_CURVE,
@@ -3001,22 +3115,10 @@ def _build_contour_profile_surface(height_map, profile: AugmentationProfile | No
         # Build one solid raised glyph, not two ridges following both stroke
         # edges. This removes the "double tunnel" cross-section that made
         # letters look concave under directional light.
-        inside_cap = _relief_profile_height_from_center_ratio(inside_ratio, relief_curve)
-        inside_cap = np.where(solid_u8 > 0, inside_cap, 0.0).astype("float32")
-        outside_bevel = (0.5 + 0.5 * np.cos(outside_ratio * math.pi)).astype("float32")
-        outside_bevel = np.where((solid_u8 <= 0) & (outside_distance <= profile_radius * 0.72), outside_bevel * 0.12, 0.0)
-        rounded_cap = np.clip(np.maximum(inside_cap, outside_bevel), 0.0, 1.0)
-        rounded_cap = np.maximum(rounded_cap, np.clip(solid_symbol, 0.0, 1.0) * 0.06)
-        rounded_cap = cv2.GaussianBlur(
-            rounded_cap,
-            (0, 0),
-            sigmaX=0.24 + 0.08 * profile_radius,
-            sigmaY=0.24 + 0.08 * profile_radius,
-        )
-        peak = float(rounded_cap.max() or 0.0)
-        if peak <= 0.001:
+        rounded_cap = _formed_symbol_profile(solid_symbol, solid_u8, inside_distance, outside_distance,
+                                             profile_radius, relief_curve)
+        if rounded_cap is None:
             return {}
-        rounded_cap = np.clip(rounded_cap / peak, 0.0, 1.0)
 
         grad_x = cv2.Sobel(rounded_cap, cv2.CV_32F, 1, 0, ksize=3)
         grad_y = cv2.Sobel(rounded_cap, cv2.CV_32F, 0, 1, ksize=3)
@@ -3098,15 +3200,7 @@ def _build_directional_symbol_shadow_edge_mask(height_map, light_x: float, light
                 continue
             points = contour.reshape(-1, 2).astype("float32")
             if len(points) >= 7:
-                passes = 2 if len(points) < 64 else 3
-                for _pass in range(passes):
-                    points = (
-                        points * 0.46
-                        + np.roll(points, 1, axis=0) * 0.24
-                        + np.roll(points, -1, axis=0) * 0.24
-                        + np.roll(points, 2, axis=0) * 0.03
-                        + np.roll(points, -2, axis=0) * 0.03
-                    )
+                points = _smooth_closed_curve(points)
             points = np.round(points).astype("int32").reshape(-1, 1, 2)
             cv2.fillPoly(filled, [points], 255, lineType=cv2.LINE_AA)
 
@@ -3228,6 +3322,7 @@ def _build_contour_blanket_surface(
     relief_mask=None,
     include_water: bool = True,
     base_surface: dict | None = None,
+    normals_only: bool = False,
 ) -> dict:
     """Build the shared 2.5D "blanket" laid over symbols and plate edges.
 
@@ -3258,13 +3353,15 @@ def _build_contour_blanket_surface(
 
         grad_x = cv2.Sobel(relief_base, cv2.CV_32F, 1, 0, ksize=3)
         grad_y = cv2.Sobel(relief_base, cv2.CV_32F, 0, 1, ksize=3)
-        lower_symbol_edge = np.clip(-grad_y, 0.0, None)
-        lower_edge_scale = float(np.percentile(lower_symbol_edge, 98.5) or 0.0)
-        if lower_edge_scale > 0.0001:
-            lower_symbol_edge = np.clip(lower_symbol_edge / lower_edge_scale, 0.0, 1.0)
-        else:
-            lower_symbol_edge = np.clip(lower_symbol_edge, 0.0, 1.0)
-        lower_symbol_edge = cv2.GaussianBlur(lower_symbol_edge.astype("float32"), (0, 0), sigmaX=0.56, sigmaY=0.94)
+        normals_only = normals_only and not include_water
+        if not normals_only:
+            lower_symbol_edge = np.clip(-grad_y, 0.0, None)
+            lower_edge_scale = float(np.percentile(lower_symbol_edge, 98.5) or 0.0)
+            if lower_edge_scale > 0.0001:
+                lower_symbol_edge = np.clip(lower_symbol_edge / lower_edge_scale, 0.0, 1.0)
+            else:
+                lower_symbol_edge = np.clip(lower_symbol_edge, 0.0, 1.0)
+            lower_symbol_edge = cv2.GaussianBlur(lower_symbol_edge.astype("float32"), (0, 0), sigmaX=0.56, sigmaY=0.94)
 
         contour_edge = np.clip(np.abs(grad_x) + np.abs(grad_y), 0.0, 1.0)
         edge_scale = float(np.percentile(contour_edge, 99.0) or 0.0)
@@ -3298,96 +3395,98 @@ def _build_contour_blanket_surface(
         contour_response = max(0.0, min(1.0, float(getattr(profile, "water_film_contour_response", 0.55) if getattr(profile, "water_film_contour_response", None) is not None else 0.55)))
         relief_strength = max(0.0, min(3.0, float(getattr(profile, "dark_relief_strength", 0.0) or 0.0)))
 
-        contour_pool = cv2.GaussianBlur(
-            np.clip(relief_base * 0.62 + contour_edge * 1.18, 0.0, 1.0),
-            (0, 0),
-            sigmaX=1.0 + 1.8 * contour_response,
-            sigmaY=1.0 + 1.8 * contour_response,
-        )
-
-        yy, xx = np.mgrid[0:height, 0:width].astype("float32")
-        nx = xx / max(1.0, float(width - 1))
-        ny = yy / max(1.0, float(height - 1))
-        norm_y_metric = max(0.001, float(height) / max(1.0, float(width)))
-        bottom_band = np.clip((ny - 0.68) / 0.32, 0.0, 1.0)
-        bottom_band = bottom_band * bottom_band * (3.0 - 2.0 * bottom_band)
-        bottom_edge_pool = np.exp(-((1.0 - ny) ** 2) / (2.0 * (0.055 + 0.030 * unevenness) ** 2)).astype("float32")
-        corner_sigma_x = 0.12 + 0.045 * unevenness
-        corner_sigma_y = 0.16 + 0.055 * unevenness
-        left_corner_pool = np.exp(
-            -(
-                ((nx - 0.055) ** 2) / (2.0 * corner_sigma_x * corner_sigma_x)
-                + ((ny - 0.935) ** 2) / (2.0 * corner_sigma_y * corner_sigma_y)
-            )
-        ).astype("float32")
-        right_corner_pool = np.exp(
-            -(
-                ((nx - 0.945) ** 2) / (2.0 * corner_sigma_x * corner_sigma_x)
-                + ((ny - 0.935) ** 2) / (2.0 * corner_sigma_y * corner_sigma_y)
-            )
-        ).astype("float32")
-        drip_shift = max(1, int(round(float(height) * (0.020 + 0.035 * max(water_strength, 0.12)))))
-        lower_edge_pool = cv2.warpAffine(
-            lower_symbol_edge,
-            np.float32([[1, 0, 0], [0, 1, drip_shift]]),
-            (width, height),
-            flags=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=0,
-        )
-        lower_edge_pool = cv2.GaussianBlur(
-            np.maximum(lower_symbol_edge * 0.72, lower_edge_pool),
-            (0, 0),
-            sigmaX=0.65 + 1.35 * unevenness,
-            sigmaY=1.20 + 2.40 * unevenness,
-        )
-        water_accumulation = np.clip(
-            lower_edge_pool * bottom_band * contour_response * (0.58 + 0.78 * max(water_strength, 0.18))
-            + bottom_edge_pool * (0.18 + 0.54 * max(water_strength, 0.18))
-            + np.maximum(left_corner_pool, right_corner_pool) * (0.36 + 0.82 * max(water_strength, 0.18)),
-            0.0,
-            1.0,
-        )
-        water_accumulation = cv2.GaussianBlur(
-            water_accumulation.astype("float32"),
-            (0, 0),
-            sigmaX=0.80 + 1.40 * unevenness,
-            sigmaY=0.92 + 1.80 * unevenness,
-        )
-
-        if water_strength > 0.001:
-            noise_h = max(4, min(42, height // 10 or 4))
-            noise_w = max(4, min(84, width // 10 or 4))
-            local_rng = rng or random.Random(int(getattr(profile, "seed", 42) or 42) + 557)
-            noise = np.array(
-                [[_rng_float(local_rng, 0.0, 1.0) for _x in range(noise_w)] for _y in range(noise_h)],
-                dtype="float32",
-            )
-            noise = cv2.resize(noise, (width, height), interpolation=cv2.INTER_CUBIC)
-            noise = cv2.GaussianBlur(
-                noise,
+        # The dry relief pass reads only height and normals, never water maps.
+        if not normals_only:
+            contour_pool = cv2.GaussianBlur(
+                np.clip(relief_base * 0.62 + contour_edge * 1.18, 0.0, 1.0),
                 (0, 0),
-                sigmaX=max(1.0, min(width, height) * (0.012 + 0.030 * unevenness)),
-                sigmaY=max(1.0, min(width, height) * (0.010 + 0.026 * unevenness)),
+                sigmaX=1.0 + 1.8 * contour_response,
+                sigmaY=1.0 + 1.8 * contour_response,
             )
-            noise_range = float(noise.max() - noise.min())
-            if noise_range > 0.0001:
-                noise = (noise - float(noise.min())) / noise_range
-        else:
-            noise = np.zeros((height, width), dtype="float32")
 
-        flow_bias = np.clip(0.18 + ny * 0.54 + np.sin((nx * 1.7 + ny * 0.35) * math.tau) * 0.035, 0.0, 1.0)
-        film = np.clip(
-            0.34
-            + noise * (0.32 + 0.42 * unevenness)
-            + flow_bias * (0.12 + 0.20 * max(water_strength, 0.12))
-            + contour_pool * contour_response * (0.18 + 0.42 * max(water_strength, 0.12))
-            + water_accumulation * (0.24 + 0.48 * max(water_strength, 0.12)),
-            0.0,
-            1.0,
-        )
-        film = cv2.GaussianBlur(film.astype("float32"), (0, 0), sigmaX=0.65 + 1.6 * unevenness, sigmaY=0.65 + 1.6 * unevenness)
-        water_mask = np.clip((film + water_accumulation * (0.18 + 0.44 * water_strength)) * water_strength, 0.0, 1.0)
+            yy, xx = np.mgrid[0:height, 0:width].astype("float32")
+            nx = xx / max(1.0, float(width - 1))
+            ny = yy / max(1.0, float(height - 1))
+            norm_y_metric = max(0.001, float(height) / max(1.0, float(width)))
+            bottom_band = np.clip((ny - 0.68) / 0.32, 0.0, 1.0)
+            bottom_band = bottom_band * bottom_band * (3.0 - 2.0 * bottom_band)
+            bottom_edge_pool = np.exp(-((1.0 - ny) ** 2) / (2.0 * (0.055 + 0.030 * unevenness) ** 2)).astype("float32")
+            corner_sigma_x = 0.12 + 0.045 * unevenness
+            corner_sigma_y = 0.16 + 0.055 * unevenness
+            left_corner_pool = np.exp(
+                -(
+                    ((nx - 0.055) ** 2) / (2.0 * corner_sigma_x * corner_sigma_x)
+                    + ((ny - 0.935) ** 2) / (2.0 * corner_sigma_y * corner_sigma_y)
+                )
+            ).astype("float32")
+            right_corner_pool = np.exp(
+                -(
+                    ((nx - 0.945) ** 2) / (2.0 * corner_sigma_x * corner_sigma_x)
+                    + ((ny - 0.935) ** 2) / (2.0 * corner_sigma_y * corner_sigma_y)
+                )
+            ).astype("float32")
+            drip_shift = max(1, int(round(float(height) * (0.020 + 0.035 * max(water_strength, 0.12)))))
+            lower_edge_pool = cv2.warpAffine(
+                lower_symbol_edge,
+                np.float32([[1, 0, 0], [0, 1, drip_shift]]),
+                (width, height),
+                flags=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_CONSTANT,
+                borderValue=0,
+            )
+            lower_edge_pool = cv2.GaussianBlur(
+                np.maximum(lower_symbol_edge * 0.72, lower_edge_pool),
+                (0, 0),
+                sigmaX=0.65 + 1.35 * unevenness,
+                sigmaY=1.20 + 2.40 * unevenness,
+            )
+            water_accumulation = np.clip(
+                lower_edge_pool * bottom_band * contour_response * (0.58 + 0.78 * max(water_strength, 0.18))
+                + bottom_edge_pool * (0.18 + 0.54 * max(water_strength, 0.18))
+                + np.maximum(left_corner_pool, right_corner_pool) * (0.36 + 0.82 * max(water_strength, 0.18)),
+                0.0,
+                1.0,
+            )
+            water_accumulation = cv2.GaussianBlur(
+                water_accumulation.astype("float32"),
+                (0, 0),
+                sigmaX=0.80 + 1.40 * unevenness,
+                sigmaY=0.92 + 1.80 * unevenness,
+            )
+
+            if water_strength > 0.001:
+                noise_h = max(4, min(42, height // 10 or 4))
+                noise_w = max(4, min(84, width // 10 or 4))
+                local_rng = rng or random.Random(int(getattr(profile, "seed", 42) or 42) + 557)
+                noise = np.array(
+                    [[_rng_float(local_rng, 0.0, 1.0) for _x in range(noise_w)] for _y in range(noise_h)],
+                    dtype="float32",
+                )
+                noise = cv2.resize(noise, (width, height), interpolation=cv2.INTER_CUBIC)
+                noise = cv2.GaussianBlur(
+                    noise,
+                    (0, 0),
+                    sigmaX=max(1.0, min(width, height) * (0.012 + 0.030 * unevenness)),
+                    sigmaY=max(1.0, min(width, height) * (0.010 + 0.026 * unevenness)),
+                )
+                noise_range = float(noise.max() - noise.min())
+                if noise_range > 0.0001:
+                    noise = (noise - float(noise.min())) / noise_range
+            else:
+                noise = np.zeros((height, width), dtype="float32")
+
+            flow_bias = np.clip(0.18 + ny * 0.54 + np.sin((nx * 1.7 + ny * 0.35) * math.tau) * 0.035, 0.0, 1.0)
+            film = np.clip(
+                0.34
+                + noise * (0.32 + 0.42 * unevenness)
+                + flow_bias * (0.12 + 0.20 * max(water_strength, 0.12))
+                + contour_pool * contour_response * (0.18 + 0.42 * max(water_strength, 0.12))
+                + water_accumulation * (0.24 + 0.48 * max(water_strength, 0.12)),
+                0.0,
+                1.0,
+            )
+            film = cv2.GaussianBlur(film.astype("float32"), (0, 0), sigmaX=0.65 + 1.6 * unevenness, sigmaY=0.65 + 1.6 * unevenness)
+            water_mask = np.clip((film + water_accumulation * (0.18 + 0.44 * water_strength)) * water_strength, 0.0, 1.0)
 
         if contour_profile_height is not None:
             dry_relief_height = np.clip(
@@ -3462,6 +3561,9 @@ def _build_contour_blanket_surface(
             except Exception:
                 plate_z = None
                 plate_normal_z = None
+        if normals_only:
+            return dict(height=blanket_height, normal_x=normal_x, normal_y=normal_y,
+                        normal_energy=normal_energy)
         return {
             "symbol_height": symbol_height.astype("float32", copy=False),
             "relief_base": relief_base.astype("float32", copy=False),
@@ -3831,7 +3933,7 @@ def _apply_manual_randomness_config(base: AugmentationProfile, jittered: Augment
     return replace(base, **updates).normalized()
 
 
-def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Random, *, source_size=None, receipt=None) -> AugmentationProfile:
+def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Random, *, source_size=None, receipt=None,source_layout=None) -> AugmentationProfile:
     """Return a per-sample variation around the user profile.
 
     The profile set in the modal is treated as the expected value. Dataset
@@ -3842,14 +3944,25 @@ def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Rando
     randomness_mode = normalize_augmentation_randomness_mode(getattr(base, "randomness_mode", "realistic"))
     if randomness_mode == "fixed":
         return base
+    # In v4 conditional lighting/noise draws cannot advance camera, mesh or
+    # typed-range sampling. Keep the historical stream and envelope probes.
+    root_seed = None
+    if hasattr(base, "scene_version") and type(rng) is random.Random:
+        from .plate_scene_profile import physical_ink
+        if physical_ink(base):
+            root_seed = rng.getrandbits(128)
+
+    def stream(key):
+        return rng if root_seed is None else random.Random(f"{root_seed}:{key}")
+
     if randomness_mode == "manual" and is_range_config(base.manual_randomness):
         config = base.manual_randomness
         # Preserve the exact legacy RNG sequence for all untouched fields.
         if config.get('schema')==TYPED_RANGE_SCHEMA:
             legacy_base=replace(base,randomness_mode=config['base_mode'],manual_randomness=config['inherited'])
         else:legacy_base = replace(base, manual_randomness=config["legacy"])
-        legacy_sample = _jitter_augmentation_profile(legacy_base, rng, source_size=source_size)
-        return sample_explicit_ranges(base, legacy_sample, config, rng.getrandbits(64), source_size,receipt)
+        legacy_sample = _jitter_augmentation_profile(legacy_base, rng, source_size=source_size,source_layout=source_layout)
+        return sample_explicit_ranges(base, legacy_sample, config, stream("ranges").getrandbits(64), source_size,receipt,source_layout)
     effective_randomness_mode = "realistic" if randomness_mode == "manual" else randomness_mode
     rain_min, rain_max = _jitter_range_pair(
         base.rain_drop_size_min,
@@ -3890,7 +4003,7 @@ def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Rando
 
     jittered = replace(
         base,
-        rotation_limit=_jitter_float(base.rotation_limit, rng, minimum=-15.0, maximum=15.0, sigma_abs=1.25, sigma_ratio=0.06, max_delta_abs=3.0, max_delta_ratio=0.16),
+        rotation_limit=_jitter_float(base.rotation_limit, stream("rotation"), minimum=-15.0, maximum=15.0, sigma_abs=1.25, sigma_ratio=0.06, max_delta_abs=3.0, max_delta_ratio=0.16),
         translate_limit=_jitter_float(base.translate_limit, rng, minimum=0.0, maximum=0.03, sigma_abs=0.0015, sigma_ratio=0.10, max_delta_abs=0.004, max_delta_ratio=0.20),
         scale_limit=_jitter_float(base.scale_limit, rng, minimum=0.0, maximum=0.08, sigma_abs=0.003, sigma_ratio=0.10, max_delta_abs=0.010, max_delta_ratio=0.20),
         brightness_limit=_jitter_float(base.brightness_limit, rng, minimum=0.0, maximum=0.25, sigma_abs=0.010, sigma_ratio=0.08, max_delta_abs=0.025, max_delta_ratio=0.16),
@@ -3924,7 +4037,7 @@ def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Rando
         scene_plate_height=0.24,
         scene_camera_x=0.0,
         scene_camera_y=0.0,
-        scene_camera_z=_jitter_float(base.scene_camera_z, rng, minimum=0.35, maximum=4.0, sigma_abs=0.035, sigma_ratio=0.020, max_delta_abs=0.100, max_delta_ratio=0.050, zero_stays_zero=False),
+        scene_camera_z=_jitter_float(base.scene_camera_z, stream("distance"), minimum=0.35, maximum=4.0, sigma_abs=0.035, sigma_ratio=0.020, max_delta_abs=0.100, max_delta_ratio=0.050, zero_stays_zero=False),
         scene_camera_target_x=0.0,
         scene_camera_target_y=0.0,
         scene_camera_target_z=0.0,
@@ -4026,10 +4139,16 @@ def _jitter_augmentation_profile(profile: AugmentationProfile, rng: random.Rando
         value=float(getattr(base,name))
         if value!=neutral:
             amount={'soft':.03,'realistic':.06,'wide':.12}.get(effective_randomness_mode,.06)
-            geometry_updates[name]=rng.uniform(max(low,value-abs(value-neutral)*amount),min(high,value+abs(value-neutral)*amount))
+            geometry_updates[name]=stream(name).uniform(max(low,value-abs(value-neutral)*amount),min(high,value+abs(value-neutral)*amount))
     jittered=replace(jittered,**geometry_updates)
     if randomness_mode=='manual':
         jittered=_apply_manual_randomness_config(base,jittered)
+    if hasattr(base, "scene_version"):
+        from .plate_scene_profile import vary
+        jittered = vary(jittered, stream("surface"), randomness_mode)
+    if hasattr(base, "frame_version"):
+        from .mt_scene_profile import vary
+        jittered = vary(jittered,rng,randomness_mode)
     return jittered.normalized()
 
 
@@ -4951,21 +5070,23 @@ def _rain_contact_splash(shape, contacts, radius, geometry=None, *, strength=1.0
         return optical_depth.reshape(shape)
     x, y, nx, ny, incidence, size, opacity = np.asarray(contacts, dtype="float32").T
     droplet_depth = -np.log1p(-np.clip(opacity, 0, .999))
-    particle = np.arange(len(x), dtype="int64")[:, None]
     time = np.linspace(0, 1, 97, dtype="float32")[None, :]
     for branch, spread in enumerate((-1.0, 1.0, -.45, .45)):
+        emit = _rain_fragment_active(x, y, strength, branch)
+        if not np.any(emit):
+            continue
+        particle = np.flatnonzero(emit)[:, None]
         ox, oy, free_side = _rain_splash_trajectory(
-            nx[:, None], ny[:, None], incidence[:, None], size[:, None], radius, spread, time,
+            nx[particle], ny[particle], incidence[particle], size[particle], radius, spread, time,
         )
-        px, py = np.rint(x[:, None] + ox).astype("int64"), np.rint(y[:, None] + oy).astype("int64")
+        px, py = np.rint(x[particle] + ox).astype("int32"), np.rint(y[particle] + oy).astype("int32")
         inside = (px >= 0) & (px < w) & (py >= 0) & (py < h)
         valid = np.logical_and.accumulate(free_side, axis=1) & inside
-        valid &= _rain_fragment_active(x, y, strength, branch)[:, None]
         if geometry is not None:
             on_edge = geometry[0][py.clip(0, h - 1), px.clip(0, w - 1)] > .05
             left_origin = np.logical_or.accumulate(inside & ~on_edge, axis=1)
             contact = inside & on_edge & left_origin
-            valid &= (np.cumsum(contact, axis=1) - contact) == 0
+            valid[:, 1:] &= ~np.logical_or.accumulate(contact[:, :-1], axis=1)
         # Count a particle once per pixel, but accumulate independent droplets.
         occupied = np.unique((particle * (h * w) + py * w + px)[valid])
         np.add.at(optical_depth, occupied % (h * w), droplet_depth[occupied // (h * w)])
@@ -5054,7 +5175,7 @@ def _build_rain_edge_gate(image, step_x: float, step_y: float):
     return response.get("gate")
 
 
-def build_rain_edge_debug_mask(image, profile: AugmentationProfile):
+def build_rain_edge_debug_mask(image, profile: AugmentationProfile, *, stable=None):
     """Return a preview-only pseudo-surface mask; it is never written to datasets."""
     profile = (profile or AugmentationProfile()).normalized()
     if np is None or cv2 is None:
@@ -5082,7 +5203,12 @@ def build_rain_edge_debug_mask(image, profile: AugmentationProfile):
         except Exception:
             symbol_edges = None
         try:
-            contour_profile = _build_contour_profile_surface(symbol_mask, profile)
+            if stable and np.array_equal(symbol_mask,stable.get("symbol_height")):
+                contour_profile = dict(contour_curve=stable.get("contour_curve"),
+                                       height=stable.get("contour_profile"),
+                                       normal_energy=stable.get("contour_profile_normal_energy"))
+            else:
+                contour_profile = _build_contour_profile_surface(symbol_mask, profile)
             if contour_profile:
                 profile_curve = contour_profile.get("contour_curve")
                 profile_height = contour_profile.get("height")
@@ -5712,7 +5838,7 @@ def build_contour_profile_debug_overlay(image, profile: AugmentationProfile):
         return image
 
 
-def _apply_rain_lens_distortion(image, rain_mask, lens_strength: float, profile: AugmentationProfile | None = None):
+def _apply_rain_lens_distortion(image, rain_mask, lens_strength: float, profile: AugmentationProfile | None = None, *, optics=None):
     if np is None or cv2 is None or rain_mask is None or lens_strength <= 0:
         return image
     try:
@@ -5783,6 +5909,11 @@ def _apply_rain_lens_distortion(image, rain_mask, lens_strength: float, profile:
         back_normal_xy_len = np.clip(back_normal_x * back_normal_x + back_normal_y * back_normal_y, 0.0, 0.92)
         back_normal_z = -np.sqrt(np.clip(1.0 - back_normal_xy_len, 0.08, 1.0))
         mask_gain = np.clip(0.16 + thickness * (0.84 + 0.36 * lens_strength), 0.0, 1.0)
+
+        if optics is not None:
+            return optics.lens(image, lens, lens_strength, rain_alpha,
+                               (normal_x, normal_y, normal_z), (back_normal_x, back_normal_y, back_normal_z),
+                               grad_energy, thickness, _active_relief_light_context(profile, height, width))
 
         def _normalize_vector(vx, vy, vz):
             length = np.sqrt(vx * vx + vy * vy + vz * vz) + 1e-6
@@ -6161,6 +6292,8 @@ def _apply_rain_lens_distortion(image, rain_mask, lens_strength: float, profile:
             out = out + (caustic_tint - out) * caustic[:, :, None] * 0.48
         return np.clip(out, 0, 255).astype("uint8")
     except Exception:
+        if optics is not None:
+            raise
         return image
 
 
@@ -6305,6 +6438,77 @@ def _iter_stream_rain_anchors(
     return anchors
 
 
+def _phase_contacts(geometry, plan, cache=None):
+    """Reuse the subpixel paths, but test each one against the current ink."""
+    if geometry is None or not plan:
+        return {}
+    gate, nx, ny = geometry
+    h, w = gate.shape
+    paths = cache.get("paths") if cache is not None else None
+    if paths is None:
+        x, y, dx, dy, length = np.array([drop[:5] for drop in plan], np.float64).T
+        steps = math.ceil(length.max()) + 1
+        # The path table is local to this one draw. Keep the bounded streaming
+        # implementation for unusually large rasters or long trajectories.
+        if len(x) * steps > 180_000:
+            return _stream_phase_contacts(geometry, plan)
+        time = np.arange(steps)
+        dist = np.minimum(time, length[:, None])
+        px = np.rint(x[:, None] + dx[:, None] * dist).astype(np.int32)
+        py = np.rint(y[:, None] + dy[:, None] * dist).astype(np.int32)
+        inside = ((time <= np.ceil(length[:, None])) & (px >= 0) & (py >= 0) & (px < w) & (py < h))
+        paths = dx, dy, dist, px, py, inside, np.clip(py*w + px, 0, w*h-1)
+        if cache is not None:
+            cache["paths"] = paths
+    dx, dy, dist, px, py, inside, addr = paths
+    drop, step = np.nonzero(inside & (gate.ravel()[addr] > .05))
+    if not len(drop):
+        return {}
+    u = nx.ravel()[addr[drop, step]].astype(np.float64)
+    v = ny.ravel()[addr[drop, step]].astype(np.float64)
+    dot = u*dx[drop] + v*dy[drop]
+    valid = np.flatnonzero(np.abs(dot) > 1e-6)
+    if not len(valid):
+        return {}
+    first = valid[np.r_[True, np.diff(drop[valid]) != 0]]
+    i, j = drop[first], step[first]
+    sign = np.where(dot[first] > 0, -1., 1.)
+    columns = (px[i,j], py[i,j], dist[i,j], u[first]*sign, v[first]*sign, np.minimum(1., np.abs(dot[first])))
+    return dict(zip(i.tolist(), zip(*(a.tolist() for a in columns))))
+
+
+def _stream_phase_contacts(geometry, plan):
+    """Batched equivalent of _first_rain_contact, preserving ties-to-even."""
+    hits = {}
+    if geometry is None or not plan:
+        return hits
+    gate, nx, ny = geometry
+    h, w = gate.shape
+    for start in range(0, len(plan), 4096):
+        x,y,dx,dy,length = np.array([drop[:5] for drop in plan[start:start+4096]], np.float64).T
+        active = np.arange(len(x))
+        for step in range(math.ceil(length.max())+1):
+            if not len(active):
+                break
+            dist = np.minimum(step, length[active])
+            px = np.rint(x[active]+dx[active]*dist).astype(np.int32)
+            py = np.rint(y[active]+dy[active]*dist).astype(np.int32)
+            keep = np.ones(len(active), bool)
+            inside = np.flatnonzero((px>=0)&(py>=0)&(px<w)&(py<h))
+            for k in inside[gate[py[inside],px[inside]] > .05]:
+                i = active[k]
+                ax,ay = int(px[k]),int(py[k])
+                u,v = float(nx[ay,ax]),float(ny[ay,ax])
+                dot = u*dx[i]+v*dy[i]
+                if abs(dot)<=1e-6:
+                    continue
+                sign = -1 if dot>0 else 1
+                hits[start+i] = (ax,ay,float(dist[k]),sign*u,sign*v,min(1.,abs(float(dot))))
+                keep[k] = False
+            active = active[keep & (length[active]>step)]
+    return hits
+
+
 def _apply_rain_effect(
     image,
     profile: AugmentationProfile,
@@ -6313,6 +6517,7 @@ def _apply_rain_effect(
     return_mask: bool = False,
     base_surface: dict | None = None,
     apply_lens: bool = True,
+    phase_cache=None,
 ) -> object:
     if np is None or cv2 is None or profile.rain_strength <= 0:
         return (image, None) if return_mask else image
@@ -6359,7 +6564,10 @@ def _apply_rain_effect(
             int(round((0.55 + 5.8 * (visual_drop_size_max ** 1.45) + 1.25 * strength) * (1.0 - 0.32 * density_soften))),
         )
         max_slant = int(math.ceil(abs(step_x * max_drop_length_base * 1.28))) + max_thickness + 3
-        rain_anchors = _iter_stream_rain_anchors(
+        # Only the subpixel phases of ONE sample share trajectories. The
+        # closure is never retained across seeds, inputs or profiles.
+        plan = phase_cache.get("rain") if phase_cache is not None else None
+        rain_anchors = [] if plan is not None else _iter_stream_rain_anchors(
             width,
             height,
             drops,
@@ -6384,7 +6592,7 @@ def _apply_rain_effect(
             if collision_geometry is None:
                 collision_geometry = _rain_collision_geometry(image, _contour_detection_sensitivity(profile))
         vortices = []
-        if vortex_strength > 0.001 and width > 4 and height > 4:
+        if plan is None and vortex_strength > 0.001 and width > 4 and height > 4:
             vortex_count = max(1, min(9, int(round(1 + 5 * vortex_strength + 2 * strength))))
             vortex_scale = max(12.0, min(float(width), float(height)) * (0.16 + 0.18 * vortex_strength))
             for _vortex_index in range(vortex_count):
@@ -6424,61 +6632,78 @@ def _apply_rain_effect(
         gloss_probability = max(0.0, min(0.68, 0.08 + 0.44 * gloss_strength + 0.16 * average_drop_size))
         rain_mask = np.zeros((height, width), dtype="float32")
         gloss_mask = np.zeros((height, width), dtype="float32") if gloss_strength > 0.015 else None
-        for anchor_x, anchor_y in rain_anchors:
-            local_drop_size = _rng_float(rng, drop_size_min, visual_drop_size_max)
-            drop_opacity = max(
-                0.05,
-                min(
-                    0.46,
-                    (0.20 + 0.26 * local_drop_size + 0.05 * strength) * (1.0 - 0.48 * density_soften),
-                ),
-            )
-            local_length_base = (
-                base_length * (0.16 + 1.15 * local_drop_size)
-                + 8.5 * local_drop_size * (1.0 - 0.25 * density_soften)
-            )
-            local_thickness = max(
-                1,
-                int(round((0.45 + 4.3 * (local_drop_size ** 1.35) + 0.74 * strength) * (1.0 - 0.42 * density_soften))),
-            )
-            x1 = anchor_x
-            y1 = anchor_y
-            local_length = local_length_base * _rng_float(rng, 0.72, 1.28)
-            local_step_x = step_x
-            local_step_y = step_y
-            if vector_field_strength > 0.001:
-                nx = x1 / max(1.0, float(width))
-                ny = y1 / max(1.0, float(height))
-                phase_jitter = _rng_float(rng, -0.18, 0.18)
-                field_a = math.sin((nx * 3.1 + ny * 1.7) * math.tau + phase_jitter)
-                field_b = math.cos((nx * 1.2 - ny * 2.6) * math.tau - phase_jitter)
-                curl = (field_a * 0.68 + field_b * 0.32) * vector_field_strength
-                local_step_x = step_x + curl * (0.45 + 1.15 * (1.0 - local_drop_size))
-                local_step_y = max(0.16, step_y + field_b * vector_field_strength * 0.12)
-            if vortices:
-                vortex_x = 0.0
-                vortex_y = 0.0
-                for center_x, center_y, radius, spin in vortices:
-                    rel_x = (x1 - center_x) / radius
-                    rel_y = (y1 - center_y) / radius
-                    dist2 = rel_x * rel_x + rel_y * rel_y
-                    if dist2 > 5.5:
-                        continue
-                    falloff = math.exp(-dist2 * 1.35)
-                    vortex_x += -rel_y * spin * falloff
-                    vortex_y += rel_x * spin * falloff * 0.42
-                if abs(vortex_x) > 0.0001 or abs(vortex_y) > 0.0001:
-                    small_drop_gain = 0.55 + 1.35 * (1.0 - local_drop_size)
-                    local_step_x += vortex_x * small_drop_gain
-                    local_step_y = max(0.10, local_step_y + vortex_y * small_drop_gain)
-                    local_length *= max(0.36, 1.0 + 0.18 * vortex_x)
-            if vector_field_strength > 0.001 or vortices:
-                local_norm = max(0.001, math.sqrt(local_step_x * local_step_x + local_step_y * local_step_y))
-                local_step_x /= local_norm
-                local_step_y /= local_norm
-            if vector_field_strength > 0.001:
-                local_length *= max(0.38, 1.0 + vector_field_strength * 0.24 * field_a)
-            contact = _first_rain_contact(
+        def trajectories():
+            for anchor_x, anchor_y in rain_anchors:
+                local_drop_size = _rng_float(rng, drop_size_min, visual_drop_size_max)
+                drop_opacity = max(
+                    0.05,
+                    min(
+                        0.46,
+                        (0.20 + 0.26 * local_drop_size + 0.05 * strength) * (1.0 - 0.48 * density_soften),
+                    ),
+                )
+                local_length_base = (
+                    base_length * (0.16 + 1.15 * local_drop_size)
+                    + 8.5 * local_drop_size * (1.0 - 0.25 * density_soften)
+                )
+                local_thickness = max(
+                    1,
+                    int(round((0.45 + 4.3 * (local_drop_size ** 1.35) + 0.74 * strength) * (1.0 - 0.42 * density_soften))),
+                )
+                x1 = anchor_x
+                y1 = anchor_y
+                local_length = local_length_base * _rng_float(rng, 0.72, 1.28)
+                local_step_x = step_x
+                local_step_y = step_y
+                if vector_field_strength > 0.001:
+                    nx = x1 / max(1.0, float(width))
+                    ny = y1 / max(1.0, float(height))
+                    phase_jitter = _rng_float(rng, -0.18, 0.18)
+                    field_a = math.sin((nx * 3.1 + ny * 1.7) * math.tau + phase_jitter)
+                    field_b = math.cos((nx * 1.2 - ny * 2.6) * math.tau - phase_jitter)
+                    curl = (field_a * 0.68 + field_b * 0.32) * vector_field_strength
+                    local_step_x = step_x + curl * (0.45 + 1.15 * (1.0 - local_drop_size))
+                    local_step_y = max(0.16, step_y + field_b * vector_field_strength * 0.12)
+                if vortices:
+                    vortex_x = 0.0
+                    vortex_y = 0.0
+                    for center_x, center_y, radius, spin in vortices:
+                        rel_x = (x1 - center_x) / radius
+                        rel_y = (y1 - center_y) / radius
+                        dist2 = rel_x * rel_x + rel_y * rel_y
+                        if dist2 > 5.5:
+                            continue
+                        falloff = math.exp(-dist2 * 1.35)
+                        vortex_x += -rel_y * spin * falloff
+                        vortex_y += rel_x * spin * falloff * 0.42
+                    if abs(vortex_x) > 0.0001 or abs(vortex_y) > 0.0001:
+                        small_drop_gain = 0.55 + 1.35 * (1.0 - local_drop_size)
+                        local_step_x += vortex_x * small_drop_gain
+                        local_step_y = max(0.10, local_step_y + vortex_y * small_drop_gain)
+                        local_length *= max(0.36, 1.0 + 0.18 * vortex_x)
+                if vector_field_strength > 0.001 or vortices:
+                    local_norm = max(0.001, math.sqrt(local_step_x * local_step_x + local_step_y * local_step_y))
+                    local_step_x /= local_norm
+                    local_step_y /= local_norm
+                if vector_field_strength > 0.001:
+                    local_length *= max(0.38, 1.0 + vector_field_strength * 0.24 * field_a)
+                glint = None
+                if gloss_mask is not None and _rng_float(rng, 0., 1.) <= gloss_probability:
+                    glint = (_rng_float(rng, .12, .52),
+                             _rng_float(rng, .8, 2.8 + 3.*local_drop_size),
+                             _rng_float(rng, .8, 2.8 + 3.*local_drop_size),
+                             _rng_float(rng, .10, .26), _rng_float(rng, .55, .95), _rng_float(rng, .36, .94))
+                yield (x1, y1, local_step_x, local_step_y, local_length, local_drop_size,
+                       drop_opacity, local_thickness, glint)
+
+        if plan is None:
+            plan = trajectories()
+            if phase_cache is not None:
+                plan = phase_cache["rain"] = list(plan)
+        hits = _phase_contacts(collision_geometry, plan, phase_cache) if phase_cache is not None else None
+        for index, (x1,y1,local_step_x,local_step_y,local_length,local_drop_size,
+                    drop_opacity,local_thickness,glint) in enumerate(plan):
+            contact = hits.get(index) if hits is not None else _first_rain_contact(
                 collision_geometry, x1, y1, local_step_x, local_step_y, local_length,
             ) if collision_geometry is not None else None
             if contact is not None:
@@ -6489,13 +6714,13 @@ def _apply_rain_effect(
                 y2 = int(round(y1 + local_step_y * local_length))
             cv2.line(overlay, (x1, y1), (x2, y2), color, local_thickness, lineType=cv2.LINE_AA)
             cv2.line(rain_mask, (x1, y1), (x2, y2), drop_opacity, max(1, local_thickness), lineType=cv2.LINE_AA)
-            if gloss_mask is not None and _rng_float(rng, 0.0, 1.0) <= gloss_probability:
-                highlight_t = _rng_float(rng, 0.12, 0.52)
-                hx = x1 + local_step_x * local_length * highlight_t - light_dir_x * _rng_float(rng, 0.8, 2.8 + 3.0 * local_drop_size)
-                hy = y1 + local_step_y * local_length * highlight_t - light_dir_y * _rng_float(rng, 0.8, 2.8 + 3.0 * local_drop_size)
-                h_len = max(1.0, local_length * _rng_float(rng, 0.10, 0.26) * (0.55 + 0.75 * local_drop_size))
-                h_thick = max(1, int(round(local_thickness * _rng_float(rng, 0.55, 0.95))))
-                h_alpha = _rng_float(rng, 0.36, 0.94) * gloss_strength * (1.0 - 0.25 * density_soften)
+            if glint is not None:
+                highlight_t, offset_x, offset_y, fraction, thickness_gain, gloss = glint
+                hx = x1 + local_step_x * local_length * highlight_t - light_dir_x * offset_x
+                hy = y1 + local_step_y * local_length * highlight_t - light_dir_y * offset_y
+                h_len = max(1.0, local_length * fraction * (0.55 + 0.75 * local_drop_size))
+                h_thick = max(1, int(round(local_thickness * thickness_gain)))
+                h_alpha = gloss * gloss_strength * (1.0 - 0.25 * density_soften)
                 hp1 = (
                     int(round(hx - local_step_x * h_len * 0.5)),
                     int(round(hy - local_step_y * h_len * 0.5)),
@@ -6560,7 +6785,11 @@ def _apply_rain_effect(
             tint = np.array(color, dtype="float32")
             result = np.clip(result * (1.0 - splash_alpha[:, :, None]) + tint * splash_alpha[:, :, None], 0, 255).astype("uint8")
         return (result, rain_mask) if return_mask else result
+    except MemoryError:
+        raise
     except Exception:
+        if _PHASE_LIGHTS.get() is not None:
+            raise
         return (image, None) if return_mask else image
 
 
@@ -7297,97 +7526,114 @@ def _apply_traffic_headlight_effect(image, profile: AugmentationProfile, rng, di
                 bounce_light_x = bounce_direction_x / bounce_direction_len
                 bounce_light_y = bounce_direction_y / bounce_direction_len
 
-        light_field = cv2.GaussianBlur(np.clip(light_field, 0.0, 1.0), (0, 0), sigmaX=1.2 + 3.0 * strength, sigmaY=1.2 + 3.0 * strength)
-        hotspot_field = cv2.GaussianBlur(np.clip(hotspot_field, 0.0, 1.0), (0, 0), sigmaX=0.8 + 1.6 * strength, sigmaY=0.8 + 1.6 * strength)
-        color_weight = cv2.GaussianBlur(np.clip(color_weight, 0.0, 1.0), (0, 0), sigmaX=1.0 + 2.2 * strength, sigmaY=1.0 + 2.2 * strength)
-        for channel in range(3):
-            color_accum[:, :, channel] = cv2.GaussianBlur(color_accum[:, :, channel], (0, 0), sigmaX=1.0 + 2.2 * strength, sigmaY=1.0 + 2.2 * strength)
-        field = np.clip(light_field * (0.56 + 0.70 * strength) + hotspot_field * (0.32 + 0.90 * strength), 0.0, 1.0)
+        # An explicit stationary emitter has the same beam and colour at
+        # every subpixel phase. Relief, shadows and the receiver still vary.
+        phase_fields = _PHASE_LIGHTS.get()
+        share = (phase_fields is not None and height*width <= 65536
+                 and scene_geometry_drives_manual_lights and all(item[-1] for item in active_lights))
+        key = (height, width, profile)
+        saved = phase_fields.get("beam") if share else None
+        if saved is not None and saved[0] == key:
+            light_field, hotspot_field, field, scene_specular, scene_field, light_color = saved[1]
+        else:
+            light_field = cv2.GaussianBlur(np.clip(light_field, 0.0, 1.0), (0, 0), sigmaX=1.2 + 3.0 * strength, sigmaY=1.2 + 3.0 * strength)
+            hotspot_field = cv2.GaussianBlur(np.clip(hotspot_field, 0.0, 1.0), (0, 0), sigmaX=0.8 + 1.6 * strength, sigmaY=0.8 + 1.6 * strength)
+            color_weight = cv2.GaussianBlur(np.clip(color_weight, 0.0, 1.0), (0, 0), sigmaX=1.0 + 2.2 * strength, sigmaY=1.0 + 2.2 * strength)
+            for channel in range(3):
+                color_accum[:, :, channel] = cv2.GaussianBlur(color_accum[:, :, channel], (0, 0), sigmaX=1.0 + 2.2 * strength, sigmaY=1.0 + 2.2 * strength)
+            field = np.clip(light_field * (0.56 + 0.70 * strength) + hotspot_field * (0.32 + 0.90 * strength), 0.0, 1.0)
 
-        scene_specular = None
-        if scene_lights:
-            scene_field = cv2.GaussianBlur(
-                np.clip(np.asarray(scene_lights.get("field"), dtype="float32"), 0.0, 1.0),
-                (0, 0),
-                sigmaX=0.8 + 2.0 * strength,
-                sigmaY=0.8 + 2.0 * strength,
-            )
-            scene_hotspot = cv2.GaussianBlur(
-                np.clip(np.asarray(scene_lights.get("hotspot"), dtype="float32"), 0.0, 1.0),
-                (0, 0),
-                sigmaX=0.55 + 1.20 * strength,
-                sigmaY=0.55 + 1.20 * strength,
-            )
-            light_field = np.maximum(light_field, scene_field)
-            hotspot_field = np.maximum(hotspot_field, scene_hotspot)
-            try:
-                scene_specular = cv2.GaussianBlur(
-                    np.clip(np.asarray(scene_lights.get("specular"), dtype="float32"), 0.0, 1.0),
+            scene_specular = None
+            if scene_lights:
+                scene_field = cv2.GaussianBlur(
+                    np.clip(np.asarray(scene_lights.get("field"), dtype="float32"), 0.0, 1.0),
                     (0, 0),
-                    sigmaX=0.45 + 0.95 * strength,
-                    sigmaY=0.45 + 0.95 * strength,
+                    sigmaX=0.8 + 2.0 * strength,
+                    sigmaY=0.8 + 2.0 * strength,
                 )
-                if scene_specular.shape == (height, width):
-                    hotspot_field = np.maximum(hotspot_field, scene_specular * (0.60 + 0.70 * strength))
-                else:
-                    scene_specular = None
-            except Exception:
-                scene_specular = None
-            field = np.clip(
-                np.maximum(field, scene_field * (0.64 + 0.52 * strength) + scene_hotspot * (0.22 + 0.58 * strength)),
-                0.0,
-                1.0,
-            )
-            if manual_lights:
-                scene_color_source = np.clip(scene_field * 0.78 + scene_hotspot * 0.54, 0.0, 1.0)
-                if scene_specular is not None:
-                    scene_color_source = np.maximum(scene_color_source, np.clip(scene_specular * 0.62, 0.0, 1.0))
+                scene_hotspot = cv2.GaussianBlur(
+                    np.clip(np.asarray(scene_lights.get("hotspot"), dtype="float32"), 0.0, 1.0),
+                    (0, 0),
+                    sigmaX=0.55 + 1.20 * strength,
+                    sigmaY=0.55 + 1.20 * strength,
+                )
+                light_field = np.maximum(light_field, scene_field)
+                hotspot_field = np.maximum(hotspot_field, scene_hotspot)
                 try:
-                    raw_scene_color_accum = np.asarray(scene_lights.get("color_accum"), dtype="float32")
-                    raw_scene_color_weight = np.asarray(
-                        scene_lights.get("color_weight_raw", scene_lights.get("color_weight")),
-                        dtype="float32",
-                    )
-                    if raw_scene_color_accum.shape != (height, width, 3) or raw_scene_color_weight.shape != (height, width):
-                        raise ValueError("scene color map shape mismatch")
-                    scene_color_sigma = 0.8 + 2.0 * strength
-                    scene_color_weight = cv2.GaussianBlur(
-                        np.maximum(raw_scene_color_weight, 0.0),
+                    scene_specular = cv2.GaussianBlur(
+                        np.clip(np.asarray(scene_lights.get("specular"), dtype="float32"), 0.0, 1.0),
                         (0, 0),
-                        sigmaX=scene_color_sigma,
-                        sigmaY=scene_color_sigma,
+                        sigmaX=0.45 + 0.95 * strength,
+                        sigmaY=0.45 + 0.95 * strength,
                     )
-                    scene_color_accum = raw_scene_color_accum.copy()
-                    for channel in range(3):
-                        scene_color_accum[:, :, channel] = cv2.GaussianBlur(
-                            scene_color_accum[:, :, channel],
+                    if scene_specular.shape == (height, width):
+                        hotspot_field = np.maximum(hotspot_field, scene_specular * (0.60 + 0.70 * strength))
+                    else:
+                        scene_specular = None
+                except Exception:
+                    scene_specular = None
+                field = np.clip(
+                    np.maximum(field, scene_field * (0.64 + 0.52 * strength) + scene_hotspot * (0.22 + 0.58 * strength)),
+                    0.0,
+                    1.0,
+                )
+                if manual_lights:
+                    scene_color_source = np.clip(scene_field * 0.78 + scene_hotspot * 0.54, 0.0, 1.0)
+                    if scene_specular is not None:
+                        scene_color_source = np.maximum(scene_color_source, np.clip(scene_specular * 0.62, 0.0, 1.0))
+                    try:
+                        raw_scene_color_accum = np.asarray(scene_lights.get("color_accum"), dtype="float32")
+                        raw_scene_color_weight = np.asarray(
+                            scene_lights.get("color_weight_raw", scene_lights.get("color_weight")),
+                            dtype="float32",
+                        )
+                        if raw_scene_color_accum.shape != (height, width, 3) or raw_scene_color_weight.shape != (height, width):
+                            raise ValueError("scene color map shape mismatch")
+                        scene_color_sigma = 0.8 + 2.0 * strength
+                        scene_color_weight = cv2.GaussianBlur(
+                            np.maximum(raw_scene_color_weight, 0.0),
                             (0, 0),
                             sigmaX=scene_color_sigma,
                             sigmaY=scene_color_sigma,
                         )
-                    scene_color = scene_color_accum / np.maximum(scene_color_weight[:, :, None], 0.0001)
-                    valid_color = scene_color_weight > 0.001
-                    scene_color_source = np.where(valid_color, scene_color_source, 0.0)
-                    color_accum += scene_color_source[:, :, None] * np.clip(scene_color, 0.0, 255.0)
-                    color_weight += scene_color_source
-                except Exception:
-                    scene_color = np.zeros(3, dtype="float32")
-                    scene_color_weight = 0.0
-                    for _src, _target_center, local_strength, _local_warmth, local_rgb, _local_cone, _local_source_radius, _stable in manual_lights:
-                        local_weight = max(0.0, float(local_strength))
-                        scene_color += np.array(
-                            [
-                                float(local_rgb[2]) * 255.0,
-                                float(local_rgb[1]) * 255.0,
-                                float(local_rgb[0]) * 255.0,
-                            ],
-                            dtype="float32",
-                        ) * local_weight
-                        scene_color_weight += local_weight
-                    if scene_color_weight > 0.0001:
-                        scene_color /= scene_color_weight
-                        color_accum += scene_color_source[:, :, None] * scene_color
+                        scene_color_accum = raw_scene_color_accum.copy()
+                        for channel in range(3):
+                            scene_color_accum[:, :, channel] = cv2.GaussianBlur(
+                                scene_color_accum[:, :, channel],
+                                (0, 0),
+                                sigmaX=scene_color_sigma,
+                                sigmaY=scene_color_sigma,
+                            )
+                        scene_color = scene_color_accum / np.maximum(scene_color_weight[:, :, None], 0.0001)
+                        valid_color = scene_color_weight > 0.001
+                        scene_color_source = np.where(valid_color, scene_color_source, 0.0)
+                        color_accum += scene_color_source[:, :, None] * np.clip(scene_color, 0.0, 255.0)
                         color_weight += scene_color_source
+                    except Exception:
+                        scene_color = np.zeros(3, dtype="float32")
+                        scene_color_weight = 0.0
+                        for _src, _target_center, local_strength, _local_warmth, local_rgb, _local_cone, _local_source_radius, _stable in manual_lights:
+                            local_weight = max(0.0, float(local_strength))
+                            scene_color += np.array(
+                                [
+                                    float(local_rgb[2]) * 255.0,
+                                    float(local_rgb[1]) * 255.0,
+                                    float(local_rgb[0]) * 255.0,
+                                ],
+                                dtype="float32",
+                            ) * local_weight
+                            scene_color_weight += local_weight
+                        if scene_color_weight > 0.0001:
+                            scene_color /= scene_color_weight
+                            color_accum += scene_color_source[:, :, None] * scene_color
+                            color_weight += scene_color_source
+            fallback_color = cold * (1.0 - base_warmth) + warm * base_warmth
+            light_color = color_accum / np.maximum(color_weight[:, :, None], 0.0001)
+            light_color = np.where(color_weight[:, :, None] > 0.001, light_color, fallback_color)
+            if share:
+                phase_fields["beam"] = (key, (light_field, hotspot_field, field, scene_specular,
+                                              scene_field, light_color))
+        if scene_lights:
             scene_relief = (
                 height_grad_x * np.asarray(scene_lights.get("ray_x"), dtype="float32")
                 + height_grad_y * np.asarray(scene_lights.get("ray_y"), dtype="float32")
@@ -7413,9 +7659,6 @@ def _apply_traffic_headlight_effect(image, profile: AugmentationProfile, rng, di
             reflective_surface = np.ones((height, width), dtype="float32")
             retro_mask = np.zeros((height, width), dtype="float32")
             scene_specular = None
-        fallback_color = cold * (1.0 - base_warmth) + warm * base_warmth
-        light_color = color_accum / np.maximum(color_weight[:, :, None], 0.0001)
-        light_color = np.where(color_weight[:, :, None] > 0.001, light_color, fallback_color)
 
         out = image.astype("float32")
         night_strength = _clamp01(_profile_float("night_strength", 0.0))
@@ -7573,7 +7816,11 @@ def _apply_traffic_headlight_effect(image, profile: AugmentationProfile, rng, di
             out = out + (255.0 - out) * white_gloss
 
         return np.clip(out, 0, 255).astype("uint8")
+    except MemoryError:
+        raise
     except Exception:
+        if _PHASE_LIGHTS.get() is not None:
+            raise
         return image
 
 
@@ -7590,7 +7837,7 @@ def _has_active_traffic_headlight(profile: AugmentationProfile) -> bool:
     except Exception:
         return False
 
-def _apply_camera_glare_effect(image, profile: AugmentationProfile, rng) -> object:
+def _apply_camera_glare_effect(image, profile: AugmentationProfile, rng, *, arrays=None) -> object:
     if np is None or cv2 is None or profile.light_normal_strength <= 0:
         return image
 
@@ -7612,6 +7859,28 @@ def _apply_camera_glare_effect(image, profile: AugmentationProfile, rng) -> obje
         height, width = image.shape[:2]
         if height < 12 or width < 12:
             return image
+
+        if arrays is not None and arrays.cuda and _profile_task_target(profile)=='plate':
+            xp=arrays
+            pixels=xp.asarray(image,dtype='float32')
+            # Match OpenCV's uint8 BGR-to-gray rounding before the same two
+            # Gaussian passes. Reuse the R1-R3 field already resident on CUDA.
+            gray=xp.torch.floor((pixels[:,:,0]*1868.+pixels[:,:,1]*9617.+pixels[:,:,2]*4899.+8192.)/16384.)/255.
+            bright=xp.clip((gray-.44)/.56,0.,1.)
+            broad=xp.blur(bright,max(2.,min(width,height)*(.035+.085*strength)))
+            fine=xp.blur(bright,1.2+2.5*strength)
+            glare=xp.clip(broad*(.62+.28*rain)+fine*.22,0.,1.)
+            light_x,light_y,beam=_scene_or_fallback_light_direction(profile,height,width,arrays=xp)
+            yy,xx=xp.grid(height,width)
+            center_x=width*.5+light_x*width*.10*normal
+            center_y=height*.5+light_y*height*.10*normal
+            radial=((xx-center_x)/(width*(.36+.24*normal)))**2+((yy-center_y)/(height*(.30+.20*normal)))**2
+            veil=xp.exp(-radial)*(.18+.38*strength)
+            glare=xp.clip(glare*(.26+.74*strength+.18*beam)+veil,0.,1.)[:,:,None]
+            loss=glare*(.05+.16*strength)
+            out=pixels*(1.-loss)+xp.array([190.,198.,210.])*loss
+            out=out+(xp.array([238.,245.,255.])-out)*glare*(.28+.42*strength)
+            return xp.clip(out,0.,255.).to(dtype=xp.torch.uint8).cpu().numpy()
 
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype("float32") / 255.0
         bright_mask = np.clip((gray - 0.44) / 0.56, 0.0, 1.0)
@@ -8294,7 +8563,7 @@ def _apply_dark_relief_effect(image, profile: AugmentationProfile, extra_height_
             profile,
             None,
             relief_mask=extra_height_mask,
-            include_water=False,
+            include_water=False, normals_only=True,
             base_surface=base_surface,
         )
         soft_mask = surface.get("height") if surface else None
@@ -8365,7 +8634,9 @@ def _apply_dark_relief_effect(image, profile: AugmentationProfile, extra_height_
         if isinstance(surface_normal_energy, np.ndarray) and surface_normal_energy.shape == soft_mask.shape:
             edge_mask = np.clip(np.maximum(edge_mask, surface_normal_energy.astype("float32")), 0.0, 1.0)
         edge_mask = cv2.GaussianBlur(edge_mask, (0, 0), sigmaX=0.75, sigmaY=0.75)
-        smooth_symbol_edge = _build_smooth_symbol_contour_edge_mask(symbol_curve_base if symbol_curve_base is not None else soft_mask)
+        smooth_symbol_edge = (base_surface or {}).get("procedural_ink_curve")
+        if smooth_symbol_edge is None:
+            smooth_symbol_edge = _build_smooth_symbol_contour_edge_mask(symbol_curve_base if symbol_curve_base is not None else soft_mask)
         if smooth_symbol_edge is not None:
             edge_mask = np.clip(np.maximum(smooth_symbol_edge, edge_mask * 0.24), 0.0, 1.0)
         shadow_edge_mask = smooth_symbol_edge if smooth_symbol_edge is not None else edge_mask
@@ -8809,7 +9080,25 @@ def _effective_image_profile(profile: AugmentationProfile) -> AugmentationProfil
     return profile
 
 
-def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, return_debug: bool = False, light_arrays=None, night_renderer=None,defer_curve_warp=False) -> object:
+def _phase_ink_surface(image, profile, ink):
+    """Known coverage needs no film, pooling, or dirt normals on a dry phase."""
+    if (_PHASE_LIGHTS.get() is not None and not profile.dirt_flow_strength
+            and not profile.dirt_flow_points and not profile.water_film_strength
+            and not profile.water_film_lens_strength):
+        contour = _build_contour_profile_surface(ink, profile)
+        if contour:
+            return dict(symbol_height=ink, contour_profile=contour["height"],
+                        contour_curve=contour["contour_curve"],
+                        procedural_ink_curve=contour["contour_curve"],
+                        contour_profile_wire_curve=contour["wire_curve"],
+                        contour_profile_normal_x=contour["normal_x"],
+                        contour_profile_normal_y=contour["normal_y"],
+                        contour_profile_normal_energy=contour["normal_energy"])
+    return _build_contour_blanket_surface(image, profile, include_water=False,
+                                          base_surface={"symbol_height": ink})
+
+
+def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, return_debug: bool = False, light_arrays=None, night_renderer=None,defer_curve_warp=False, optics=None, phase_cache=None) -> object:
     profile = _effective_image_profile(profile)
     rng = rng or random.Random(profile.seed)
     base_seed = int(rng.randint(1, 2_147_483_647))
@@ -8840,7 +9129,14 @@ def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, r
     # Keep the actual, still rectified material that supplied the surface.
     # Diagnostics must not discover new "characters" in lighting or crop padding.
     contour_source_image = out.copy() if return_debug else None
-    stable_contour_surface = _build_stable_contour_geometry(out, profile) if needs_stable_contours else {}
+    stable_contour_surface = {}
+    if needs_stable_contours:
+        if phase_cache is not None and "symbol_height" in phase_cache:
+            # The current procedural renderer knows the ink at this exact
+            # subpixel phase. Never rediscover glyphs from colour or shadows.
+            stable_contour_surface = _phase_ink_surface(out, profile, phase_cache["symbol_height"])
+        else:
+            stable_contour_surface = _build_stable_contour_geometry(out, profile)
     if _profile_task_target(profile) == "plate" and profile_float("rain_strength") > 0.001 and profile_float("rain_edge_mist_strength") > 0.001:
         stable_contour_surface["rain_collision_geometry"] = _rain_collision_geometry(out, _contour_detection_sensitivity(profile))
     needs_relief_mask = bool(
@@ -8856,7 +9152,7 @@ def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, r
     post_rain_lens_strength = rain_lens_strength if rain_strength > 0.001 else 0.0
     needs_post_rain_lens = bool(rain_strength > 0.001 and post_rain_lens_strength > 0.001)
     needs_rain_mask = bool(needs_relief_mask or needs_post_rain_lens)
-    rain_edge_debug_mask = build_rain_edge_debug_mask(out, profile) if return_debug else None
+    rain_edge_debug_mask = build_rain_edge_debug_mask(out, profile, stable=stable_contour_surface) if return_debug and return_debug != "surface" else None
     out = (night_renderer(out, profile) if night_renderer is not None else
            _apply_night_effect(out, profile, base_surface=stable_contour_surface))
     out = _apply_overexposure_effect(out, profile, effect_rng(101))
@@ -8881,6 +9177,7 @@ def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, r
         return_mask=needs_rain_mask,
         base_surface=stable_contour_surface,
         apply_lens=not needs_post_rain_lens,
+        **({"phase_cache":phase_cache} if phase_cache is not None else {}),
     )
     if needs_rain_mask:
         out, rain_bump_mask = rain_result
@@ -8922,8 +9219,9 @@ def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, r
     out = _apply_traffic_headlight_effect(out, profile, effect_rng(625), relief_mask, base_surface=stable_contour_surface, light_arrays=light_arrays)
     out = _apply_overhang_shadow_effect(out, profile, effect_rng(655))
     if needs_post_rain_lens and rain_bump_mask is not None:
-        out = _apply_rain_lens_distortion(out, rain_bump_mask, post_rain_lens_strength, profile)
-    out = _apply_camera_glare_effect(out, profile, effect_rng(709))
+        out = _apply_rain_lens_distortion(out, rain_bump_mask, post_rain_lens_strength, profile,
+                                          **({"optics": optics} if optics is not None else {}))
+    out = _apply_camera_glare_effect(out, profile, effect_rng(709),arrays=light_arrays)
     if return_debug:
         return out, {"rain_edge_debug_mask": rain_edge_debug_mask,
                      "contour_source_image": contour_source_image}
@@ -8931,6 +9229,12 @@ def _apply_image_postprocess(image, profile: AugmentationProfile, rng=None, *, r
 
 
 def _apply_albumentations_image_effects(image, profile: AugmentationProfile, *, seed: int | None = None) -> object:
+    # Avoid importing the optional Torch bridge merely to compose A.NoOp().
+    # Preserve the seed and deterministic tuning performed after the transform.
+    if not (profile.flare_strength > 0 or profile.blur_enabled or profile.blur_strength > .001):
+        if seed is not None:
+            _seed_transform(None, int(seed))
+        return _apply_direct_image_tuning(image, profile)
     try:
         A = _load_albumentations()
         transform = A.Compose(_build_image_effect_transforms(A, profile))
@@ -8938,7 +9242,11 @@ def _apply_albumentations_image_effects(image, profile: AugmentationProfile, *, 
             _seed_transform(transform, int(seed))
         result = transform(image=image)
         return _apply_direct_image_tuning(result.get("image", image), profile)
+    except MemoryError:
+        raise
     except Exception:
+        if _PHASE_LIGHTS.get() is not None:
+            raise
         return image
 
 
@@ -9483,6 +9791,9 @@ def _apply_annotated_geometry(image,objects,profile,seed,*,source_item=None,has_
                 matrix=np.eye(3).tolist(),input_size=[w,h],output_size=[w,h],seed=int(seed),
                 interpolation='NONE',border_fill='NONE',objects=[],physical_distance=None,
                 validation=dict(status='SOURCE_ANNOTATIONS_UNCHANGED',input_objects=len(objects),output_objects=len(objects),clipped=False,mirrored=False)))
+        if getattr(profile,'mt_camera_drops',0):
+            from .mt_glass import transform as refract
+            refract(result,profile,seed)
     else:
         _transform_annotation_objects(objects,np.eye(3),width=w,height=h)
         transform=_build_transform(profile,has_keypoints=has_keypoints);_seed_transform(transform,seed)
@@ -9566,15 +9877,16 @@ def _warp_mz_diagnostic(array, geometry, output_size, *, interpolation=None):
         borderMode=cv2.BORDER_CONSTANT, borderValue=0)
 
 
-def _render_mz_material(image, profile, seed, *, include_debug=False, defer_curve_warp=False):
+def _render_mz_material(image, profile, seed, *, include_debug=False, defer_curve_warp=False, optics=None, phase_cache=None):
     """Existing material stage, shared by ordinary and supersampled rendering."""
-    material = _apply_albumentations_image_effects(image, profile, seed=(seed+31337) % 2_147_483_647)
+    material = (image if phase_cache and phase_cache.get("identity_filter") else
+                _apply_albumentations_image_effects(image, profile, seed=(seed+31337) % 2_147_483_647))
     return _apply_image_postprocess(material, profile,
         random.Random((seed+7919) % 2_147_483_647 or 1), return_debug=include_debug,
-        defer_curve_warp=defer_curve_warp)
+        defer_curve_warp=defer_curve_warp, optics=optics, phase_cache=phase_cache)
 
 
-def _render_mz_material_phases(image, profile, seed, sampling_scale, *, cancel=None, include_debug=False):
+def _render_mz_material_phases(image, profile, seed, sampling_scale, *, cancel=None, include_debug=False, optics=None, final_color=False, glyph_coverage=None):
     """Evaluate the same engine on subpixel phases in native MZ pixel units.
 
     Every phase is a freshly rasterized view, not an enlarged 256x64 bitmap.
@@ -9585,13 +9897,19 @@ def _render_mz_material_phases(image, profile, seed, sampling_scale, *, cancel=N
     """
     scale=int(sampling_scale)
     if scale not in (1,2,4,8):raise ValueError('Nieobsługiwany supersampling.')
-    result=np.empty_like(image);debug={}
+    result=np.empty_like(image);debug={};phase_cache={}
+    if final_color and not (profile.flare_strength or profile.blur_enabled or profile.blur_strength):
+        # No Albumentations transforms and colour runs after projection in v3.
+        phase_cache["identity_filter"] = True
     for y in range(scale):
         for x in range(scale):
             if cancel is not None and cancel.is_set():
                 raise InterruptedError('Przerwano przygotowanie bieżącej tablicy.')
             phase=np.ascontiguousarray(image[y::scale,x::scale])
-            processed=_render_mz_material(phase,profile,seed,defer_curve_warp=True,include_debug=include_debug)
+            if glyph_coverage is not None:
+                phase_cache["symbol_height"] = glyph_coverage[y::scale,x::scale]
+            processed=_render_mz_material(phase,profile,seed,defer_curve_warp=True,include_debug=include_debug,
+                                          optics=optics,phase_cache=phase_cache)
             material,phase_debug=processed if include_debug else (processed,{})
             result[y::scale,x::scale]=material
             for key,layer in phase_debug.items():
@@ -9612,12 +9930,14 @@ def _apply_mz_detail_loss(image, scale):
         annotation_matrix=np.eye(3).tolist(),scope='detail_loss_only; not physical camera distance')
 
 
-def _render_mz_sample(image, objects, profile, seed, *, source_item=None, has_keypoints=False, render_size=None, include_debug=True,work_area=None,render_limit=None):
+def _render_mz_sample(image, objects, profile, seed, *, source_item=None, has_keypoints=False, render_size=None, include_debug=True,work_area=None,render_limit=None,optics=None):
     """One MZ pipeline for preview and files: rectified material -> crop geometry.
 
     Padding is introduced only after all surface/light/weather effects. It is
     not passed to contour extraction or interpreted as part of the plate.
     """
+    if hasattr(profile, "scene_version"):
+        raise ValueError("Scena przestrzenna wymaga proceduralnej tablicy MZ.")
     h, w = image.shape[:2]
     _transform_annotation_objects(objects, np.eye(3), width=w, height=h)
     expanded=profile.mz_work_area_mode!='original'
@@ -9627,7 +9947,7 @@ def _render_mz_sample(image, objects, profile, seed, *, source_item=None, has_ke
         work_area=work_area or _resolve_mz_work_area(profile,(w,h),[measured])
         _check_mz_work_area_memory(*work_area['output_size'],(w,h))
     material_objects = objects if expanded else _curve_annotation_objects(objects, profile, w, h)
-    processed = _render_mz_material(image,profile,seed,include_debug=include_debug,defer_curve_warp=expanded)
+    processed = _render_mz_material(image,profile,seed,include_debug=include_debug,defer_curve_warp=expanded,optics=optics)
     material, debug = processed if include_debug else (processed,{})
     result = _apply_annotated_geometry(material, material_objects, profile, seed,
         source_item=source_item, has_keypoints=has_keypoints, render_size=render_size,work_area=work_area,render_limit=render_limit)
@@ -9728,15 +10048,17 @@ def geometry_failure_details(exc, profile, source_size, objects, seed):
 
 
 def preview_augmentation_image(image_path: Path, profile: AugmentationProfile, *, sample_seed: int | None = None,
-                               max_pixels: int | None = None, include_contours: bool = False, annotation_source=None, work_area=None) -> tuple[bool, str, dict]:
+                               max_pixels: int | None = None, include_contours: bool = False, annotation_source=None, work_area=None, procedural_backend=None, procedural_quality_policy=None, procedural_cancel=None) -> tuple[bool, str, dict]:
     # Both the main modal and the series editor use the same global RNG seed helper.
     with _PREVIEW_RENDER_LOCK:
         return _preview_augmentation_image(image_path, profile, sample_seed=sample_seed, max_pixels=max_pixels,
-                                          include_contours=include_contours,annotation_source=annotation_source,work_area=work_area)
+                                          include_contours=include_contours,annotation_source=annotation_source,work_area=work_area,
+                                          procedural_backend=procedural_backend,procedural_quality_policy=procedural_quality_policy,
+                                          procedural_cancel=procedural_cancel)
 
 
 def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, *, sample_seed: int | None = None,
-                                max_pixels: int | None = None, include_contours: bool = False, annotation_source=None, work_area=None) -> tuple[bool, str, dict]:
+                                max_pixels: int | None = None, include_contours: bool = False, annotation_source=None, work_area=None, procedural_backend=None, procedural_quality_policy=None, procedural_cancel=None) -> tuple[bool, str, dict]:
     """Return RGB original and augmented arrays for the modal preview."""
     if not CV2_AVAILABLE or cv2 is None:
         return False, "OpenCV jest niedostępny, więc podgląd augmentacji nie może zostać wykonany.", {}
@@ -9765,6 +10087,7 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
     source_status=dict(available=False,reason='NOT_CHECKED',message='Sprawdzam dane wycinka…')
     objects=[];kpt_count=kpt_dim=0
     full_h,full_w=image.shape[:2]
+    source_frame=image
     limit=int(MAX_AUGMENTATION_PREVIEW_PIXELS)
     if max_pixels is not None:limit=min(limit,max(16,int(max_pixels)))
     if _profile_task_target(profile)=='plate':limit=min(limit,650_000)
@@ -9780,11 +10103,34 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
         if procedural_preview and _profile_task_target(profile)=='char':
             # Explicit generator preview only. Existing photographs/datasets
             # keep their previous path; the editor remains the shared UI.
-            from ..synthetic_plates.render import render_clean,with_effects,yolo_box,EU_VERSION
+            from ..synthetic_plates.render import render_clean,with_effects,yolo_box,EU_VERSION,inspect_quality,quality_status_text,evaluate_quality,SampleIntegrityError
             if 'source_snapshot' in procedural_preview:
-                from .procedural_preview_snapshot import checked_snapshot
+                from .procedural_preview_snapshot import checked_snapshot,procedural_preview_seed
                 with checked_snapshot(procedural_preview,image,image_path) as base:
-                    effect=with_effects(base,profile,geometry_seed,sample_variation=False,include_debug=True)
+                    if procedural_backend is not None and dict(procedural_backend.description)!=base.reference.get('backend'):
+                        raise ValueError('Backend efektów nie odpowiada przekazanej próbce. Otwórz edytor ponownie.')
+                    # No explicit seed: use exactly the generator's preview policy.
+                    # Explicit sample_seed retains the existing series-preview
+                    # contract (the profile has already been sampled above).
+                    # Keep coverage and contour source for overlays. Construct
+                    # the diagnostic edge layer only when its checkbox is on.
+                    diagnostics = True if include_contours else "surface"
+                    if sample_seed is None:
+                        geometry_seed=procedural_preview_seed(base,profile)
+                        effect=with_effects(base,profile,geometry_seed,
+                            sample_variation=True,include_debug=diagnostics,backend=procedural_backend,cancel=procedural_cancel)
+                        profile=replace(profile,**effect.reference.get('sampled_effects_delta',{}))
+                        sampling_decisions=effect.reference.get('sampling_receipt',{})
+                        pipeline_description=describe_augmentation_components(profile)
+                    else:
+                        profile=_jitter_augmentation_profile(requested_profile,random.Random(int(sample_seed)),
+                            source_size=base.image.shape[1::-1],source_layout=base.reference.get('plate_layout_gt'),receipt=sampling_decisions)
+                        pipeline_description=describe_augmentation_components(profile)
+                        effect=with_effects(base,profile,geometry_seed,sample_variation=False,
+                            include_debug=diagnostics,backend=procedural_backend,cancel=procedural_cancel)
+                    quality_report=inspect_quality(effect,procedural_quality_policy)
+                    base_quality=evaluate_quality(base,procedural_quality_policy)
+                    if base_quality['status']=='integrity_error':raise SampleIntegrityError(base_quality['reason'])
             else:
                 # Legacy CPU descriptors retain their strict reconstruction check.
                 base=render_clean(procedural_preview['text'],procedural_preview['category'],
@@ -9793,7 +10139,11 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
                     eu_symbol_version=procedural_preview.get('eu_symbol_version',EU_VERSION))
                 if not np.array_equal(base.image,image):
                     raise ValueError('Obraz podglądu nie odpowiada zapisanej recepturze generatora.')
-                effect=with_effects(base,profile,geometry_seed,sample_variation=False,include_debug=True)
+                if sample_seed is not None:
+                    profile=_jitter_augmentation_profile(requested_profile,random.Random(int(sample_seed)),
+                        source_size=base.image.shape[1::-1],source_layout=base.reference.get('plate_layout_gt'),receipt=sampling_decisions)
+                    pipeline_description=describe_augmentation_components(profile)
+                effect=with_effects(base,profile,geometry_seed,sample_variation=False,include_debug=True if include_contours else "surface")
             size=effect.image.shape[1::-1]
             geometry_result=dict(image=effect.image,geometry=effect.reference['geometry'],
                 bboxes=[yolo_box(g['bbox'],size) for g in effect.reference['glyphs']],
@@ -9803,7 +10153,15 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
             geometry_result['geometry']['procedural_source_backend']=base.reference.get('backend',{'kind':'cpu'})
             geometry_result['geometry']['procedural_effect_execution']=effect.reference.get('effect_execution',{})
             if 'source_snapshot' in procedural_preview:
-                preview_note+=' Baza '+procedural_preview['backend']['kind'].upper()+'; efekty CPU.'
+                execution=effect.reference.get('effect_execution',{})
+                preview_note+=' Baza '+procedural_preview['backend']['kind'].upper()+' · '+str(execution.get('material',''))+' · geometria: '+str(execution.get('geometry','CPU/OpenCV'))+'.'
+                preview_note+=f' Seed podglądu: {geometry_seed}.'
+                geometry_result['geometry']['procedural_effect_seed']=int(geometry_seed)
+                geometry_result['geometry']['procedural_quality']=quality_report
+                geometry_result['geometry']['procedural_base_quality']=base_quality
+                preview_note+=' '+quality_status_text(quality_report)
+                if base_quality['status']!='qualified':
+                    preview_note+=' Baza nie spełnia progów TRAIN; produkcja nie przyjmie jej wariantów.'
         else:
             render = _render_mz_sample if _profile_task_target(profile)=='char' else _apply_annotated_geometry
             geometry_result=render(image,objects,profile,geometry_seed,source_item=source_item,has_keypoints=kpt_count>0,
@@ -9871,10 +10229,13 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
             augmented_image, preview_backend = _apply_mt_scene_postprocess_cuda(
                 augmented_image,
                 profile,
-                seed=post_seed,
+                seed=post_seed, **(dict(source=source_frame,geometry=geometry_result['geometry'])
+                                    if hasattr(profile,'frame_version') else {}),
             )
             debug_payload = {"rain_edge_debug_mask": scene_debug_mask}
             preview_note += f" Backend: {preview_backend}."
+            if profile.rain_strength > .001 and preview_backend == "CPU/OpenCV/NumPy":
+                preview_note += " MT · deszcz · wspólne losowanie i raster CPU."
         else:
             augmented_image, debug_payload = _apply_image_postprocess(
                 augmented_image,
@@ -9895,8 +10256,15 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
     output_w,output_h=geometry_result['geometry']['output_size']
     if geometry_result['geometry'].get('work_area'):
         preview_note+=f' Źródło {full_w}×{full_h} px → wynik {output_w}×{output_h} px.'
+    procedural_quality=geometry_result['geometry'].get('procedural_quality')
+    base_quality=geometry_result['geometry'].get('procedural_base_quality')
+    qualified=bool(procedural_quality and base_quality and procedural_quality['status']=='qualified' and base_quality['status']=='qualified')
+    quality_fields=({'procedural_quality':procedural_quality,'procedural_base_quality':base_quality,
+                     'train_qualified':qualified,'variant_valid':qualified,
+                     'render_valid':True} if procedural_quality else {})
     return True, f"Podgląd augmentacji gotowy.{preview_note}", {
-        "preview_state": "augmented",
+        **quality_fields,
+        "preview_state": "quality_rejected" if procedural_quality and not quality_fields['train_qualified'] else "augmented",
         "source_geometry_status": source_status,
         "source": str(image_path),
         "original_rgb": original_rgb,
@@ -9912,6 +10280,8 @@ def _preview_augmentation_image(image_path: Path, profile: AugmentationProfile, 
         "full_output_size": [output_w,output_h],
         "preview_output_size": [augmented_image.shape[1],augmented_image.shape[0]],
         "preview_size": [image.shape[1],image.shape[0]],
+        **({"scene_tracks":debug_payload["scene_tracks"],"scene_receipt":debug_payload["scene_receipt"]}
+           if isinstance(debug_payload,dict) and "scene_tracks" in debug_payload else {}),
         "rain_edge_debug_mask": debug_payload.get("rain_edge_debug_mask") if isinstance(debug_payload, dict) else None,
         "original_rain_edge_debug_mask": build_rain_edge_debug_mask(image, profile) if include_contours else None,
         "contour_source_rgb": cv2.cvtColor(debug_payload['contour_source_image'],cv2.COLOR_BGR2RGB)
@@ -10190,6 +10560,11 @@ def get_augmentation_presets_dir(target: str | None = None) -> Path:
     return presets_dir
 
 
+def _profile_record(profile):
+    from .plate_scene_profile import scene_record
+    return scene_record(profile)
+
+
 def build_augmentation_preset_payload(
     profile: AugmentationProfile,
     *,
@@ -10216,7 +10591,7 @@ def build_augmentation_preset_payload(
             ),
         },
         "pipeline": describe_augmentation_components(profile),
-        "profile": asdict(profile),
+        "profile": _profile_record(profile),
     }
 
 
@@ -10252,14 +10627,21 @@ def save_augmentation_preset(
     return path
 
 
-def load_augmentation_preset(path: Path, *, target: str | None = None) -> AugmentationProfile:
+def read_augmentation_preset(path: Path) -> dict:
     payload = safe_load_yaml(Path(path)) if str(path).lower().endswith((".yaml", ".yml")) else None
     if payload is None:
-        try:
-            payload = json.loads(Path(path).read_text(encoding="utf-8"))
-        except Exception:
-            payload = {}
-    return augmentation_profile_from_mapping(payload or {'mz_work_area_mode':'original'}, target=target)
+        payload = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    if not isinstance(payload, dict) or not isinstance(payload.get("profile", payload), dict) or not payload.get("profile", payload):
+        raise ValueError("Nie można wczytać profilu.")
+    return payload
+
+
+def load_augmentation_preset(path: Path, *, target: str | None = None) -> AugmentationProfile:
+    payload = read_augmentation_preset(path)
+    raw = payload.get('profile',payload)
+    if target=='plate' and (raw.get('task_target')=='char' or 'scene_version' in raw):
+        raise ValueError('Wybierz profil efektów MT.')
+    return augmentation_profile_from_mapping(payload, target=target)
 
 
 def iter_augmentation_preset_files(target: str | None = None) -> list[Path]:
@@ -10333,7 +10715,7 @@ def _mt_scene_cuda_fastpath_eligible(profile: AugmentationProfile) -> bool:
         except Exception:
             return False
     try:
-        return bool(is_cuda_available())
+        return bool(cuda_allowed() and is_cuda_available())
     except Exception:
         return False
 
@@ -10369,7 +10751,7 @@ def _apply_mt_scene_night_cuda(image, profile: AugmentationProfile, torch):
     if strength <= 0.001 and light_strength <= 0.001 and bloom_strength <= 0.001 and iso_strength <= 0.001:
         return image
 
-    device = torch.device("cuda:0")
+    device = torch.device(cuda_device())
     x = torch.from_numpy(image).to(device=device, dtype=torch.float32) / 255.0
     h, w = int(x.shape[0]), int(x.shape[1])
     night = float(math.pow(strength, 0.82))
@@ -10494,7 +10876,7 @@ def _apply_mt_scene_coarse_noise_cuda(image, profile: AugmentationProfile, torch
     strength = max(0.0, min(0.08, float(getattr(profile, "noise_strength", 0.0) or 0.0)))
     if strength <= 0.0:
         return image
-    device = torch.device("cuda:0")
+    device = torch.device(cuda_device())
     x = torch.from_numpy(image).to(device=device, dtype=torch.float32)
     h, w = int(x.shape[0]), int(x.shape[1])
     grain = max(1, int(getattr(profile, "noise_grain_size", 1) or 1))
@@ -10569,7 +10951,7 @@ def _apply_mt_scene_rain_cuda(
         min(1.0, float(getattr(profile, "rain_lens_strength", 0.0) or 0.0)),
     )
 
-    device = torch.device("cuda:0")
+    device = torch.device(cuda_device())
     x = torch.from_numpy(image).to(device=device, dtype=torch.float32)
     # Keep the pre-lens scene. Subsequent passes rebind x, so no clone is needed.
     scene_base = x
@@ -10795,15 +11177,53 @@ def _apply_mt_scene_rain_cuda(
     )
 
 
-def _apply_mt_scene_postprocess_cuda(image, profile: AugmentationProfile, *, seed: int, backend="auto"):
+def _apply_mt_scene_postprocess_cuda(image, profile: AugmentationProfile, *, seed: int, backend="auto",
+                                     source=None, geometry=None):
+    if hasattr(profile,'frame_version'):
+        from .mt_scene import render
+        return render(image,profile,seed,source=image if source is None else source,
+                      geometry=geometry if geometry is not None else dict(output_size=image.shape[1::-1],seed=seed),
+                      backend=backend,legacy=_mt_legacy_postprocess)
+    return _mt_legacy_postprocess(image,profile,seed=seed,backend=backend)
+
+
+@lru_cache(maxsize=2)
+def _mt_night_snapshot(shape, pixels, values):
+    # MT ambient/night is independent of R1-R3. Retain the receiving image,
+    # as the MZ observer retains its material while a lamp is moved.
+    profile=AugmentationProfile(task_target='plate',**dict(values))
+    source=np.frombuffer(pixels,dtype='uint8').reshape(shape)
+    result=_apply_night_effect(source,profile)
+    result.setflags(write=False)
+    return result
+
+
+def _mt_cached_night(image,profile):
+    if image.nbytes>4*1024*1024:
+        return _apply_night_effect(image,profile)
+    keys=('night_strength','night_light_strength','night_light_warmth',
+          'night_bloom_strength','night_iso_noise_strength','seed')
+    values=tuple((key,getattr(profile,key)) for key in keys)
+    return _mt_night_snapshot(image.shape,image.tobytes(),values).copy()
+
+
+def _mt_legacy_postprocess(image, profile, *, seed, backend):
+    with procedural_lighting(True):
+        return _mt_legacy_postprocess_impl(image,profile,seed=seed,backend=backend)
+
+
+def _mt_legacy_postprocess_impl(image, profile, *, seed, backend):
     profile = _effective_image_profile(profile)
+    if hasattr(profile,'frame_version') and not profile.mt_glass_enabled:
+        profile=replace(profile,rain_lens_strength=0.)
     if backend == "cpu":
-        return _apply_image_postprocess(image, profile, random.Random(seed)), "CPU/OpenCV/NumPy"
+        return _apply_image_postprocess(image, profile, random.Random(seed),night_renderer=_mt_cached_night), "CPU/OpenCV/NumPy"
     if _has_active_traffic_headlight(profile):
         from .augmentation_compute import light_arrays, clear_light_cache
         try:
             with light_arrays(*image.shape[:2], backend=backend) as arrays:
-                out = _apply_image_postprocess(image, profile, random.Random(seed), light_arrays=arrays)
+                out = _apply_image_postprocess(image, profile, random.Random(seed), light_arrays=arrays,
+                                              night_renderer=_mt_cached_night)
                 return out, "CUDA/Torch lights + CPU effects" if arrays.cuda else "CPU/OpenCV/NumPy"
         except Exception as exc:
             clear_light_cache()
@@ -10829,7 +11249,7 @@ def _apply_mt_scene_postprocess_cuda(image, profile: AugmentationProfile, *, see
 
 
 def _plan_mz_work_area_series(dataset_dir, profile, rng, pool, source_limits,
-                              initial_generated_by_source, max_attempts, kpt_count, kpt_dim):
+                              initial_generated_by_source, max_attempts, kpt_count, kpt_dim, assigned_profiles=None):
     """Freeze native sampler decisions and geometric envelopes, without rendering.
 
     A failed render does not introduce a new, unplanned transform. The ordinary
@@ -10867,12 +11287,15 @@ def _plan_mz_work_area_series(dataset_dir, profile, rng, pool, source_limits,
                 cache[identity]=dict(size=(w,h),objects=objects,image_sha256=hashlib.sha256(raw).hexdigest(),
                     label_sha256=hashlib.sha256(label_path.read_bytes()).hexdigest())
             source=cache[identity];w,h=source['size']
-            applied=_jitter_augmentation_profile(profile,random.Random(seed),source_size=(w,h))
+            current,tag=assigned_profiles[len(plan)] if assigned_profiles else (profile,None)
+            applied=_jitter_augmentation_profile(current,random.Random(seed),source_size=(w,h))
             geometry=_mz_work_geometry(applied,w,h,seed,source['objects'])
-            # Validate this candidate before admitting it to the common envelope.
-            _resolve_mz_work_area(profile,(w,h),[geometry])
-            group=f'{w}x{h}'
-            groups.setdefault(group,dict(size=(w,h),geometries=[]))['geometries'].append(geometry)
+            group=None
+            if current.mz_work_area_mode!='original':
+                _resolve_mz_work_area(current,(w,h),[geometry])
+                group=f'{w}x{h}' + (f"/{tag['index']}" if tag else "")
+                groups.setdefault(group,dict(size=(w,h),geometries=[],profile=current))['geometries'].append(geometry)
+            if tag:log['effect_preset']=tag
             plan.append(dict(record=record,seed=seed,group=group,source=source,attempt=attempt))
             counts[key]=counts.get(key,0)+1
             log.update(status='PLANNED',group=group,parameters=geometry['parameters'],
@@ -10884,7 +11307,7 @@ def _plan_mz_work_area_series(dataset_dir, profile, rng, pool, source_limits,
                 detail=geometry_failure_details(exc,applied,source['size'],source['objects'],seed)
                 detail['scope']='finite_series_candidate'
                 log['geometry_failure']=detail
-    areas={key:_resolve_mz_work_area(profile,value['size'],value['geometries'],scope='frozen_series')
+    areas={key:_resolve_mz_work_area(value['profile'],value['size'],value['geometries'],scope='frozen_series')
            for key,value in groups.items()}
     payload=dict(schema='alpr.mz_work_area_plan.v1',groups=areas,attempts=attempt_log,
         planned=len(plan),seed=profile.seed,max_attempts=max_attempts,
@@ -10901,10 +11324,20 @@ def augment_yolo_dataset_train_split(
     progress_callback: Callable[[int, int, str], None] | None = None,
     balance_plan: Any = None,
     max_augmented_variants_per_source: int | None = None,
+    allowed_source_images: list[str] | None = None,
+    assigned_profiles=None,
 ) -> tuple[bool, str, dict]:
     """Create additional augmented samples in images/train and labels/train."""
     dataset_dir = Path(dataset_dir)
     profile = (profile or AugmentationProfile()).normalized()
+    batch_profile = profile
+    if getattr(profile,'mt_presets',None):
+        from .pz1_effect_presets import crop_schedule,normalize
+        if assigned_profiles is not None:
+            raise ValueError("Dwa plany presetów TRAIN.")
+        presets = normalize(profile.mt_presets,frames=True)
+        profile = replace(profile,mt_presets=[])
+        assigned_profiles = crop_schedule(presets,profile,profile.extra_count,target='plate')
     randomness_mode = normalize_augmentation_randomness_mode(getattr(profile, "randomness_mode", "realistic"))
     profile_jitter_label = f"per_sample_{randomness_mode}"
     stats = {
@@ -10968,6 +11401,11 @@ def augment_yolo_dataset_train_split(
         max_augmented_variants_per_source=max_augmented_variants_per_source,
     )
     stats.update(balance_stats)
+    if allowed_source_images is not None:
+        allowed={(dataset_dir/rel).resolve() for rel in allowed_source_images}
+        if any(not path.is_relative_to(dataset_dir.resolve()) for path in allowed):
+            raise ValueError('Dozwolony rodzic augmentacji wychodzi poza bazę TRAIN.')
+        pool=[record for record in pool if Path(record['image_path']).resolve() in allowed]
     pool = _select_augmentation_sample_pool(
         rng,
         pool,
@@ -10993,10 +11431,16 @@ def augment_yolo_dataset_train_split(
 
     max_attempts = max(profile.extra_count * 10, profile.extra_count + len(pool) * 2)
     planned=None;plan_index=0
-    if _profile_task_target(profile)=='char' and profile.mz_work_area_mode!='original':
+    if assigned_profiles is not None and (len(assigned_profiles)!=profile.extra_count
+            or any(_profile_task_target(q)!=_profile_task_target(profile) or
+            hasattr(q,'scene_version') for q,_ in assigned_profiles)):
+        raise ValueError("Niezgodny bilans presetów TRAIN.")
+    needs_plan=(any(q.mz_work_area_mode!='original' for q,_ in assigned_profiles)
+                if assigned_profiles else profile.mz_work_area_mode!='original')
+    if _profile_task_target(profile)=='char' and needs_plan:
         try:
             planned,work_plan=_plan_mz_work_area_series(dataset_dir,profile,rng,pool,source_limits,
-                initial_generated_by_source,max_attempts,kpt_count,kpt_dim)
+                initial_generated_by_source,max_attempts,kpt_count,kpt_dim,assigned_profiles)
             stats['work_area_plan']=work_plan
             for entry in work_plan['attempts']:
                 if entry['status']=='REJECTED':
@@ -11058,7 +11502,9 @@ def augment_yolo_dataset_train_split(
             continue
 
         sampling_decisions={}
-        sample_profile = _jitter_augmentation_profile(profile, random.Random(sample_seed),source_size=(image.shape[1],image.shape[0]),receipt=sampling_decisions)
+        slot=(plan_index-1 if planned_item else stats["generated"])
+        current,tag=assigned_profiles[slot] if assigned_profiles else (profile,None)
+        sample_profile = _jitter_augmentation_profile(current, random.Random(sample_seed),source_size=(image.shape[1],image.shape[0]),receipt=sampling_decisions)
         height, width = image.shape[:2]
         try:
             objects = _parse_yolo_label(label_path, kpt_count=kpt_count, kpt_dim=kpt_dim)
@@ -11085,7 +11531,7 @@ def augment_yolo_dataset_train_split(
             if _profile_task_target(sample_profile)=='char':
                 augmented=_render_mz_sample(image,objects,sample_profile,sample_seed,
                     source_item=source_item,has_keypoints=has_keypoints,include_debug=False,
-                    work_area=stats['work_area_plan']['groups'][planned_item['group']] if planned_item else None)
+                    work_area=stats['work_area_plan']['groups'][planned_item['group']] if planned_item and planned_item['group'] else None)
             else:
                 augmented=_apply_annotated_geometry(image,objects,sample_profile,sample_seed,
                     source_item=source_item,has_keypoints=has_keypoints)
@@ -11129,7 +11575,8 @@ def augment_yolo_dataset_train_split(
                 augmented["image"], sample_profile, seed=(sample_seed + 31337) % 2_147_483_647)
             post_seed = (sample_seed + 7919) % 2_147_483_647 or 1
             augmented_image, backend_used = _apply_mt_scene_postprocess_cuda(
-                augmented_image, sample_profile, seed=post_seed)
+                augmented_image, sample_profile, seed=post_seed,
+                **(dict(source=image,geometry=augmented["geometry"]) if hasattr(sample_profile,"frame_version") else {}))
         if backend_used.startswith("CUDA/"):
             stats["cuda_scene_fastpath_generated"] = int(
                 stats.get("cuda_scene_fastpath_generated", 0) or 0
@@ -11147,6 +11594,12 @@ def augment_yolo_dataset_train_split(
         if render_record is not None:render_record.update(status='SAVED',image=out_img.relative_to(dataset_dir).as_posix())
 
         stats["generated"] += 1
+        if assigned_profiles and _profile_task_target(profile)=='plate':
+            if tag:
+                counts = stats.setdefault('preset_counts',{})
+                counts[tag['name']] = counts.get(tag['name'],0)+1
+            else:
+                stats['current_profile_count']=stats.get('current_profile_count',0)+1
         generated_by_source[source_key] = int(generated_by_source.get(source_key, 0) or 0) + 1
         from ..ranking.scene_classification import source_sha
         source_photo_sha=augmented['geometry'].get('source_photo_sha256') or source_sha(source_item) or None
@@ -11160,9 +11613,10 @@ def augment_yolo_dataset_train_split(
                 "augmentation_seed": sample_seed,
                 "planned_attempt": planned_item['attempt'] if planned_item else attempts,
                 "applied_profile": asdict(_effective_image_profile(sample_profile)),
-                "sampling": sampling_receipt(profile,sample_profile,(width,height),sampling_decisions),
+                "sampling": sampling_receipt(current,sample_profile,(width,height),sampling_decisions),
+                **({"effect_preset":tag} if tag else {}),
                 "execution_backend": backend_used,
-                "randomness_mode": randomness_mode,
+                "randomness_mode": current.randomness_mode,
                 "source_image_sha256": hashlib.sha256(image_bytes).hexdigest(),
                 "source_photo_sha256": source_photo_sha,
                 "source_photo_identity": "RECORDED_SOURCE_SHA" if source_photo_sha else "NOT_RECORDED; see immediate parent artifact SHA and lineage",
@@ -11203,7 +11657,7 @@ def augment_yolo_dataset_train_split(
             message+=' Wspólny obszar własny nie spełnia ograniczeń zasobów: '+str(limit)
     stats['completion_ok']=bool(ok)
     stats['completion_status']='COMPLETED' if ok else 'PARTIAL' if stats['generated'] else 'NO_OUTPUT'
-    profile_payload = _build_augmentation_profile_payload(dataset_dir, profile, stats, generated_files)
+    profile_payload = _build_augmentation_profile_payload(dataset_dir, batch_profile, stats, generated_files)
     _write_manifest(dataset_dir, profile_payload)
     _write_augmentation_profile_files(dataset_dir, profile_payload)
 

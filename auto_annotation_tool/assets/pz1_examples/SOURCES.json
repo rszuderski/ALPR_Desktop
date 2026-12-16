@@ -1,0 +1,88 @@
+{
+  "photo": "1987 Massachusetts Sample License Plate.jpg",
+  "author": "Rouge Falconer",
+  "license": "Public domain (Wikimedia Commons, PD-textlogo)",
+  "source": "https://commons.wikimedia.org/wiki/File:1987_Massachusetts_Sample_License_Plate.jpg",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/a/a5/1987_Massachusetts_Sample_License_Plate.jpg",
+  "modified": "changed.png: ALPR augmentation of photo.jpg. No training use.",
+  "procedural": "ALPR render_clean + with_effects, FZI099ML ordinary, 4x, seed 78",
+  "brightness": 0.0,
+  "blur": 1.0,
+  "hashes": {
+    "base.png": "a7ef248ee68750aa45512f480f45ca74a7d663a41880134f7a307c1502484673",
+    "changed.png": "8824e5626729217a4f8929c1585f3e1bae1ec551d808aa487a687b65ecb892c5",
+    "effect.png": "009627a5a16305077a8f967e68b4fb0d331e9ca60852b240da51c98201f65998",
+    "photo.jpg": "6663fae940ddf2e3e145443ca016cd1daefbc05587209f22ab59c6a5891a51bb"
+  },
+  "mt": {
+    "source": "https://commons.wikimedia.org/wiki/File:Polski_126p-el_yellow_F.jpg",
+    "source_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/90/Polski_126p-el_yellow_F.jpg/960px-Polski_126p-el_yellow_F.jpg",
+    "source_sha256": "a41005c216e499be0510c52468d8a42b1443b036152194ea1df4cfe440292761",
+    "author": "Christopher Ziemnowicz (CZmarlin)",
+    "date": "2009-05-20",
+    "license": "Public domain (PD-self, Wikimedia Commons)",
+    "purpose": "Offline UI illustration only. Do not include in datasets.",
+    "preview": "ALPR preview_augmentation_image. Full frame, original_rgb and augmented_rgb, unchanged_mt_scene.",
+    "source_size": [
+      960,
+      720
+    ],
+    "preview_size": [
+      931,
+      698
+    ],
+    "profile": {
+      "task_target": "plate",
+      "enabled": true,
+      "extra_count": 1,
+      "brightness_limit": 0.19,
+      "dark_relief_strength": 0,
+      "night_light_strength": 0,
+      "randomness_mode": "fixed",
+      "seed": 42
+    },
+    "hashes": {
+      "mt_original.png": "0cb499befd8dddc24c06c722a57650700908c84fead1d616ed34691e368d7211",
+      "mt_brightness.png": "7d41b2e998462af6a0bc2ba9100c193f32ae42f9d8c4cbfc10d0fe6f5a7657a7"
+    },
+    "control_example": "Manually marked plate outline on mt_original.png for help only. The invalid case swaps corners 3 and 4.",
+    "outline_xy": [
+      [
+        109,
+        470
+      ],
+      [
+        261,
+        523
+      ],
+      [
+        268,
+        574
+      ],
+      [
+        116,
+        518
+      ]
+    ],
+    "detail_box": [
+      73,
+      438,
+      304,
+      610
+    ]
+  },
+  "histogram": {
+    "source": "Control example. ALPR generate_batch, train_histogram, car_single ordinary, prefix NO, CPU, 2x area, 100% without effects. Only character frequencies are used in UI.",
+    "seed": 56,
+    "images": 20,
+    "counts": {
+      "2": 8,
+      "5": 17,
+      "7": 10,
+      "N": 20
+    },
+    "increment": {
+      "N": 10
+    }
+  }
+}

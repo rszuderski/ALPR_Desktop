@@ -164,14 +164,24 @@ def _build_history_tree(self, parent):
 
 def _build_history_heading(self, parent):
     from .z4_research_graph import open_research_graph
-    header=ttk.Frame(parent)
-    header.columnconfigure(0,weight=1)
-    ttk.Label(header,text="Wybierz trening z listy, aby zobaczyć konfigurację i metryki.",style="PanelMuted.TLabel",wraplength=640).grid(row=0,column=0,sticky="w")
+    header=ttk.Frame(parent,padding=(0,8,0,0))
+    header.columnconfigure(1,weight=1)
+    ttk.Label(header,text='Filtruj',style='PanelMuted.TLabel').grid(row=0,column=0,sticky='w',padx=(0,8))
+    self.history_filter_var=tk.StringVar(header)
+    self.history_filter=ttk.Entry(header,textvariable=self.history_filter_var,width=24)
+    self.history_filter.grid(row=0,column=1,sticky='ew',padx=(0,8))
+    self.history_count=ttk.Label(header,text='',style='PanelMuted.TLabel')
+    self.history_count.grid(row=0,column=2,padx=(0,12))
+    def changed(*_):
+        view=getattr(self,'_pz2_design',None)
+        if view:view.filter_history()
+    self.history_filter_var.trace_add('write',changed)
+    self.history_filter.bind('<Escape>',lambda e:self.history_filter_var.set(''))
     def open_graph():
         self._research_graph_window=open_research_graph(self.frame,on_run=self._open_run_details_modal)
         return self._research_graph_window
-    self.research_graph_button=ttk.Button(header,text="Przebieg badań i dowody",command=open_graph)
-    self.research_graph_button.grid(row=0,column=1,sticky="e",padx=(8,0))
+    self.research_graph_button=ttk.Button(header,text='Przebieg badań i dowody',command=open_graph)
+    self.research_graph_button.grid(row=0,column=3,sticky='e')
     return header
 
 
@@ -183,6 +193,7 @@ def _populate_training_model_menu(host, menu):
         if run is None or not host._is_history_run_fine_tune_candidate(run):
             continue
         def choose(iid=iid):
+            if hasattr(host,"history_filter_var"):host.history_filter_var.set("")
             host.tree.selection_set(iid)
             host.tree.see(iid)
             host._select_selected_run_as_fine_tune_base()
@@ -201,15 +212,21 @@ def _build_train_tab(self):
     root = ttk.Frame(self.tab_train, padding=5)
     root.pack(fill=tk.BOTH, expand=True)
     root.columnconfigure(0, weight=1)
-    root.rowconfigure(0, weight=1)
+    root.rowconfigure(1, weight=1)
+    self._pz2_execution_bar = ttk.Frame(root, padding=(12, 8), style="Panel.TFrame")
+    self._pz2_execution_bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+    from .compute_stations import build_selector
+    build_selector(self, self._pz2_execution_bar, toolbar=True)
 
     self.train_pane = ttk.PanedWindow(root, orient=tk.HORIZONTAL)
-    self.train_pane.grid(row=0, column=0, sticky="nsew")
+    self.train_pane.grid(row=1, column=0, sticky="nsew")
 
-    self.left = ttk.LabelFrame(self.train_pane, text=" Trening ", padding=9)
-    self.right = ttk.LabelFrame(self.train_pane, text=" Wyniki i narzędzia ", padding=8)
-    self.train_pane.add(self.left, weight=5)
-    self.train_pane.add(self.right, weight=9)
+    self.left = ttk.LabelFrame(self.train_pane, text=" Trening ", padding=(0, 8), style="PZ2.Section.TLabelframe")
+    self.right = ttk.Frame(self.train_pane, padding=(12, 0, 0, 0), style="Panel.TFrame")
+    self.train_pane.add(self.left, weight=0)
+    self.train_pane.add(self.right, weight=1)
+    from .z4_training_design import build_results
+    build_results(self)
 
     self.left.grid_rowconfigure(0, weight=1)
     self.left.grid_columnconfigure(0, weight=1)
@@ -251,8 +268,6 @@ def _build_train_tab(self):
     self.train_left_settings_col = ttk.Frame(self.train_left_content, style="Panel.TFrame")
     settings_col = self.train_left_settings_col
     settings_col.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
-    from .compute_stations import build_selector
-    build_selector(self, settings_col)
 
     # One form; the former cockpit repeated the four sections below.
     self.free_training_route_host = self.free_training_route_title_lbl = None
@@ -936,6 +951,8 @@ def _build_train_tab(self):
     self._register_train_left_wrap_target(self.train_recommendation_note_lbl, padding=16, min_wrap=220)
 
     z4_fine_tune_protocol.build_panel(self, settings_col)
+    from .z4_dynamic_mz import install as install_dynamic_mz
+    install_dynamic_mz(self,settings_col)
     z4_mz_experiment.build_section(self, settings_col)
     self.epochs_var.trace_add("write", lambda *args: self._refresh_training_recommendation_table())
     self.epochs_var.trace_add("write", lambda *args: self._refresh_training_execution_summary())
@@ -1074,7 +1091,7 @@ def _build_train_tab(self):
     )
     self.btn_stop_train.grid(row=0, column=2, sticky="e", padx=(8, 0))
 
-    self.training_monitor = z4_fine_tune_protocol.disclosure(self, settings_col, "Monitorowanie treningu")
+    self.training_monitor = z4_fine_tune_protocol.disclosure(self, self._pz2_monitor_body, "Monitorowanie treningu")
     monitor_body = self.training_monitor.body
     self.training_effective_label = ttk.Label(monitor_body, text='', wraplength=480, justify=tk.LEFT, style='PanelMuted.TLabel')
     self.training_effective_label.pack(fill=tk.X, pady=(0, 6))
@@ -1292,7 +1309,7 @@ def _build_train_tab(self):
     self._set_train_live_metrics(None)
 
     terminal_tools = ttk.Frame(root, style="Panel.TFrame")
-    terminal_tools.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+    terminal_tools.grid(row=2, column=0, sticky="ew", pady=(8, 0))
 
     self.btn_toggle_step4_train_log = ttk.Button(
         terminal_tools,
@@ -1308,7 +1325,7 @@ def _build_train_tab(self):
     ).pack(side=tk.LEFT, padx=(8, 0))
 
     self.step4_train_log_host = ttk.Frame(root, style="Panel.TFrame")
-    self.step4_train_log_host.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+    self.step4_train_log_host.grid(row=3, column=0, sticky="ew", pady=(6, 0))
 
     self.step4_train_log_frame = ttk.LabelFrame(
         self.step4_train_log_host,
@@ -1367,16 +1384,6 @@ def _build_train_tab(self):
         style="Panel.TFrame",
     )
 
-
-    self.right_nb = ttk.Notebook(self.right)
-    self.right_nb.pack(fill=tk.BOTH, expand=True)
-
-    self.hist_tab = ttk.Frame(self.right_nb)
-    self.ranking_tab = ttk.Frame(self.right_nb)
-    self.right_nb.add(self.hist_tab, text="Historia treningów")
-    self.right_nb.add(self.ranking_tab, text="Ranking")
-    self._step4_ranking_tab_visible = True
-    self.right_nb.bind("<<NotebookTabChanged>>", self._sync_step4_analysis_nav_buttons)
 
     hist_top = ttk.Frame(self.hist_tab, padding=(8, 0, 6, 0), style="Panel.TFrame")
     hist_top.pack(fill=tk.BOTH, expand=True)
@@ -1598,7 +1605,7 @@ def _build_train_tab(self):
 
     _build_history_heading(self, history_area).grid(row=0, column=0, sticky="ew", pady=(0, 8))
 
-    hist_tree_shell = ttk.LabelFrame(history_area, text=" Historia treningów ", padding=6)
+    hist_tree_shell = ttk.Frame(history_area, padding=0, style="Panel.TFrame")
     hist_tree_shell.grid(row=1, column=0, sticky="nsew")
     _build_history_tree(self, hist_tree_shell)
     self.history_context_menu = tk.Menu(self.tree, tearoff=0)
@@ -1629,96 +1636,20 @@ def _build_train_tab(self):
         highlightthickness=0,
     )
     hist_actions.grid(row=2, column=0, sticky="ew", pady=(8, 0))
-    tk.Label(
-        hist_actions,
-        text="Zaznacz treningi checkboxami lub Ctrl/Shift. Spacja zmienia wybór; dwuklik w wierszu otwiera szczegóły.",
-        bg=palette.get("panel", "#252526"),
-        fg=palette.get("muted", "#c7c7c7"),
-        font=("Segoe UI", 8),
-        anchor=tk.W,
-        justify=tk.LEFT,
-        bd=0,
-        padx=2,
-        pady=0,
-    ).pack(anchor=tk.W, fill=tk.X, pady=(0, 7))
-
-    hist_buttons_row = tk.Frame(
-        hist_actions,
-        bg=palette.get("panel", "#252526"),
-        bd=0,
-        highlightthickness=0,
-    )
-    hist_buttons_row.pack(fill=tk.X, padx=(2, 0))
-    hist_buttons_row.grid_columnconfigure(0, weight=0)
-    hist_buttons_row.grid_columnconfigure(1, weight=0)
-
-    def _history_action_button(text: str, command):
-        base_bg = palette.get("panel_alt", "#2d2d30")
-        hover_bg = palette.get("button_hover", palette.get("panel_alt", "#2d2d30"))
-        border = palette.get("success", "#4ec9b0")
-        border_hover = palette.get("accent_hover", palette.get("success", "#4ec9b0"))
-        wrapper = tk.Frame(
-            hist_buttons_row,
-            bg=border,
-            bd=0,
-            highlightthickness=0,
-            padx=1,
-            pady=1,
-        )
-        button = tk.Button(
-            wrapper,
-            text=text,
-            command=command,
-            bg=base_bg,
-            fg=palette.get("fg", "#f3f3f3"),
-            activebackground=hover_bg,
-            activeforeground=palette.get("fg", "#f3f3f3"),
-            font=("Segoe UI Semibold", 9),
-            bd=0,
-            relief=tk.FLAT,
-            highlightthickness=0,
-            padx=16,
-            pady=8,
-            cursor="hand2",
-        )
-        button.pack(fill=tk.BOTH, expand=True)
-
-        def _enter(_event=None):
-            try:
-                wrapper.configure(bg=border_hover)
-                button.configure(bg=hover_bg)
-            except Exception:
-                pass
-
-        def _leave(_event=None):
-            try:
-                wrapper.configure(bg=border)
-                button.configure(bg=base_bg)
-            except Exception:
-                pass
-
-        wrapper.bind("<Enter>", _enter, add="+")
-        wrapper.bind("<Leave>", _leave, add="+")
-        button.bind("<Enter>", _enter, add="+")
-        button.bind("<Leave>", _leave, add="+")
-        return wrapper
-
-    _history_action_button(
-        "Szczegóły treningu",
-        self._open_selected_run_details,
-    ).grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=(0, 2))
-    _history_action_button(
-        "Porównaj wybrane",
-        self._open_selected_runs_compare,
-    ).grid(row=0, column=1, sticky="ew", pady=(0, 2))
-    _history_action_button(
-        "Dotrenuj wybrany model",
-        self._select_selected_run_as_fine_tune_base,
-    ).grid(row=1, column=0, sticky="ew", padx=(0, 8), pady=(6, 0))
-    _history_action_button(
-        "Ocena na zbiorze testowym",
-        self._open_selected_run_validation_modal,
-    ).grid(row=1, column=1, sticky="ew", pady=(6, 0))
+    self.history_selection = ttk.Label(hist_actions, text='', justify='left', wraplength=800, style='PanelMuted.TLabel')
+    self.history_selection.pack(fill='x', pady=(0, 8))
+    hist_buttons_row = self._pz2_history_actions = ttk.Frame(hist_actions)
+    hist_buttons_row.pack(fill='x')
+    self._pz2_history_buttons = []
+    for i, (text, callback) in enumerate((
+        ('Szczegóły treningu', self._open_selected_run_details),
+        ('Porównaj wybrane', self._open_selected_runs_compare),
+        ('Dotrenuj wybrany model', self._select_selected_run_as_fine_tune_base),
+        ('Ocena na zbiorze testowym', self._open_selected_run_validation_modal),
+    )):
+        button = ttk.Button(hist_buttons_row, text=text, command=callback)
+        button.grid(row=i//2,column=i%2,sticky='ew',padx=(0,8),pady=(0,8))
+        self._pz2_history_buttons.append(button)
 
     self._build_ranking_panel_v2(self.ranking_tab)
     self._refresh_step4_analysis_tab_visibility()
@@ -1726,7 +1657,7 @@ def _build_train_tab(self):
     self._set_history_run_tables(None)
 
     self.step4_train_nav = ttk.Frame(root)
-    self.step4_train_nav.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+    self.step4_train_nav.grid(row=4, column=0, sticky="ew", pady=(8, 0))
 
     self.btn_step4_train_back = ttk.Button(
         self.step4_train_nav,
@@ -1817,6 +1748,8 @@ def _build_train_tab(self):
     self._bind_scroll_canvas_children(self.train_left_content, self.train_left_canvas)
     self.frame.after_idle(self._sync_train_left_scrollregion)
     self.frame.after_idle(self._update_training_dataset_hint_wraplength)
+    from .z4_training_design import install as install_design
+    install_design(self)
     self.frame.after_idle(self._sync_train_left_canvas_width)
     self.frame.after_idle(self._init_train_pane_layout)
     self.frame.bind_all("<MouseWheel>", self._on_train_left_global_mousewheel, add="+")

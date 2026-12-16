@@ -443,6 +443,7 @@ class Z4AsyncTrainingPreflightTests(unittest.TestCase):
         trainer._reset_runtime_state = Mock()
         trainer._materialize_official_pretrained_checkpoint = Mock(return_value=str(checkpoint))
         with patch.object(trainer_module, "YOLO_AVAILABLE", True), \
+             patch.object(trainer_module.CONFIG, "WORKSPACE_DIR", Path(self.temp.name) / "workspace"), \
              patch.object(trainer_module, "get_yolo_class", return_value=object), \
              patch.object(trainer_module, "_patch_ultralytics_save_model_closed_file_bug"), \
              patch.object(trainer_module.subprocess, "Popen", side_effect=OSError("spawn failed")) as spawn:
@@ -518,7 +519,9 @@ class Z4AsyncTrainingPreflightTests(unittest.TestCase):
         host._dataset_variant_choices = []
         self.assertFalse(z4_training_metrics._validate_training_source_lightweight(host)["ok"])
         with patch.object(z4_training_metrics.CAMPAIGN, "get_active_project_name", return_value="demo"):
-            self.assertTrue(z4_training_metrics._validate_training_source_lightweight(host)["ok"])
+            self.assertFalse(z4_training_metrics._validate_training_source_lightweight(host)["ok"])
+            with patch('auto_annotation_tool.gui.z4_dataset_sources._current_project_char_source', return_value=True):
+                self.assertTrue(z4_training_metrics._validate_training_source_lightweight(host)["ok"])
             host._infer_dataset_target = lambda _path: "plate"
             self.assertFalse(z4_training_metrics._validate_training_source_lightweight(host)["ok"])
 

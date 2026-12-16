@@ -29,7 +29,7 @@ def snapshot_protection(workspace):
                 blocked_transfer=sorted(blocked["val"] | final))
 
 
-def prepare_dataset(root, destination, *, target, workspace, transfer=True):
+def prepare_dataset(root, destination, *, target, workspace, transfer=True,dynamic_source_proof=None):
     import yaml
     from auto_annotation_tool.registry.source_purpose import require_dataset_allowed, current_store
     from auto_annotation_tool.training.source_inventory import build_source_inventory, _resolve_scene, IMAGE_SUFFIXES
@@ -108,6 +108,9 @@ def prepare_dataset(root, destination, *, target, workspace, transfer=True):
             row.pop("source_image", None)  # external local hint, never a worker dependency
             metadata.append(row)
     destination.mkdir(parents=True, exist_ok=True)
+    if dynamic_source_proof:
+        from .dynamic_mz import transport_inventory
+        inventory=transport_inventory(inventory,dynamic_source_proof)
     # Ultralytics resolves a YAML without 'path' relative to that YAML file.
     execution_cfg = {key: cfg[key] for key in ("names", "nc", "kpt_shape", "flip_idx") if key in cfg}
     execution_cfg.update(train="images/train", val="images/val")

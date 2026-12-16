@@ -742,22 +742,9 @@ class AnnotationTab:
 
     def _get_available_devices(self, *, allow_probe: bool = False):
         devices = [self._auto_device_label(), self._cpu_device_label()]
-        if not bool(getattr(self, "_startup_ui_ready", False)):
-            return devices
-        cached = getattr(self, "_available_devices_cache", None)
-        if isinstance(cached, list) and cached:
-            return list(cached)
-        if not allow_probe:
-            return devices
-        try:
-            import torch
-            if torch.cuda.is_available():
-                for i in range(torch.cuda.device_count()):
-                    name = torch.cuda.get_device_name(i)
-                    devices.append(f"cuda:{i} ({name})")
-        except: pass
-        self._available_devices_cache = list(devices)
-        self._available_devices_cache_time = time.monotonic()
+        getter = getattr(self.app, "get_available_yolo_devices", None)
+        if callable(getter):
+            return list(getter()) or devices
         return devices
 
     def _normalize_selected_device(self, raw_value: str | None = None, devices=None) -> str:
@@ -794,28 +781,11 @@ class AnnotationTab:
 
     def _device_to_ultralytics(self, device_str: str):
         raw = str(device_str or "").strip().lower()
-        if not raw or raw.startswith("auto"):
-            try:
-                import torch
-                if torch.cuda.is_available():
-                    return 0
-            except Exception:
-                pass
-            return "cpu"
-
+        if raw.startswith("cuda:"):
+            return int(raw.split(":")[1].split()[0])
         if raw.startswith("cpu"):
             return "cpu"
-
-        if raw.startswith("cuda:"):
-            try:
-                import torch
-                if not torch.cuda.is_available():
-                    return "cpu"
-                return int(str(device_str).split(":")[1].split()[0])
-            except Exception:
-                return "cpu"
-
-        return "cpu"
+        return 0 if any(x.lower().startswith("cuda:") for x in self._get_available_devices()) else "cpu"
 
     def _update_device_hint(self, event=None):
         label = getattr(self, "device_hint_lbl", None)

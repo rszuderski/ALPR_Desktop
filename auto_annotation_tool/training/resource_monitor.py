@@ -63,6 +63,8 @@ def _windows_virtual_memory() -> dict:
 
     total = int(status.ullTotalPhys)
     available = int(status.ullAvailPhys)
+    if not total or not 0 <= available <= total:
+        return {}
     used = max(0, total - available)
     percent = (used / total) * 100.0 if total else 0.0
     return {
@@ -78,15 +80,48 @@ def sample_system_memory() -> dict:
     if psutil is not None:
         try:
             vm = psutil.virtual_memory()
+            if not vm.total or not 0 <= vm.available <= vm.total:
+                return _windows_virtual_memory()
             return {
-                "ram_total_mib": _mib(getattr(vm, "total", 0)),
-                "ram_available_mib": _mib(getattr(vm, "available", 0)),
-                "ram_used_mib": _mib(getattr(vm, "used", 0)),
-                "ram_percent": round(float(getattr(vm, "percent", 0.0) or 0.0), 1),
+                "ram_total_mib": _mib(vm.total),
+                "ram_available_mib": _mib(vm.available),
+                "ram_used_mib": _mib(vm.used),
+                "ram_percent": round(float(vm.percent), 1),
             }
         except Exception:
             pass
     return _windows_virtual_memory()
+
+
+def sample_memory_details() -> dict:
+    """System commit and this process's working set. Missing counters stay absent."""
+    data = {}
+    if psutil is not None:
+        try:
+            info = psutil.Process().memory_info()
+            data["process_mib"] = _mib(info.rss)
+            if getattr(info, "private", None) is not None:
+                data["private_mib"] = _mib(info.private)
+        except (psutil.Error, OSError, AttributeError):
+            pass
+    if os.name == "nt":
+        class PerformanceInfo(ctypes.Structure):
+            _fields_ = ([("cb", ctypes.c_ulong)] +
+                        [(k, ctypes.c_size_t) for k in (
+                            "CommitTotal", "CommitLimit", "CommitPeak", "PhysicalTotal",
+                            "PhysicalAvailable", "SystemCache", "KernelTotal", "KernelPaged",
+                            "KernelNonpaged", "PageSize")] +
+                        [(k, ctypes.c_ulong) for k in ("HandleCount", "ProcessCount", "ThreadCount")])
+        info = PerformanceInfo()
+        info.cb = ctypes.sizeof(info)
+        try:
+            if (ctypes.windll.psapi.GetPerformanceInfo(ctypes.byref(info), info.cb)
+                    and info.PageSize and info.CommitLimit):
+                data["commit_mib"] = _mib(info.CommitTotal * info.PageSize)
+                data["commit_limit_mib"] = _mib(info.CommitLimit * info.PageSize)
+        except (OSError, AttributeError):
+            pass
+    return data
 
 
 def sample_system_gpu_memory() -> dict:
@@ -116,7 +151,8 @@ def sample_system_gpu_memory() -> dict:
         for index in range(count.value):
             handle=ctypes.c_void_p();name=ctypes.create_string_buffer(96);memory=Memory()
             if library.nvmlDeviceGetHandleByIndex_v2(ctypes.c_uint(index),ctypes.byref(handle))!=0:continue
-            library.nvmlDeviceGetName(handle,name,ctypes.c_uint(len(name)))
+            if library.nvmlDeviceGetName(handle,name,ctypes.c_uint(len(name)))!=0:
+                name.value=f"GPU {index}".encode()
             status=library.nvmlDeviceGetMemoryInfo(handle,ctypes.byref(memory))
             valid=status==0 and memory.total>0 and memory.used<=memory.total and memory.free<=memory.total
             devices.append(dict(index=index,name=name.value.decode('utf-8','replace'),available=valid,
@@ -130,9 +166,11 @@ def sample_system_gpu_memory() -> dict:
 
 
 def format_desktop_resources(snapshot, *, compact=False):
-    if not snapshot or 'ram_available_mib' not in snapshot:return 'RAM: oczekiwanie na pomiar · VRAM: N/D'
-    text=(f"RAM {snapshot['ram_used_mib']:.0f}/{snapshot['ram_total_mib']:.0f} MiB "
-          f"({snapshot['ram_percent']:.0f}%) · dostępne {snapshot['ram_available_mib']:.0f} MiB")
+    snapshot = snapshot or {}
+    text = "RAM: N/D"
+    if all(snapshot.get(k) is not None for k in ('ram_used_mib','ram_total_mib','ram_percent','ram_available_mib')):
+        text=(f"RAM {snapshot['ram_used_mib']:.0f}/{snapshot['ram_total_mib']:.0f} MiB "
+              f"({snapshot['ram_percent']:.0f}%) · dostępne {snapshot['ram_available_mib']:.0f} MiB")
     gpu=snapshot.get('gpu',{})
     devices=gpu.get('devices',[])
     if devices:
@@ -140,10 +178,17 @@ def format_desktop_resources(snapshot, *, compact=False):
             label=f"GPU {device['index']}" if compact else device['name']
             value=(f"{device['used_mib']:.0f}/{device['total_mib']:.0f} MiB" if device['available']
                    else 'N/D'+('' if compact else ': '+device['reason']))
+            if not compact and device['available'] and device.get("free_mib") is not None:
+                value+=f" · dostępne {device['free_mib']:.0f} MiB"
             text+=f' · VRAM {label}: {value}'
     else:text+=' · VRAM: N/D'+('' if compact else ': '+gpu.get('reason','Brak pomiaru.'))
     if not compact and snapshot.get('gpu_sampled_monotonic'):
         text+=f" · odczyt VRAM sprzed {max(0,time.monotonic()-snapshot['gpu_sampled_monotonic']):.0f} s (sterownik, razem z rezerwacją systemową)"
+    if not compact:
+        def mib(key):
+            return f"{snapshot[key]:.0f}" if snapshot.get(key) is not None else "N/D"
+        text += (f" · RSS aplikacji {mib('process_mib')} MiB"
+                 f" · commit systemu {mib('commit_mib')}/{mib('commit_limit_mib')} MiB")
     if snapshot.get('stale'):text+=' · odczyt nieaktualny'
     return text
 
@@ -176,9 +221,7 @@ class DesktopResourceSampler:
             self._gpu_cache=sample_system_gpu_memory();self._gpu_sampled_at=time.monotonic()
         snapshot=sample_system_memory()
         snapshot.update(gpu=self._gpu_cache,gpu_sampled_monotonic=self._gpu_sampled_at,sampled_monotonic=time.monotonic())
-        if psutil is not None:
-            try:snapshot['process_mib']=_mib(psutil.Process().memory_info().rss)
-            except Exception:pass
+        snapshot.update(sample_memory_details())
         snapshot['sample_cost_ms']=(time.perf_counter()-start)*1000
         if not self.closed:self.samples.put_nowait(snapshot)
 

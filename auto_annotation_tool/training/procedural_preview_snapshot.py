@@ -11,12 +11,43 @@ from pathlib import Path
 import copy
 import hashlib
 import json
+import tempfile
 import threading
 import uuid
 import numpy as np
 
 _lock=threading.RLock()
 _entries={}
+
+
+def procedural_preview_seed(sample, profile):
+    """One deterministic seed for the generator and its modal preview.
+
+    Keep the sample seed for the default layout. A deliberate effect-layout
+    reroll (profile.seed) is a stable preview-only salt. Batch generation
+    retains its existing per-variant seed contract.
+    """
+    base_seed = int(sample.reference['seed'])
+    layout_seed = int(getattr(profile, 'seed', 42) or 42)
+    if layout_seed == 42:
+        return base_seed
+    key = f'{base_seed}:{layout_seed}'.encode('ascii')
+    return int.from_bytes(hashlib.sha256(key).digest()[:4], 'big') & 0x7fffffff
+
+
+@contextmanager
+def editor_input(base, policy):
+    """Make one private, sealed source for the editor or the picker comparison."""
+    from ..synthetic_plates.batch import _write_preview_sample
+    with tempfile.TemporaryDirectory(prefix="alpr-procedural-preview-") as temp:
+        root = Path(temp)
+        row = _write_preview_sample(root, base, policy=policy)
+        names = json.dumps(list("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+        (root / "data.yaml").write_text("names: " + names + "\n", "utf-8")
+        with sample_snapshot(base, root, row) as preview:
+            item = dict(row, plate_layout_gt=base.reference['plate_layout_gt'], procedural_preview=preview)
+            (root / "metadata_manifest.json").write_text(json.dumps(dict(items=[item])), "utf-8")
+            yield root / row["image_path"], preview
 
 
 def _json_hash(value):
@@ -106,4 +137,7 @@ def checked_snapshot(descriptor,image,image_path):
     if entry is None:raise ValueError('Próbka edytora wygasła. Otwórz edytor ponownie z generatora.')
     _validate(entry,descriptor,image,image_path)
     yield entry['sample']
+    with _lock:
+        if _entries.get(token) is not entry:
+            raise ValueError('Próbka edytora wygasła podczas renderowania.')
     _validate(entry,descriptor,image,image_path)

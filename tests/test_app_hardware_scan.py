@@ -304,13 +304,14 @@ class HardwareScanTests(unittest.TestCase):
 
     def test_shared_scan_collects_vram_without_writing_cache_from_worker(self):
         app = self.app
-        cuda = SimpleNamespace(is_available=lambda: True, device_count=lambda: 1,
-                               get_device_name=lambda i: "GPU",
-                               get_device_properties=lambda i: SimpleNamespace(total_memory=8 * 1024 ** 3))
+        cuda = SimpleNamespace(is_initialized=lambda: False, is_available=Mock(side_effect=AssertionError))
         events = []
-        with patch.dict("sys.modules", {"torch": SimpleNamespace(cuda=cuda)}):
+        inventory = {"devices": [{"index": 3, "name": "GPU", "total_mib": 8192}]}
+        with patch.dict("sys.modules", {"torch": SimpleNamespace(cuda=cuda)}), \
+                patch("auto_annotation_tool.training.resource_monitor.sample_system_gpu_memory", return_value=inventory):
             labels = app._scan_available_yolo_devices_sync(progress=events.append)
         self.assertEqual(labels, ["Auto", "CPU", "cuda:0 (GPU)"])
+        cuda.is_available.assert_not_called()
         self.assertEqual(events[-1]["device_profiles"][0]["memory_gb"], 8.0)
         self.assertEqual(app.get_available_yolo_device_profiles(), [])
 

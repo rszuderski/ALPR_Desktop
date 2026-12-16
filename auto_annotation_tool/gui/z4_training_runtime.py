@@ -401,6 +401,9 @@ def _start_training(self, _mz_selection=None):
         requested_imgsz = 0
     # Z4FTGUI001-FIX02 runtime protocol
     try:
+        if strict_request is not None:
+            from .z4_dynamic_mz import collect as collect_dynamic_mz
+            collect_dynamic_mz(self)  # rejects an unchecked change to a frozen comparison
         fine_tune_protocol = (z4_fine_tune_protocol.request_protocol(self, fine_tune=bool(fine_tune_metadata))
                               if strict_request is None else {})
     except (ValueError,TypeError,tk.TclError) as exc:
@@ -1241,7 +1244,8 @@ def _load_history(self):
     except Exception:
         pinned_run_ids, pinned_model_keys = set(), set()
 
-    self.tree.delete(*self.tree.get_children())
+    existing=set(self.tree.get_children())|{iid for iid in getattr(self,'_history_row_refs',{}) if self.tree.exists(iid)}
+    self.tree.delete(*existing)
     self._history_row_refs = {}
     entries = []
     used_iids = set()
@@ -1331,6 +1335,9 @@ def _load_history(self):
         )
         row_tags = ("pinned_result",) if row_is_pinned else ()
         status_label = self._format_history_run_status_label(run)
+        if hasattr(self,'history_filter_var'):
+            from .compute_stations import STATUS
+            status_label=STATUS.get(str(run.status),status_label)
         if row_is_pinned:
             gate_label = _step4_finish_gate_display_id()
             model_label = f"★ WYNIK {gate_label} | {model_label}"
@@ -1344,7 +1351,7 @@ def _load_history(self):
             started_short,
             status_label,
             f"{run.current_epoch}/{run.epochs}",
-            f"{float(best_map):.3f}",
+            f"{float(best_map):.3f}" if getattr(run,'metrics_history',None) or best_map else '—',
         ), tags=row_tags)
 
     surviving = [iid for iid in selected_run_ids if self.tree.exists(iid)]
@@ -1356,6 +1363,8 @@ def _load_history(self):
     _fit_history_columns(self)
 
     self._on_run_selected()
+    design=getattr(self,'_pz2_design',None)
+    if design:design.history_loaded()
     try:
         _refresh_campaign_training_result_selector(self)
     except Exception:
@@ -2567,6 +2576,8 @@ def _open_current_run_details_analysis(self):
         run = self._selected_run()
     if run is None:
         return
+    if (Path(run.output_dir)/'mz_series.json').is_file():
+        return _training_details_report(self)
     return self._open_run_analysis_window(run)
 
 def _open_current_run_details_folder(self):
@@ -2656,6 +2667,11 @@ def _open_run_details_modal(self, run):
     palette = getattr(self.app, "palette", {}) if getattr(self, "app", None) is not None else {}
 
     dialog = getattr(self, "_run_details_dialog", None)
+    dynamic_details=bool(((getattr(run,'training_protocol_requested',{}) or {}).get('dynamic_mz') or {}).get('policy',{}).get('enabled'))
+    if dialog is not None and getattr(self,'_run_details_dynamic_mode',False)!=dynamic_details:
+        try:dialog.destroy()
+        except tk.TclError:pass
+        dialog=None
     dialog_exists = False
     if dialog is not None:
         try:
@@ -2680,7 +2696,9 @@ def _open_run_details_modal(self, run):
             pass
         dialog.resizable(True, True)
         dialog.protocol("WM_DELETE_WINDOW", self._close_run_details_dialog)
+        dialog.bind('<Escape>',lambda _:self._close_run_details_dialog())
         self._run_details_dialog = dialog
+        self._run_details_dynamic_mode=dynamic_details
 
         shell = ttk.Frame(dialog, padding=12, style="Panel.TFrame")
         shell.pack(fill=tk.BOTH, expand=True)
@@ -2704,8 +2722,14 @@ def _open_run_details_modal(self, run):
         )
         self.run_details_subtitle_lbl.grid(row=1, column=0, sticky="ew", pady=(3, 0))
 
-        body = ttk.Frame(shell, style="Panel.TFrame")
-        body.pack(fill=tk.BOTH, expand=True)
+        if dynamic_details:
+            from .z4_dynamic_mz_history import DecisionHistory
+            container=ttk.Notebook(shell);container.pack(fill=tk.BOTH,expand=True)
+            body=ttk.Frame(container,style='Panel.TFrame');container.add(body,text='Konfiguracja i wyniki')
+            self._run_dynamic_history=DecisionHistory(container);container.add(self._run_dynamic_history,text='Dynamiczne uzupełnianie')
+        else:
+            body = ttk.Frame(shell, style="Panel.TFrame")
+            body.pack(fill=tk.BOTH, expand=True);container=body
         body.columnconfigure(0, weight=1)
         body.rowconfigure(0, weight=1)
         body.rowconfigure(1, weight=1)
@@ -2736,7 +2760,7 @@ def _open_run_details_modal(self, run):
 
         actions = ttk.Frame(shell, style="Panel.TFrame")
         # Reserve the footer before the expanding tables, also at 125% DPI.
-        actions.pack(side=tk.BOTTOM, before=body, fill=tk.X, pady=(12, 0))
+        actions.pack(side=tk.BOTTOM, before=container, fill=tk.X, pady=(12, 0))
         ttk.Button(
             actions,
             text="Pokaż wykresy treningu",
@@ -2767,9 +2791,16 @@ def _open_run_details_modal(self, run):
             text="Zamknij",
             command=self._close_run_details_dialog,
         ).pack(side=tk.RIGHT)
+        if dynamic_details:
+            from .z4_dialog_geometry import fit_dialog
+            fit_dialog(dialog,self.frame.winfo_toplevel(),width=1180,height=760)
+            dialog.bind('<Escape>',lambda event:self._close_run_details_dialog())
 
     self._run_details_current_run_id = run_id
     self._run_details_current_run = run
+    if dynamic_details:
+        self._run_dynamic_history.set_run(run)
+        if (Path(run.output_dir)/'mz_series.json').is_file():self._run_dynamic_history.master.select(self._run_dynamic_history)
     self._run_details_evidence = None
     try:
         self.run_details_title_lbl.configure(text=f"Szczegóły runu: {run_ref.id or self._shorten_training_text(run_name, 72)}")

@@ -112,6 +112,9 @@ if PIL_AVAILABLE:
 YOLO = None
 def _get_datasets_base_dir(self) -> Path:
     """Zwraca bazowy katalog datasetów dla aktywnego projektu albo globalny fallback."""
+    context=resolve_work_context(self)
+    if context.project:
+        return Path(CAMPAIGN.get_project_root_dir(context.project))/'4_training_datasets'
     if self._campaign_datasets_dir:
         return Path(self._campaign_datasets_dir)
     target = getattr(self, "_step4_dataset_mode", getattr(self, "_campaign_training_target", "char"))
@@ -152,6 +155,7 @@ def _find_dataset_source_candidates(self, base_dir: Path | None = None) -> list[
             for path in search_root.iterdir():
                 if not path.is_dir() or "_Split_" in path.name or not (path / "images").exists():
                     continue
+                if not _current_project_char_source(self,path):continue
                 key = str(path.resolve())
                 if key in seen:
                     continue
@@ -182,6 +186,7 @@ def _find_ready_dataset_candidates(self, base_dir: Path | None = None) -> list[t
                 seen.add(key)
 
                 target = self._infer_dataset_target(str(path)) or "char"
+                if target=='char' and not _current_project_char_source(self,path):continue
                 candidates.append((path, target, path.stat().st_mtime))
         except Exception:
             continue
@@ -189,6 +194,19 @@ def _find_ready_dataset_candidates(self, base_dir: Path | None = None) -> list[t
     return candidates
 
 # Z4DATASETUI001: hide intermediate augmentation parents
+def _current_project_char_source(host,path,*,target=None):
+    context=resolve_work_context(host)
+    if not context.project or (target or host._get_selected_training_target())!='char':return True
+    from ..training.mz_project_material import project,dataset_status,source_notice
+    try:
+        identity=project(CONFIG.WORKSPACE_DIR,name=context.project)
+        status=dataset_status(path,CONFIG.WORKSPACE_DIR,project_id=identity['project_id'])
+        if status['current']:return True
+        host._project_mz_source_message=status['message']
+    except (ValueError,OSError,KeyError):host._project_mz_source_message=source_notice(CONFIG.WORKSPACE_DIR,context.project)
+    return False
+
+
 def _dataset_variant_resolved_key(path: str | Path | None) -> str:
     raw = str(path or "").strip()
     if not raw:
@@ -266,10 +284,11 @@ def _get_free_dataset_variant_choices(self) -> list[dict]:
     for path, target, stamp in candidates:
         if target != selected_target:
             continue
+        if campaign_active and (Path(path)/'pz1_experiment.json').exists():continue
         if _dataset_variant_resolved_key(path) in intermediate_parent_keys:
             continue
         readiness = get_training_dataset_readiness(path, target=target)
-        if not bool(readiness.get("ok", True)):
+        if not bool(readiness.get("ok", True)) and not readiness.get('selectable_working_copy'):
             continue
         counts = self._get_dataset_split_image_counts(path)
         total = int(counts.get("total", 0) or 0)
@@ -315,6 +334,7 @@ def _get_free_dataset_variant_choices(self) -> list[dict]:
         display_ref = build_dataset_display_ref(path, target_hint=target, counts=counts)
         variant_role, role_label = _dataset_variant_role(path)
         label = f"{display_ref.id} | {role_label} | {display_ref.split_label}"
+        if readiness.get('selectable_working_copy'):label+=' | Roboczy'
         variants.append(
             {
                 "label": label,
@@ -329,6 +349,13 @@ def _get_free_dataset_variant_choices(self) -> list[dict]:
         )
 
     variants.sort(key=lambda item: float(item.get("stamp", 0) or 0), reverse=True)
+    self._project_mz_source_message = ''
+    if campaign_active and selected_target == 'char' and not variants:
+        if self._find_dataset_source_candidates(self._get_datasets_base_dir()):
+            self._project_mz_source_message = 'Przygotuj podział aktualnego eksportu Z3/PZ3 w PZ1.'
+        else:
+            from ..training.mz_project_material import source_notice
+            self._project_mz_source_message = source_notice(CONFIG.WORKSPACE_DIR, resolve_work_context(self).project)
     return variants
 
 def _refresh_dataset_variant_choices(self):
@@ -358,6 +385,8 @@ def _refresh_dataset_variant_choices(self):
                 if str(item.get("path") or "").strip()
             }
             current_target = self._infer_dataset_target(str(current_root)) or self._get_selected_training_target()
+            if not _current_project_char_source(self,current_root):
+                self.dataset_var.set('');current_yaml=Path('__no_current_project_dataset__')
             if (
                 current_yaml.exists()
                 and current_key not in known_keys
@@ -756,6 +785,11 @@ def _resolve_step4_dataset_summary_source(self) -> TrainingSource:
     return source
 
 def _refresh_step4_dataset_summary_table(self):
+    if ((getattr(self,'_pz1_compact_ui',False) and getattr(self,'_step4_dataset_mode','')=='char') or
+            (getattr(self,'_pz1_mt_funnel',False) and getattr(self,'_step4_dataset_mode','')=='plate')):
+        frame=getattr(self,'step4_dataset_summary_frame',None)
+        if frame is not None:frame.pack_forget()
+        return
     frame = getattr(self, "step4_dataset_summary_frame", None)
     rows = getattr(self, "_step4_dataset_summary_rows", None)
     if frame is None or not rows:

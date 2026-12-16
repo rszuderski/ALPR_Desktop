@@ -524,6 +524,10 @@ def _validate_char_yolo_split_source(
         )
         return result
 
+    from .z4_dataset_sources import _current_project_char_source
+    if not _current_project_char_source(self, src, target='char'):
+        result.update(src=src, reason='project_source_mismatch', message=self._project_mz_source_message)
+        return result
     stats = self._count_yolo_image_label_pairs(src)
     if int(stats.get("total", 0) or 0) <= 0:
         result["message"] = (

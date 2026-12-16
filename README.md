@@ -16,15 +16,17 @@ py -3.12 -c "import sys, struct, tkinter; print(sys.executable, sys.version, str
 $AlprRoot = Join-Path $env:USERPROFILE 'ALPR'
 New-Item -ItemType Directory -Force $AlprRoot | Out-Null
 Set-Location $AlprRoot
-git clone --config core.longpaths=true --branch main https://github.com/rszuderski/ALPR_Desktop.git start4
+git clone --config core.longpaths=true --branch checkpoint/2026-12-11-pz1-stage2 https://github.com/rszuderski/ALPR_Desktop.git start4
 git clone --config core.longpaths=true --branch main https://github.com/rszuderski/sortownia.git menadzer_obrazow
 Set-Location (Join-Path $AlprRoot 'start4')
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install pip==26.0.1
 .\.venv\Scripts\python.exe -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu121
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-renderer.txt -r requirements-worker.txt
 .\.venv\Scripts\python.exe -m pip install -r ..\menadzer_obrazow\requirements.txt -c requirements-constraints.txt
 .\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe worker.py launcher-check
 nvidia-smi
 .\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.version.cuda); assert torch.cuda.is_available(), 'CUDA niedostepna - nie rozpoczynaj treningu'; print(torch.cuda.get_device_name(0), torch.cuda.get_device_properties(0).total_memory/2**30, 'GiB VRAM'); x=torch.ones(8,device='cuda:0'); assert x.sum().item()==8; print('CUDA tensor OK')"
 .\.venv\Scripts\python.exe -c "import psutil, tkinter, ultralytics, albumentations; m=psutil.virtual_memory(); print('RAM GiB total/free:',m.total/2**30,m.available/2**30); print('Ultralytics',ultralytics.__version__,'Albumentations',albumentations.__version__,'Tk',tkinter.TkVersion)"
@@ -34,6 +36,10 @@ nvidia-smi
 Przerwij po nieudanym poleceniu; nie kontynuuj z niespełnionymi zależnościami.
 Nie potrzeba aktywacji venv ani zmiany globalnej ExecutionPolicy. W VS Code wybierz
 **Python: Select Interpreter** → `.venv\Scripts\python.exe`; można używać F5.
+
+Pełna instalacja powyżej obejmuje OpenGL i [Workera](docs/ALPR_WORKER.md).
+Przy pracy lokalnej można pominąć zależności Workera i jego test `launcher-check`.
+Bez bibliotek OpenGL generator korzysta z CPU.
 
 Samo pobranie repozytorium nie instaluje bibliotek — instalacja z `requirements.txt` jest
 jednorazowym krokiem przygotowania środowiska. Bootstrap przy starcie wykrywa brakujące zależności.
@@ -70,9 +76,10 @@ do CER. Przy gotowym podziale Z4 użyj istniejącego splitu z 0 syntetyków.
 
 ## Aktualizacja obu klonów
 
-W każdym katalogu wykonaj `git status --short --branch`. Jeśli są lokalne zmiany
-lub inna gałąź niż `main`, zatrzymaj aktualizację i najpierw je rozlicz.
-Na czystej `main`: `git pull --ff-only`. Następnie ponów instalację wymagań
+W każdym katalogu wykonaj `git status --short --branch`. Sprawdź, czy Desktop jest
+na gałęzi `checkpoint/2026-12-11-pz1-stage2`, a Sortownia na `main`.
+Najpierw rozlicz ewentualne zmiany lokalne. W czystym katalogu właściwej gałęzi
+wykonaj `git pull --ff-only`. Następnie ponów instalację wymagań
 Desktopu i Sortowni oraz `pip check` tym samym interpreterem venv. Nie używaj
 reset/clean/force. Aktualizacje aplikacji są zwykłymi commitami, bez specjalnych tagów.
 
