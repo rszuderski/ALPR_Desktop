@@ -163,7 +163,8 @@
       "kwargs": {
         "mt_glass_insects": 81
       },
-      "sha256": "55a364b2c6c363df50560094d38d9255bf63b224d2b0de155d3e2658c2f462f2"
+      "sha256": "33b1478ad0c7757d55135d45bb5dec16e10d0ca9a1b6c8b96b21caacaf3700cf",
+      "frame_version": "mt_frame_v2"
     },
     "soil": {
       "kwargs": {

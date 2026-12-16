@@ -76,14 +76,9 @@ class MeshPass:
             self.size = size
         camera = (tuple(dimensions), distance, size, check_faces)
         if self.geometry is not mesh or self.camera != camera:
-            points = mesh.project(dimensions, distance).reshape(-1, 3)
+            points = mesh.project(dimensions, distance, check_faces=check_faces).reshape(-1, 3)
             if not np.isfinite(points).all() or np.max(np.abs(points[:, 2])) >= 128:
                 raise ValueError("Nieprawidłowa geometria powierzchni.")
-            if check_faces:
-                a, b, c = points[mesh.faces].transpose(1, 0, 2)
-                ab, ac = b-a, c-a
-                if np.any(ab[:, 0]*ac[:, 1] <= ab[:, 1]*ac[:, 0]):
-                    raise ValueError("Odwrócony trójkąt powierzchni. Zmniejsz ugięcie.")
             self.region = None
             if not check_faces:
                 # The vertex shader maps projected xy directly to the viewport.

@@ -74,3 +74,10 @@ nie oznacza powiązania z urzędowym rejestrem. Układ mikrowzoru i rozkład
 dyfrakcyjny są przybliżeniem opisanej folii, nie pomiarem jej mikrostruktury.
 Maski, źródło urzędowe i skróty SHA są w `legalization_2026/SOURCES.json`.
 Położenie pola wynika z Dz.U. 2024 poz. 1709, wymagań dla danego formatu.
+
+W scenie v10 włączony rant korzysta z przekroju i obrysu według
+[rys. 1–2 załącznika 12](https://api.sejm.gov.pl/eli/acts/DU/2024/1709/text.pdf#page=53).
+W modelu przyjęto narożniki R10, pas obrzeża 7 mm i płaską część barwną 4 mm.
+Obie ścianki mają po 1,5 mm szerokości w rzucie na płaszczyznę tablicy.
+Zaokrąglenia przejść i rozkład światła są przybliżeniami. Zachowano regulację
+do 3 mm na potrzeby augmentacji, także poza zakresem nominalnym rysunku.

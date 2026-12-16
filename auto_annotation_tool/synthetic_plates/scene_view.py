@@ -160,15 +160,11 @@ class Scene:
         finish = (p.scene_version,frame.seed,p.plate_ice,p.plate_frost,p.wet_plate,p.gloss,p.ink_gloss,p.scratches,p.wear,
                   p.mud_mm,p.mud_cover,p.mud_water,p.plate_snow,p.slush,p.water_spots,p.plate_dust,
                   p.plate_insects,p.sand_impacts,p.corrosion,*(getattr(p,k) for k in RUST_SITES),
-                  p.dent_count,p.dent_mm,p.dent_peeling,p.plate_seal,p.fold_mm,p.rim_damage,
+                  p.dent_count,p.dent_mm,p.dent_peeling,p.plate_seal,p.fold_mm,bool(p.rim_mm),p.rim_damage,
                   p.overhang_shadow_strength,p.overhang_shadow_depth,p.overhang_shadow_skew)
         if self.finish != finish:
-            source = self.source
-            if p.overhang_shadow_strength:
-                from ..training.dataset_augmentation import _apply_overhang_shadow_effect
-                source = _apply_overhang_shadow_effect(source,p,random.Random(frame.seed))
             self.texture,self.coating,_ = model.texture(
-                source,p,frame.seed,self.scale,self.ink[...,2].astype('f')/255.)
+                self.source,p,frame.seed,self.scale,self.ink[...,2].astype('f')/255.)
             self.finish = finish
         self.lights = model.lighting(p,frame.lights,frame.seed)
         from .plate_air import incident
@@ -393,6 +389,7 @@ class SoftwareView:
                                for field,lamp in zip(s.visibility,s.lights)]
                     metal = layer[:,3] if s.coating is not None and s.coating.shape[2]>3 else 0.
                     rgb = physical_shade(rgb,n,pos.astype('f'),eye,rough,s.lights,shadows,p,metal=metal,
+                                         sky_delta=_sample(s.model.sky_delta,uv)[hit] if s.model.sky_delta is not None else None,
                                          seal=s.model.seal_rect,uv=uv[hit],seal_serial=s.model.seal_serial)
                     if eye[2] < -1.e-5:
                         rgb[:] = np.float32([90,97,103])*(1.-.85*p.night_strength)

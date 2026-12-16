@@ -12,7 +12,7 @@ import numpy as np
 from .plate_mesh import Mesh, triangles, _normalize, _SHAPE_KEYS, plate_mesh, strap_meshes, dent_seed
 from .plate_scene import _noise, _rng, _blur, _sample
 from .plate_optics import surface, _normal, _dot
-from ..training.plate_scene_profile import has_format_lighting, lamp_layout, RUST_SITES
+from ..training.plate_scene_profile import has_format_lighting, is_current, lamp_layout, RUST_SITES
 
 
 @dataclass(frozen=True)
@@ -50,8 +50,12 @@ def _sheet(mesh, height, *, cut=None):
     uv = np.stack((u,v),axis=-1)
     if mesh.uv.shape == uv.shape and np.array_equal(mesh.uv,uv):
         xyz = mesh.positions.copy()
+        rim = mesh.rim_height
     else:
-        xyz = mesh.at(u,v).astype('f')
+        xyz,rim = mesh.at(u,v,with_rim=True)
+        xyz = xyz.astype('f')
+        if rim is not None:
+            rim.setflags(write=False)
     if cut is not None:
         # Follow the normal of the stamped metal, including a bent rim
         # or a glyph shoulder. Subsequent deposits lie on that surface.
@@ -62,7 +66,7 @@ def _sheet(mesh, height, *, cut=None):
     normal = _normalize(np.cross(dx,dy))
     for arr in (xyz,uv,normal):
         arr.setflags(write=False)
-    return Mesh(uv,xyz,normal,triangles(h,w))
+    return Mesh(uv,xyz,normal,triangles(h,w),rim)
 
 
 def _glyph_heights(base, dim, p):
@@ -211,7 +215,8 @@ def soil_layers(dim,p,seed):
     if p.plate_insects or p.plate_dust:
         if has_format_lighting(p):
             from .plate_deposits import deposits
-            opacity, height, tint = deposits(shape,seed,"plate",p.plate_insects,p.plate_dust,1./pitch)
+            opacity, height, tint = deposits(shape,seed,"plate",p.plate_insects,p.plate_dust,1./pitch,
+                                             legacy=not is_current(p))
             yield "debris",height,opacity,tint
         else:
             opacity, height = contamination(shape,seed,"plate",p.plate_insects,p.plate_dust,w/256.)
@@ -261,7 +266,7 @@ def _closed_strap(kind,obj,p):
 
 class FormedPlate:
     """One indexed metal surface with separate glyph and deposit submeshes."""
-    def __init__(self, base, p, seed, *, stamped=None):
+    def __init__(self, base, p, seed, *, stamped=None, rim=None):
         self.dim = tuple(base.reference['physical_size_mm'])
         from .plate_seal import placement,serial
         self.seal_rect=placement(base.reference)
@@ -270,6 +275,15 @@ class FormedPlate:
         self.aspect = base.image.shape[0]/base.image.shape[1]
         self.sheet, self.glyphs = stamped if stamped is not None else stamp(base,self.dim,p,seed)
         self.grid = _grid(self.dim)
+        from .plate_mesh import sheet_skylight
+        self.sky_delta = (sheet_skylight(self.dim,self.grid,dent_seed(p,seed),p.dent_count,p.dent_mm,
+                                         p.rim_mm,p.rim_damage)
+                          if is_current(p) and (p.rim_mm or p.dent_mm and p.dent_count) else None)
+        self.rim = None
+        if is_current(p) and p.rim_mm:
+            from .render import _vector_working_raster
+            scale = base.reference['rasterization']['supersampling']
+            self.rim = rim if rim is not None else _vector_working_raster(base,scale,rim_only=True)
         from . import plate_damage
         self.damage = plate_damage.build(base,self.dim,self.grid,p,seed)
         self.top = self.sheet
@@ -325,6 +339,16 @@ class FormedPlate:
 
     def texture(self, src, p, seed, scale, ink):
         shape = src.shape[:2]
+        if self.rim is not None:
+            margin,paint,coverage = self.rim
+            src = src.copy()
+            ink = ink.copy()
+            src[margin] = paint
+            ink[margin] = coverage
+        if p.overhang_shadow_strength:
+            import random
+            from ..training.dataset_augmentation import _apply_overhang_shadow_effect
+            src = _apply_overhang_shadow_effect(src,p,random.Random(seed))
         color, field, attenuation, refracted = surface(src,p,seed,scale,ink,damage=self.damage)
         color = color.astype('f')
         if p.plate_seal:
@@ -504,12 +528,14 @@ def formed(base, p, seed, cache):
         die = (id(base),p.scene_version,dent_seed(p,seed),*(getattr(p,k) for k in shape))
         old = cache.get("physical")
         same = old is not None and cache.get("stamp_key")==die
-        model = FormedPlate(base,p,seed,stamped=(old.sheet,old.glyphs) if same else None)
+        same_base = old is not None and cache['die'][:2]==key[:2]
+        model = FormedPlate(base,p,seed,stamped=(old.sheet,old.glyphs) if same else None,
+                            rim=old.rim if same_base else None)
         cache.update(die=key,stamp_key=die,physical=model)
     return cache["physical"]
 
 
-def shade(rgb, normal, position, eye, roughness, lights, visibility, p, *, band=False,metal=0.,seal=None,uv=None,seal_serial=None):
+def shade(rgb, normal, position, eye, roughness, lights, visibility, p, *, band=False,metal=0.,seal=None,uv=None,seal_serial=None,sky_delta=None):
     """Linear exposure of a diffuse substrate and a dielectric coating.
 
     Night reduces ambient light, not the albedo of the sheet or the lamp flux.
@@ -540,6 +566,8 @@ def shade(rgb, normal, position, eye, roughness, lights, visibility, p, *, band=
         warmth = float(p.night_light_warmth)-.5
         tint = np.float32([1.+.68*warmth,1.,1.-.72*warmth])
         out = base*(ambient[...,None]+fill[...,None]*tint)
+    if sky_delta is not None:
+        out *= (1.+sky_delta)[...,None]
     rough = np.clip(roughness,.12,1.)
     foil=0.
     if seal is not None and uv is not None and p.plate_seal and not band:
@@ -677,6 +705,7 @@ def capture(model, material, masks, p, scale, seed, uv, z, normal, gpu, distance
         trans = [_sample(s,uv[strip]) if light[3] else 1. for s,light in zip(shadows,lights)]
         color[strip] = shade(texel[strip],n[strip],point[strip],eye[strip],field[strip,:,2],
                              lights,trans,p,metal=field[strip,:,3] if field.shape[2]>3 else 0.,
+                             sky_delta=_sample(model.sky_delta,uv[strip]) if model.sky_delta is not None else None,
                              seal=model.seal_rect,uv=uv[strip],seal_serial=model.seal_serial)[...,::-1]
     maps = _sample(visibility,uv)
     maps[~valid] = 0

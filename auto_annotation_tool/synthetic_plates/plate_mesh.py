@@ -35,8 +35,9 @@ def _normalize(vectors):
     return vectors/np.maximum(np.linalg.norm(vectors,axis=-1,keepdims=True),1e-9)
 
 
-def _axis(n, length):
-    edges = np.array([.5,1,1.5,2,2.5,3,4,5,6,8,10,12],float)/length
+def _axis(n, length, *, pressed=False):
+    edges = (np.arange(.25,10.25,.25) if pressed else
+             np.array([.5,1,1.5,2,2.5,3,4,5,6,8,10,12],float))/length
     coords = np.unique(np.round(np.r_[np.linspace(0,1,n+1),edges,1-edges],7))
     return coords[np.r_[True, np.diff(coords)>.0001]]
 
@@ -59,15 +60,29 @@ class Mesh:
     positions: np.ndarray
     normals: np.ndarray
     faces: np.ndarray
+    rim_height: np.ndarray | None = None
 
-    def project(self, dimensions, distance=3.5):
+    def project(self, dimensions, distance=3.5, *, check_faces=False):
         width,height = dimensions
         x,y,z = self.positions.transpose(2,0,1)
         # Finite distance, slightly off-axis. The reference plane is rectified.
-        s = 1./(1.-z/(distance*width))
-        return np.stack((.5+(x+.10*z)*s/width,.5+(y-.08*z)*s/height,z),axis=-1)
+        def project_at(depth):
+            s = 1./(1.-depth/(distance*width))
+            return np.stack((.5+(x+.10*depth)*s/width,.5+(y-.08*depth)*s/height,depth),axis=-1)
+        points = project_at(z)
+        if check_faces:
+            # At close range the far flank of the pressed rim can face away
+            # from the camera. Validate the entire underlying sheet (including
+            # bends, dents and glyphs), then depth-test the actual flanks.
+            sheet = points if self.rim_height is None else project_at(z-self.rim_height)
+            a,b,c = sheet.reshape(-1,3)[self.faces].transpose(1,0,2)
+            ab,ac = b-a,c-a
+            if (not np.isfinite(points).all() or not np.isfinite(sheet).all()
+                    or np.any(ab[:,0]*ac[:,1]<=ab[:,1]*ac[:,0])):
+                raise ValueError("Odwrócony trójkąt powierzchni. Zmniejsz ugięcie.")
+        return points
 
-    def at(self,u,v):
+    def at(self,u,v,*,with_rim=False):
         """Piecewise barycentric interpolation on the very same indexed faces."""
         xs,ys = self.uv[0,:,0], self.uv[:,0,1]
         i = np.clip(np.searchsorted(xs,u)-1,0,len(xs)-2)
@@ -79,12 +94,17 @@ class Mesh:
         weights = np.stack((np.where(switch,1-b,1-a-b),np.where(switch,a+b-1,a),
                             np.where(switch,1-a,b)),axis=-1)
         ids = self.faces[face]
-        return (self.positions.reshape(-1,3)[ids]*weights[...,None]).sum(axis=-2)
+        xyz = (self.positions.reshape(-1,3)[ids]*weights[...,None]).sum(axis=-2)
+        if not with_rim:
+            return xyz
+        rim = None if self.rim_height is None else (self.rim_height.ravel()[ids]*weights).sum(axis=-1)
+        return xyz,rim
 
-    def raster(self, dimensions, shape, *, check_faces=False, projected=None):
+    def raster(self, dimensions, shape, *, check_faces=False, projected=None, distance=3.5):
         """Rasterize in small tiles of faces. Resolve the closest fragment per pixel."""
         h,w = shape
-        proj = (self.project(dimensions) if projected is None else projected.copy()).reshape(-1,3)
+        proj = (self.project(dimensions,distance,check_faces=check_faces)
+                if projected is None else projected.copy()).reshape(-1,3)
         proj[:,:2] = proj[:,:2]*[w,h]-.5
         uv = self.uv.reshape(-1,2)
         ns = self.normals.reshape(-1,3)
@@ -98,7 +118,7 @@ class Mesh:
             aa,bb,cc = p[:,0],p[:,1],p[:,2]
             ba,ca = bb-aa,cc-aa
             det = ba[:,0]*ca[:,1]-ba[:,1]*ca[:,0]
-            if check_faces and (not np.isfinite(p).all() or np.any(det<=0)):
+            if projected is not None and check_faces and (not np.isfinite(p).all() or np.any(det<=0)):
                 raise ValueError("Odwrócony trójkąt powierzchni. Zmniejsz ugięcie.")
             lo = np.maximum(0,np.ceil(p[:,:,:2].min(axis=1))).astype(np.int32)
             hi = np.minimum([w-1,h-1],np.floor(p[:,:,:2].max(axis=1))).astype(np.int32)
@@ -136,6 +156,38 @@ _SHAPE_KEYS = ("bend_mm", "vertical_mm", "asymmetry", "rim_mm", "rim_damage", "f
 
 def rim_breach(u,v):
     return np.exp(-((u-.22)/.064)**2-(v/.09)**2)
+
+
+# Polish blank, annex 12 figures 1–2. The 7 mm dimension covers both
+# shoulders and the 4 mm painted crown; it is not the centre of a line.
+RIM_SPAN = 7.
+RIM_INK = 4.
+RIM_SHOULDER = (RIM_SPAN-RIM_INK)/2.
+CORNER_RADIUS = 10.
+
+
+def edge_distance(u,v,dimensions,radius=CORNER_RADIUS):
+    """Signed mm from the rounded outer contour, positive inside the blank."""
+    dx = np.minimum(u,1.-u)*dimensions[0]
+    dy = np.minimum(v,1.-v)*dimensions[1]
+    edge = np.minimum(dx,dy)
+    return np.where(edge<radius,radius-np.hypot(np.maximum(0.,radius-dx),
+                                               np.maximum(0.,radius-dy)),edge)
+
+
+def _rim_height(edge, height):
+    # Constant-width flat land. The sloping flanks have short die radii
+    # at both transitions, without a second ridge at a mitred corner.
+    t = np.clip(np.minimum(edge,RIM_SPAN-edge)/RIM_SHOULDER,0.,1.)
+    r = .2
+    toe = np.minimum(t,1.-t)
+    rise = np.where(toe<r,toe**2/(2*r),toe-r*.5)/(1.-r)
+    return height*np.where(t<=.5,rise,1.-rise)
+
+
+def rim_coverage(edge,pitch):
+    """Fraction of a material pixel covered by the ink on the flat crown."""
+    return np.clip(.5+(np.minimum(edge,RIM_SPAN-edge)-RIM_SHOULDER)/pitch,0.,1.)
 
 
 def folded_corner(u,v,width,height):
@@ -183,6 +235,43 @@ def dent_field(u,v,dimensions,seed,count):
     return field
 
 
+@lru_cache(maxsize=3)
+def sheet_skylight(dimensions, shape, seed, count, depth, rim, damage):
+    """Relative change in diffuse skylight on the pressed metal, in sheet UV."""
+    h,w = shape
+    px,py = w/dimensions[0],h/dimensions[1]
+    u,v = np.meshgrid((np.arange(w,dtype='f')+.5)/w,(np.arange(h,dtype='f')+.5)/h)
+    z = -depth*dent_field(u,v,dimensions,seed,count) if count and depth else np.zeros(shape,'f')
+    if rim:
+        z += _rim_height(edge_distance(u,v,dimensions),rim)*(1.-damage*.01*rim_breach(u,v))
+    # +Y points down the sheet. For a broad sky above and to the left,
+    # the upper inside wall faces away from the sky, the lower one towards it.
+    dx = cv2.Sobel(z,cv2.CV_32F,1,0,scale=px/8.)
+    dy = cv2.Sobel(z,cv2.CV_32F,0,1,scale=py/8.)
+    cosine = (1.+.50*dx+1.65*dy)/np.sqrt(1.+dx*dx+dy*dy)
+
+    # Estimate the portion of the hemisphere hidden by the shoulders.
+    # Integrate sin²(horizon elevation) around the bowl, with distances in mm.
+    # The direct lamp rays already use the full metal and deposit geometry.
+    blocked = np.zeros_like(z)
+    if depth and count:
+        span = min(39.,.163*np.sqrt(np.prod(dimensions)))
+        pad = int(np.ceil(span*max(px,py)))
+        padded = np.pad(z,pad,mode='edge')
+        for angle in np.arange(8)*np.pi/4:
+            horizon = np.zeros_like(z)
+            for step in (.24,.48,.72,1.):
+                x = round(np.cos(angle)*span*step*px)
+                y = round(np.sin(angle)*span*step*py)
+                obstacle = padded[pad+y:pad+y+h,pad+x:pad+x+w]
+                np.maximum(horizon,(obstacle-z)*float(1./np.hypot(x/px,y/py)),out=horizon)
+            blocked += horizon**2/(1.+horizon**2)
+    gain = (.36+.64*np.maximum(0.,cosine))*(1.-blocked/8.)
+    delta = np.where(z!=0.,gain-1.,0.).astype('f')
+    delta.setflags(write=False)
+    return delta
+
+
 def dent_seed(p,seed):
     from ..training.plate_scene_profile import has_v9_damage
     return seed if p.dent_mm and p.dent_count and has_v9_damage(p) else None
@@ -197,29 +286,35 @@ def plate_mesh(dimensions, p, resolution=64, *, seed=0):
 
 @lru_cache(maxsize=3)
 def _shape(version, dimensions, parameters, resolution, seed):
+    from ..training.plate_scene_profile import CURRENT
     p = SimpleNamespace(**dict(zip(_SHAPE_KEYS, parameters)))
     width,height = dimensions
+    pressed = version==CURRENT and p.rim_mm>0.
     if seed is not None:
         # Sample the bottom of every bowl exactly, even on the smallest format.
         resolution = max(resolution,round(width/2.5))
         def axis(n,span,coordinate):
             centres = [site[coordinate]/span for site in dent_sites(dimensions,seed)[:p.dent_count]]
-            original = _axis(n,span)
+            original = _axis(n,span,pressed=pressed)
             for value in centres:
                 original = original[np.abs(original-value)>.0001]
             return np.unique(np.r_[original,centres])
         u,v = np.meshgrid(axis(resolution,width,0),axis(round(height/width*resolution),height,1))
     else:
-        u,v = np.meshgrid(_axis(resolution,width),_axis(max(16,round(height/width*resolution)),height))
+        u,v = np.meshgrid(_axis(resolution,width,pressed=pressed),
+                          _axis(max(16,round(height/width*resolution)),height,pressed=pressed))
     x0,y0 = (u-.5)*width,(v-.5)*height
     x,z = _arc(x0,width,p.bend_mm)
     y,zy = _arc(y0,height,p.vertical_mm)
     z = z*(1.+p.asymmetry*.006*(2*u-1))+zy
-    # One rounded rim on the existing border. Ink and plate share the UV map.
-    edge = np.minimum(np.minimum(u,1-u)*width,np.minimum(v,1-v)*height)
-    rim = p.rim_mm*np.exp(-((edge-2.6)/1.9)**2)
+    if pressed:
+        rim = _rim_height(edge_distance(u,v,dimensions),p.rim_mm)
+    else:
+        edge = np.minimum(np.minimum(u,1-u)*width,np.minimum(v,1-v)*height)
+        rim = p.rim_mm*np.exp(-((edge-2.6)/1.9)**2)
     damage = rim_breach(u,v)*p.rim_damage*.01
-    z += rim*(1.-damage)-damage*1.6
+    rim *= 1.-damage
+    z += rim-damage*1.6
     z += p.fold_mm*folded_corner(u,v,width,height)
     if seed is not None:
         z -= p.dent_mm*dent_field(u,v,dimensions,seed,p.dent_count)
@@ -232,9 +327,9 @@ def _shape(version, dimensions, parameters, resolution, seed):
     xyz = np.stack((x,y,z),axis=-1)
     dy,dx = np.gradient(xyz,v[:,0],u[0],axis=(0,1))
     normals = _normalize(np.cross(dx, dy))
-    for array in (uv, xyz, normals):
+    for array in (uv, xyz, normals, rim):
         array.setflags(write=False)
-    return Mesh(uv, xyz, normals, triangles(*u.shape))
+    return Mesh(uv, xyz, normals, triangles(*u.shape), rim if pressed else None)
 
 
 def strap_meshes(base, dimensions, p):

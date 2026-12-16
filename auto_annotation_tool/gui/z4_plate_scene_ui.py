@@ -619,7 +619,8 @@ def illustrate(body, app, key, *, describe=False):
     if describe or category == "lens":
         paragraph(body, SCENE_GUIDE[category])
     example = category
-    if category in ('plate_seal','dent_peeling'):
+    if category in ('plate_seal','dent_peeling','dents','dent_age','rim_age','damage','rim',
+                    'plate_soil','glass_soil'):
         root=EXAMPLES.parent/'plate_surface_v10'
     elif category in ('lamp_housing','lamp_dirt','lamp_damage'):
         root=EXAMPLES.parent/'plate_lamp_housing_v1'
@@ -627,10 +628,10 @@ def illustrate(body, app, key, *, describe=False):
         root = EXAMPLES.parent / "plate_scene_v9"
     elif category in _SURFACE_HELP:
         root = EXAMPLES.parent / "plate_scene_v8"
-    elif category.startswith("air") or category in ("layout","plate_soil","glass_soil"):
+    elif category.startswith("air") or category == "layout":
         root = EXAMPLES.parent / "plate_scene_v7"
     elif category in ("wet","ice","frost","drops","lamp","raised","mud","water_spots","snow",
-                      "motion","gloss","ink_gloss","strap_gloss","strap","bend","rim","damage"):
+                      "motion","gloss","ink_gloss","strap_gloss","strap","bend"):
         root = EXAMPLES.parent / "plate_scene_v6"
     elif category in OPTICAL_KEYS:
         root = EXAMPLES.parent / "plate_scene_v5"

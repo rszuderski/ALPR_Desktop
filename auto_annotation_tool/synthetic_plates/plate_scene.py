@@ -84,7 +84,7 @@ def _capture_distance(p):
 def _raster(mesh, dimensions, shape, gpu, check=False, distance=3.5):
     if gpu is not None:
         return gpu.raster_mesh(mesh, dimensions, shape, check_faces=check, distance=distance)
-    return mesh.raster(dimensions, shape, check_faces=check, projected=mesh.project(dimensions,distance))
+    return mesh.raster(dimensions, shape, check_faces=check, distance=distance)
 
 
 def _paint_plate(material, mesh, dimensions, p, scale, seed, glyphs, gpu=None, projection=None, formed=None):
@@ -482,9 +482,6 @@ def _render(base, p, seed, requested, sampling, backend, cancel, include_debug):
             model = formed(base,p,seed,store)
             mesh = model.sheet
             material = source
-            if p.overhang_shadow_strength:
-                import random
-                material = engine._apply_overhang_shadow_effect(material,p,random.Random(seed))
             debug = {"contour_source_image":source} if include_debug else {}
             optics = None
         elif current and not _material_needed(p) and include_debug is not True:

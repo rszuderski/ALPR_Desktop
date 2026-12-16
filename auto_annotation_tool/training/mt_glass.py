@@ -11,16 +11,14 @@ def pane(p):
     return (('car',p.mt_glass_tilt,p.mt_glass_curve) if p.mt_glass_shape=='car' else ('flat',0.,0.))
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
 def _soil_material(dust,insects,seed):
-    layers=[]
-    for bugs,powder in ((0.,dust),(insects,0.)):
-        opacity,height,tint=plate_deposits.deposits(glass_water.PANE_ATLAS_SHAPE,seed,'glass',bugs,powder,
-                                                  .64*glass_water.PANE_TEXELS/384.)
-        premultiplied=tint*opacity[...,None]
-        for array in (opacity,height,premultiplied):array.setflags(write=False)
-        layers.append((opacity,height,premultiplied))
-    return tuple(layers)
+    # One cache entry per active layer. Adjusting dust never reseeds the swarm.
+    opacity,height,tint=plate_deposits.deposits(glass_water.PANE_ATLAS_SHAPE,seed,'glass',insects,dust,
+                                              .64*glass_water.PANE_TEXELS/384.)
+    premultiplied=tint*opacity[...,None]
+    for array in (opacity,height,premultiplied):array.setflags(write=False)
+    return opacity,height,premultiplied
 
 
 @lru_cache(maxsize=2)
@@ -29,10 +27,13 @@ def _soil_layer(h,w,dust,insects,seed,pane_shape,water_amount):
     u,v,_,_,_,incidence,valid=glass_water.pane_projection((h,w),pane_shape)
     alpha=np.zeros((h,w),'f');colour=np.zeros((h,w,3),'f');body=np.zeros_like(alpha)
     wet=glass_water.pane_mass((h,w),water_amount*.01,seed,pane_shape) if dust and water_amount else None
-    for i,(opacity,height,tint) in enumerate(_soil_material(dust,insects,seed)):
+    for powder,bugs in ((dust,0.),(0.,insects)):
+        if not (powder or bugs):
+            continue
+        opacity,height,tint=_soil_material(powder,bugs,seed)
         coverage=glass_water.pane_sample(opacity,u,v)*valid
         reflected=glass_water.pane_sample(tint,u,v)/np.maximum(1.e-6,coverage[...,None])
-        if i==0:
+        if powder:
             # Longer optical path through oblique dust; water locally clears
             # the loose powder, but never transports attached insect bodies.
             coverage=1.-np.power(1.-coverage,1./np.maximum(.3,incidence))

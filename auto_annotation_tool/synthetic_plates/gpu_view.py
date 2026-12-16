@@ -99,6 +99,9 @@ vec3 directLight(vec3 base,vec3 normal,float rough,float metal){
         vec3 white=mix(vec3(1.),baseLight.rgb,baseLight.a);
         result=base*base*(ambient*white+fill*(1.-.78*ambient)*baseLight.rgb);
     }
+    // The optional third channel stores the diffuse sky change in sheet UV.
+    // RG textures return zero for B. Straps have their own surface and UVs.
+    if(part==0)result*=1.+texture(heights,st).b;
     float foil=labelCoverage*clamp(metal,0.,1.);
     if(foil>0.){
         vec3 environmentHalf=normalize(sky+eye);
@@ -367,11 +370,14 @@ class SurfaceView:
             self.ink = s.ink
         items = [('plate',s.mesh), *s.straps, *s.layers]
         if s.model is not None and self.blocker_model is not s.model:
-            data = cv2.merge((s.model.highest,s.model.sheet_depth))
+            planes = [s.model.highest,s.model.sheet_depth]
+            if s.model.sky_delta is not None:
+                planes.append(s.model.sky_delta)
+            data = cv2.merge(planes)
             size = data.shape[1::-1]
             depth = self.objects.get("heights")
-            if depth is None or depth.size != size:
-                depth = self._make("heights",data.nbytes,lambda:self.ctx.texture(size,2,dtype="f4"))
+            if depth is None or depth.size != size or depth.components != len(planes):
+                depth = self._make("heights",data.nbytes,lambda:self.ctx.texture(size,len(planes),dtype="f4"))
                 depth.repeat_x = depth.repeat_y = False
                 depth.filter = self.gl.LINEAR,self.gl.LINEAR
             self._upload(depth,data)

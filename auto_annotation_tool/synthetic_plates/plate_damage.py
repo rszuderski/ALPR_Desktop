@@ -323,6 +323,12 @@ def build(base, dim, grid, p, seed):
     edge_mm = np.minimum(dx,dy)
     corner = np.hypot(np.maximum(0.,radius-dx),np.maximum(0.,radius-dy))
     edge_mm = np.where(edge_mm<radius,radius-corner,edge_mm)
+    if p.rim_mm:
+        from ..training.plate_scene_profile import is_current
+        if is_current(p):
+            from .plate_mesh import rim_coverage
+            # The pigment on the crown wears through like the printed glyphs.
+            ink = np.maximum(ink,rim_coverage(edge_mm,1./ppm))
     inside = _sat(.5+ppm*edge_mm)
     edge = np.exp(-np.maximum(0.,edge_mm)/4.5)
     shoulder = cv2.morphologyEx(ink,cv2.MORPH_GRADIENT,np.ones((9,9),'uint8'))

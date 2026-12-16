@@ -159,7 +159,7 @@ def _render_clean_diagnostic(text,category,*,seed=0,eu_symbol_version=EU_VERSION
     return Sample(crop,cm,ref,raw)
 
 
-def _vector_working_raster(sample,scale,*,raw=False):
+def _vector_working_raster(sample,scale,*,raw=False,rim_only=False):
     """Draw the original contours directly through the native MZ matrix.
 
     No resized low-resolution raster is used as input. Fixed-point coordinates
@@ -190,6 +190,22 @@ def _vector_working_raster(sample,scale,*,raw=False):
             cv2.fillPoly(mask,paths,255,lineType=cv2.LINE_8,shift=8)
             if color is not None:image[mask>0]=color
         return mask
+    if rim_only:
+        # Repaint only the blank margin, before shadow, wear and deposits.
+        # The EU field overlaps the old outline and keeps its native coverage.
+        from .plate_mesh import edge_distance, rim_coverage, RIM_SPAN
+        rows,cols = image.shape[:2]
+        y,x = np.ogrid[:rows,:cols]
+        dims = ref['physical_size_mm']
+        edge = edge_distance((x.astype('f')+.5)/cols,(y.astype('f')+.5)/rows,dims)
+        pixel = max(dims[0]/cols,dims[1]/rows)
+        crown = rim_coverage(edge,pixel)
+        image[:] = profile['background_rgb'][::-1]
+        blend(image,np.rint(crown*255).astype('uint8'),profile['ink_rgb'][::-1])
+        image[edge<0.] = 0
+        paint_symbol(paint,ref.get('geometry_id',DEFAULT_GEOMETRY),ref.get('eu_symbol',{}).get('version',EU_VERSION))
+        margin = edge < RIM_SPAN+profile['border_width_mm']+pixel
+        return margin,image[margin],crown[margin]
     return image,_paint_vector_scene(sample,paint)
 
 
