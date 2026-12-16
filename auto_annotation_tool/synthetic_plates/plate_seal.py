@@ -109,20 +109,40 @@ def numbering(uv,rect,number):
     return _sample(serial_mask(number)[...,None],uv,rect)[...,0]
 
 
-def paint(colour,field,rect):
-    if rect is None:return colour,field
-    h,w=colour.shape[:2]
-    u,v=np.meshgrid((np.arange(w,dtype='f')+.5)/w,(np.arange(h,dtype='f')+.5)/h)
-    uv=np.stack((u,v),axis=-1);mask=coverage(uv,rect)
-    codes=sample_pattern(uv,rect)
-    tone=181.+5.*codes[...,2]
-    colour=colour*(1.-mask[...,None])+tone[...,None]*mask[...,None]
-    if field.shape[2]==3:field=np.dstack((field,np.zeros((h,w),'f')))
-    field=field.copy()
-    field[...,2]+=(.16-field[...,2])*coverage(uv,rect,2.)
-    field[...,2]+=(.20-field[...,2])*mask
-    field[...,3]+=(.97-field[...,3])*mask
-    return colour,field
+def window(shape, rect, margin=2.4):
+    """Pixel centres of the label and its clear rim in flat sheet coordinates."""
+    h,w=shape
+    cx,cy,rw,rh=rect
+    rx,ry=rw*(.5+margin/WIDTH),rh*(.5+margin/HEIGHT)
+    left,right=max(0,int((cx-rx)*w)),min(w,int((cx+rx)*w)+1)
+    top,bottom=max(0,int((cy-ry)*h)),min(h,int((cy+ry)*h)+1)
+    u,v=np.meshgrid((np.arange(left,right,dtype='f')+.5)/w,
+                    (np.arange(top,bottom,dtype='f')+.5)/h)
+    return np.s_[top:bottom,left:right],np.stack((u,v),axis=-1)
+
+
+def paint(colour,rough,metal,rect,wear=None,light=None):
+    """Lay the film over the scored substrate, before water, frost and dirt."""
+    shape=colour.shape[:2]
+    area,uv=window(shape,rect)
+    mask=coverage(uv,rect)
+    clear=coverage(uv,rect,2.)
+    loss=scuff=lip=0.
+    if wear is not None:
+        from .plate_damage import _resize
+        loss,scuff,lip=cv2.split(_resize(wear,shape)[area])
+    mask*=1.-loss
+    clear*=1.-loss
+    # The detached edge catches a narrow highlight. A missing fragment
+    # exposes the real primer, metal or oxide already present at that point.
+    tone=(181.+5.*sample_pattern(uv,rect)[...,2]-60.*scuff+32.*lip)[...,None]
+    if light is not None:
+        tone=tone*light
+    colour[area]+=(tone-colour[area])*mask[...,None]
+    rough[area]+=(.16+.38*scuff-rough[area])*clear
+    rough[area]+=(.20+.43*scuff+.12*lip-rough[area])*mask
+    metal[area]+=(.97-.55*scuff-.23*lip-metal[area])*mask
+    return area,mask
 
 
 def tint(uv,directions,rect,normal=None):

@@ -266,6 +266,7 @@ class Coating:
     rough: np.ndarray
     metal: np.ndarray
     slopes: np.ndarray
+    seal_wear: np.ndarray | None = None
 
     def apply(self,source):
         shape = source.shape[:2]
@@ -299,7 +300,50 @@ def dent_peeling(dim,p,seed,ppm=3.):
     return _ramp(strain*(.45+1.1*patches),.32,.82).astype('f')
 
 
-def build(base, dim, grid, p, seed):
+def _seal_wear(rect, grid, height, ppm, seed, cuts, transfer, dull, impacts, haze, oxide, pits, grain):
+    """Share the plate's contacts. Only adhesive strength varies independently.
+
+    The three channels describe missing film, surface haze and a lifted lip.
+    Lengths are in millimetres. Elasticity and adhesion are simulation values.
+    """
+    from .plate_seal import window, coverage
+    area,uv=window(height.shape,rect,margin=5.)
+    film=coverage(uv,rect,2.)
+    edge=film-coverage(uv,rect,1.)
+    score=cuts[area]
+    # Tangential work on the smooth top film is a fraction of that on paint.
+    # Sharp contact pressure is separate: low friction cannot prevent a cut.
+    friction=.28
+    rub=friction*(.65*dull[area]+.68*transfer[area]+.44*haze[area])
+    scuff=_sat(rub+.10*score+.09*impacts[area])
+    if not np.any((scuff+np.abs(height[area]))*film):
+        return None
+    sharp=_ramp(score-cv2.GaussianBlur(score,(0,0),.55*ppm),.02,.27)
+    pressure=np.maximum(score*(.73+.27*sharp), .63*impacts[area])
+    cut=_ramp(pressure*(.97+.16*edge),.28,.82)*film
+    # The adhesive limits lifting to the immediate vicinity of an actual
+    # breach. Oxide below the film can weaken this bond but cannot cut it.
+    bond=_noise(score.shape,seed,'seal adhesion',1.7,ppm)
+    release=.48*(1.-bond)+.20*grain[area]+.22*edge+.08*oxide[area]+.08*pits[area]
+    kernel=cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(5,5))
+    pull=cv2.dilate(cut,kernel)
+    spread=_ramp(pull*(.31+release),.74,1.)
+    loss=np.maximum(cut,spread)*film
+    lip=cv2.GaussianBlur(cv2.dilate(loss,kernel)-loss,(0,0),.21*ppm)
+    lip*=film*(1.-loss)*(.45+.55*release)
+    local=height[area]
+    bridged=cv2.GaussianBlur(local,(0,0),.62*ppm)
+    local+=.73*(bridged-local)*film*(1.-loss)+.09*lip
+    # Keep only the material grid after filtering narrow cuts by pixel area.
+    channels=np.zeros((*grid,3),'f')
+    scratch=np.zeros_like(height)
+    for i,layer in enumerate((loss,scuff*film,lip)):
+        scratch[area]=layer
+        channels[...,i]=_resize(scratch,grid)
+    return channels
+
+
+def build(base, dim, grid, p, seed, *, seal_rect=None):
     from .render import catalog
     from ..training.plate_scene_profile import has_v8_effects, has_v9_damage, RUST_SITES
     rust = has_v9_damage(p) and any(getattr(p,k) and getattr(p,parent)
@@ -340,6 +384,9 @@ def build(base, dim, grid, p, seed):
         cuts,transfer = _tracks(shape,seed,ppm,.01*p.scratches,raised)
     if p.sand_impacts:
         chips,haze,rim = _impacts(shape,seed,ppm,.01*p.sand_impacts,raised)
+    # Preserve the impacting grit before adding paint flakes and rust
+    # breaches. Those are failures of the substrate, not of the foil.
+    impacts=chips
     peel=dent_peeling(dim,p,seed,ppm) if peeling else None
     if peel is not None:chips=np.maximum(chips,peel)
     dull = zero
@@ -394,10 +441,13 @@ def build(base, dim, grid, p, seed):
     # Geometry is displaced along the formed sheet. Leave only sub-grid
     # frequencies in the normal map so broad dents are not shaded twice.
     height = ((.029*rim+.066*oxide*(.29+grain)-depth)*inside).astype('f')
+    seal_wear=None
+    if p.plate_seal and seal_rect is not None:
+        seal_wear=_seal_wear(seal_rect,grid,height,ppm,seed,cuts,transfer,dull,impacts,haze,oxide,pits,grain)
     displacement = _resize(height,grid)
     residual = height-_resize(displacement,shape)
     slopes = np.stack([cv2.Sobel(residual,cv2.CV_32F,a,b,scale=c*ppm/8.)
                        for a,b,c in ((1,0,-1.),(0,1,1.))],axis=2)
     fraction *= inside
     return Coating(displacement,cv2.merge([channel*inside for channel in paint]),opacity*inside,
-                   np.stack((fraction,rough*fraction),axis=2),metal,slopes)
+                   np.stack((fraction,rough*fraction),axis=2),metal,slopes,seal_wear)

@@ -390,6 +390,7 @@ class SoftwareView:
                     metal = layer[:,3] if s.coating is not None and s.coating.shape[2]>3 else 0.
                     rgb = physical_shade(rgb,n,pos.astype('f'),eye,rough,s.lights,shadows,p,metal=metal,
                                          sky_delta=_sample(s.model.sky_delta,uv)[hit] if s.model.sky_delta is not None else None,
+                                         seal_intact=_sample(s.model.seal_intact,uv)[hit] if s.model.seal_intact is not None else 1.,
                                          seal=s.model.seal_rect,uv=uv[hit],seal_serial=s.model.seal_serial)
                     if eye[2] < -1.e-5:
                         rgb[:] = np.float32([90,97,103])*(1.-.85*p.night_strength)

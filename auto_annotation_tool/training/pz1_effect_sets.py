@@ -91,7 +91,7 @@ def load_profile(path):
 
 def clean_profile():
     from .plate_scene_profile import current_scene,scene_record
-    return snapshot(scene_record(current_scene()),name='Bez efektów',origin='builtin:clean',no_effects=True)
+    return snapshot(scene_record(current_scene(plate_seal=False)),name='Bez efektów',origin='builtin:clean',no_effects=True)
 
 
 def make(items,*,name='',seed=42,attempt_limit=4):

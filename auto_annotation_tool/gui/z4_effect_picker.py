@@ -1,6 +1,6 @@
 """Transactional selection of named procedural profiles on the current plate."""
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import queue
 import threading
@@ -46,10 +46,20 @@ def plate_image(path, raster):
         return source.convert('RGB')
 
 
+def _procedural_entry(name, profile, raw, path, signature):
+    from ..training.plate_scene_profile import NEW_SCENE_DEFAULTS, is_current
+    review = scene.migration_rows(profile, raw)
+    proposed = scene.proposed_profile(profile, review)
+    # Pre-v10 profiles had no seal switch. Apply the default only to the
+    # editable dataset draft, never to the archived recipe or its replay.
+    if not is_current(profile):
+        proposed = replace(proposed, plate_seal=NEW_SCENE_DEFAULTS['plate_seal'])
+    return Entry(name, path, proposed, review, signature)
+
+
 def _saved_entry(item, path=None, signature=None):
     profile, raw, _ = scene.preset_source(item['effects'])
-    review = scene.migration_rows(profile, raw)
-    return Entry(item['name'],path,scene.proposed_profile(profile,review),review,signature)
+    return _procedural_entry(item['name'], profile, raw, path, signature)
 
 
 def read_entries(path, role, *, crops=False, library=False, frames=False):
@@ -77,13 +87,12 @@ def read_entries(path, role, *, crops=False, library=False, frames=False):
         title = record.get('name') or path.stem
     if library and not nested and not hasattr(source,'scene_version'):
         return []
-    review = scene.migration_rows(source, raw)
     if nested:
         from ..training.pz1_material_recipe import saved_presets
         presets = saved_presets(record,role)
         if presets:
             return [_saved_entry(item,path,signature) for item in presets]
-    return [Entry(str(title), path, scene.proposed_profile(source, review), review, signature)]
+    return [_procedural_entry(str(title), source, raw, path, signature)]
 
 
 def sources(directory, extra, target='char'):

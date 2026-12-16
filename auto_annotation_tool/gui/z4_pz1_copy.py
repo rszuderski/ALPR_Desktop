@@ -124,6 +124,7 @@ EFFECTS = {
     'all_presets': 'Zaznacz wszystkie',
     'parameter': 'Parametr',
     'search': 'Szukaj parametru',
+    'plate_seal_search': 'naklejka homologacyjna nalepka legalizacyjna hologram',
     'base_value': 'Wartość bazowa',
     'deviation': 'Odchyłka ±',
     'probability': 'Prawdopodobieństwo [%]',

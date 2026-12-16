@@ -57,7 +57,8 @@ def test_seal_fits_gap_without_adding_a_character(geometry,text):
     assert 0<x-w/2<x+w/2<1 and 0<y-h/2<y+h/2<1
     assert w*base.reference['physical_size_mm'][0]==pytest.approx(18)
     assert h*base.reference['physical_size_mm'][1]==pytest.approx(30)
-    p=current_scene(randomness_mode='fixed',plate_seal=True)
+    p=current_scene(randomness_mode='fixed')
+    assert p.plate_seal
     result=render.with_effects(base,p,77)
     assert result.reference['scene']['plate_seal']['placed']
     assert [g['character'] for g in result.reference['glyphs']]==list(text)
@@ -122,7 +123,7 @@ def test_single_row_draws_zero_or_two_and_does_not_change_other_draws():
     record=scene_record(p)
     restored=augmentation_profile_from_mapping(record,target='char')
     assert restored==p
-    old=replace(p,scene_version=SURFACE_V9,lamp1_housing='legacy',lamp2_housing='legacy',dent_peeling=False)
+    old=replace(p,scene_version=SURFACE_V9,lamp1_housing='legacy',lamp2_housing='legacy',dent_peeling=False,plate_seal=False)
     assert 1 in {_jitter_augmentation_profile(old,random.Random(s),source_layout='single_row').strap_count for s in range(30)}
 
 

@@ -87,7 +87,9 @@ vec3 directLight(vec3 base,vec3 normal,float rough,float metal){
     vec3 sky=normalize(vec3(.32,.41,1.));
     float ambient=(.006+.994*pow(1.-night,2.7))*(1.-.5*(1.-nrm.z));
     float fill=film.y*(.24+.48*max(0.,dot(nrm,sky)));
-    float labelCoverage=part==0?sealCoverage(st):0.;
+    // Missing alpha on an undamaged RG/RGB height texture reads as 1.
+    vec4 sheet=texture(heights,st);
+    float labelCoverage=part==0?sealCoverage(st)*sheet.a:0.;
     if(labelCoverage>0. && metal>0.){
         float ink=texture(sealPattern,(st-sealRect.xy)/sealRect.zw+.5).a*labelCoverage*clamp(metal/.97,0.,1.);
         base=mix(base,vec3(17.,36.,100.)/255.,ink);
@@ -101,7 +103,7 @@ vec3 directLight(vec3 base,vec3 normal,float rough,float metal){
     }
     // The optional third channel stores the diffuse sky change in sheet UV.
     // RG textures return zero for B. Straps have their own surface and UVs.
-    if(part==0)result*=1.+texture(heights,st).b;
+    if(part==0)result*=1.+sheet.b;
     float foil=labelCoverage*clamp(metal,0.,1.);
     if(foil>0.){
         vec3 environmentHalf=normalize(sky+eye);
@@ -373,6 +375,10 @@ class SurfaceView:
             planes = [s.model.highest,s.model.sheet_depth]
             if s.model.sky_delta is not None:
                 planes.append(s.model.sky_delta)
+            if s.model.seal_intact is not None:
+                if s.model.sky_delta is None:
+                    planes.append(np.zeros_like(s.model.sheet_depth))
+                planes.append(s.model.seal_intact)
             data = cv2.merge(planes)
             size = data.shape[1::-1]
             depth = self.objects.get("heights")

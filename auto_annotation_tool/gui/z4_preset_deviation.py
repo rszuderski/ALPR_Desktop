@@ -88,7 +88,7 @@ def active_parameters(profile, source_size=None):
 
 
 def deviation_parameters(profile, source_size=None,*,source_layout=None):
-    """Expose supported scalar ranges regardless of base strength or activation.
+    """Expose scalar ranges and the procedural plate's material switch.
 
     Dependencies still belong to the renderer: varying a lamp's power cannot
     enable its switch. Retired controls, automatic positions and an explicitly
@@ -98,7 +98,12 @@ def deviation_parameters(profile, source_size=None,*,source_layout=None):
     mt = profile.task_target == 'plate'
     frame = mt and hasattr(profile, 'frame_version')
     for spec in public_specs(profile.task_target, source_size, spatial='mt' if frame else spatial,source_layout=source_layout):
-        if spec.kind != 'number' or spec.fixed_reason or len(spec.fields) != 1:
+        if spec.fixed_reason or len(spec.fields) != 1:
+            continue
+        if spec.key == 'plate_seal':
+            yield spec
+            continue
+        if spec.kind != 'number':
             continue
         if not mt and not spatial and spec.group == 'weather':
             continue
@@ -161,6 +166,15 @@ def initial_strength(spec):
 
 def adjust_probability(draft,spec,percent,base=None):
     """Supply a real on-state for a newly enabled numeric gate, preserving the original if present."""
+    if spec.key == 'plate_seal':
+        # A plain on/off setting needs no sampling rule. Do not switch a
+        # fixed/realistic profile to manual and reroll all its other effects.
+        if percent in (0, 100) and spec.key not in draft.overrides:
+            draft.profile = replace(draft.profile, plate_seal=bool(percent))
+            return
+        draft.set_probability(spec, percent)
+        draft.profile = replace(draft.profile, plate_seal=percent > 0)
+        return
     if spec.kind!='bool':
         old=getattr(draft.profile,spec.key)
         value=old if base is None else base
@@ -197,6 +211,7 @@ class ParameterLine(ttk.Frame):
         self.panel = panel
         self.gap = gap = panel.gap
         self.enabled = False
+        self.toggle = None
         self.name = ttk.Label(self, width=1, anchor='w', padding=0)
         self.name.grid(row=0, column=0, sticky='ew', padx=gap//2)
         self.name.bind('<Button-1>', lambda e: self.activate())
@@ -239,10 +254,29 @@ class ParameterLine(ttk.Frame):
         self.enabled = True
         self.spec = spec
         self.chance = panel.chance
+        self.switch_only = not self.chance and spec.kind == 'bool'
         panel.columns(self)
         self.bounds = None
         self.name.configure(text=panel.labels[spec.key],font='TkDefaultFont')
         self.base = float(getattr(panel.row.profile,spec.key))
+        if self.switch_only:
+            if self.toggle is None:
+                self.toggle_var = tk.BooleanVar(self)
+                self.toggle = ui.switch(self, variable=self.toggle_var, takefocus=True, command=self.flip)
+                self.toggle.bind('<FocusIn>', lambda e: self.activate(False))
+                self.toggle.bind('<Return>', lambda e: (self.toggle.invoke(), 'break')[1])
+                self.toggle.bind('<Tab>', lambda e: panel.travel(self,1))
+                self.toggle.bind('<Shift-Tab>', lambda e: panel.travel(self,-1))
+                panel.scroller.attach(self.toggle)
+            for widget in (self.canvas, self.interval, self.base_text, *self.inputs.values()):
+                widget.grid_remove()
+            self.toggle.grid(row=0, column=1)
+            self.update_values()
+            return
+        if self.toggle is not None:
+            self.toggle.grid_remove()
+        self.canvas.grid()
+        self.inputs['amount'].grid()
         self.minimum,self.ceiling = (0.,100.) if self.chance else (spec.minimum,spec.maximum)
         self.maximum = 100. if self.chance else max(self.base-spec.minimum,spec.maximum-self.base)
         self.step = 1. if self.chance else spec.step
@@ -300,7 +334,7 @@ class ParameterLine(ttk.Frame):
         return 'break'
 
     def commit(self,key):
-        if not self.enabled or self.panel.current is None or self.panel.picker.cancel.is_set():
+        if not self.enabled or self.switch_only or self.panel.current is None or self.panel.picker.cancel.is_set():
             return
         text=self.inputs[key].get().strip()
         if text==fmt(self.base if key=='base' else self.delta):
@@ -317,7 +351,23 @@ class ParameterLine(ttk.Frame):
             self.bell()
         self.update_values()
 
+    def flip(self):
+        if not self.enabled or not self.switch_only or self.panel.current is None:
+            return
+        row = self.panel.row
+        enabled = self.toggle_var.get()
+        # A stored per-image draw wins over the base flag in the sampler.
+        # Keep its frequency when temporarily switching the seal off and on.
+        if not enabled:
+            row.seal_chance = probability(row.draft, self.spec)
+        adjust_probability(row.draft, self.spec, getattr(row, 'seal_chance', 100) if enabled else 0)
+        row.profile = row.draft.render_profile()
+        self.update_values()
+        self.panel.picker.requeue(self.panel.current)
+
     def set_delta(self,value,base=None):
+        if self.switch_only:
+            return
         value=max(0.,min(self.maximum,round(round(value/self.step)*self.step,7)))
         if base is None and abs(value-self.delta)<1.e-9:
             return
@@ -344,6 +394,11 @@ class ParameterLine(ttk.Frame):
         color=self.accent() if self.modified else self.panel.picker.app.palette['fg']
         self.name.configure(foreground=color)
         self.base_text.configure(foreground=color)
+        if self.switch_only:
+            self.base = probability(self.panel.row.draft, self.spec) > 0
+            self.toggle_var.set(self.base)
+            self.toggle.configure(text=E['on' if self.base else 'off'])
+            return
         for key,value in (('amount',self.delta),('base',self.base)):
             field=self.inputs[key]
             if field.get()!=fmt(value):
@@ -363,7 +418,7 @@ class ParameterLine(ttk.Frame):
                 or self.panel.picker.app.palette['fg'])
 
     def draw(self,event=None):
-        if not self.enabled:
+        if not self.enabled or self.switch_only:
             return
         c=self.canvas
         w,h=c.winfo_width(),c.winfo_height()
@@ -405,6 +460,14 @@ def fold(text):
     import unicodedata
     text=unicodedata.normalize('NFKD',text.casefold().replace('ł','l'))
     return ''.join(char for char in text if not unicodedata.combining(char))
+
+
+def search_tokens(key, label):
+    if key.startswith('lamp'):
+        label += ' ' + E['plate_lamps']
+    if key == 'plate_seal':
+        label += ' ' + E['plate_seal_search']
+    return fold(label)
 
 
 class DeviationStrip(ttk.Frame):
@@ -695,14 +758,13 @@ class DeviationStrip(ttk.Frame):
         self.lines.clear()
         labels={s.key:E['straps'] if self.chance and s.key=='strap_count' else s.label for s in self.specs}
         self.labels=labels
-        self.tokens={key:fold(label+' '+E['plate_lamps'] if key.startswith('lamp') else label)
-                     for key,label in labels.items()}
+        self.tokens={key:search_tokens(key,label) for key,label in labels.items()}
         self.widths={key:self.picker.app.bold.measure(label) for key,label in labels.items()}
         key=previous if previous in labels else row.last_parameter.get(row.last_mode)
-        if self.query.get():
+        # Keep a matching search when moving between the value and probability.
+        self.filter()
+        if self.query.get() and not self.filtered:
             self.query.set('')
-        else:
-            self.filter()
         if self.positions:
             self.select_parameter(key if key in self.positions else next(iter(self.positions)))
         self.picker.refresh()
@@ -737,10 +799,10 @@ class DeviationStrip(ttk.Frame):
                 line.name.configure(font=self.picker.app.bold)
                 self.row.last_parameter[self.mode.get()]=line.spec.key
         if line and focus:
-            line.canvas.focus_set()
+            (line.toggle if line.switch_only else line.canvas).focus_set()
 
     def wheel(self,event):
-        if self.current is None or not self.active:
+        if self.current is None or not self.active or self.active.switch_only:
             return
         raw=120 if event.num==4 else -120 if event.num==5 else event.delta
         self.remainder+=raw/120
@@ -751,6 +813,6 @@ class DeviationStrip(ttk.Frame):
         return 'break'
 
     def nudge(self,count):
-        if self.current is not None and self.active:
+        if self.current is not None and self.active and not self.active.switch_only:
             self.active.set_delta(self.active.delta+count*self.active.step)
         return 'break'

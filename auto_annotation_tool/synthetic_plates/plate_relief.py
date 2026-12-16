@@ -285,7 +285,12 @@ class FormedPlate:
             scale = base.reference['rasterization']['supersampling']
             self.rim = rim if rim is not None else _vector_working_raster(base,scale,rim_only=True)
         from . import plate_damage
-        self.damage = plate_damage.build(base,self.dim,self.grid,p,seed)
+        self.damage = plate_damage.build(base,self.dim,self.grid,p,seed,seal_rect=self.seal_rect)
+        self.seal_intact = None
+        if self.damage is not None and self.damage.seal_wear is not None:
+            # A bare metal scratch can still reflect but cannot carry a
+            # hologram or its printed number. Track film separately from metal.
+            self.seal_intact = 1.-self.damage.seal_wear[...,0]
         self.top = self.sheet
         self.layers = []
         self.elevations = []
@@ -345,15 +350,24 @@ class FormedPlate:
             ink = ink.copy()
             src[margin] = paint
             ink[margin] = coverage
+        seal = self.seal_rect if p.plate_seal else None
+        seal_light = None
         if p.overhang_shadow_strength:
             import random
             from ..training.dataset_augmentation import _apply_overhang_shadow_effect
+            unlit = src
             src = _apply_overhang_shadow_effect(src,p,random.Random(seed))
-        color, field, attenuation, refracted = surface(src,p,seed,scale,ink,damage=self.damage)
+            if seal is not None:
+                # The registered label sits in an unprinted gap. Reuse its
+                # local RGB transmission without moving the shadow pass or
+                # applying it twice to exposed lacquer in the torn areas.
+                from .plate_seal import window
+                area,_ = window(shape,seal)
+                seal_light = np.divide(src[area],unlit[area],where=unlit[area]>0,
+                                       out=np.ones_like(unlit[area],dtype='f'))
+        color, field, attenuation, refracted = surface(src,p,seed,scale,ink,damage=self.damage,
+                                                       seal=seal,seal_light=seal_light)
         color = color.astype('f')
-        if p.plate_seal:
-            from .plate_seal import paint
-            color,field=paint(color,field,self.seal_rect)
         opaque = np.zeros(shape,'f')
         for name,height,fine,finish in self.layers:
             z = _resize(height,shape)
@@ -523,27 +537,39 @@ def formed(base, p, seed, cache):
             "mud_mm","mud_cover","mud_water","plate_snow","slush","water_spots",
             "plate_insects","plate_dust","scratches","wear","sand_impacts","corrosion","dent_peeling",*RUST_SITES)
     key = (id(base),p.material_version,seed, *(getattr(p,k) for k in keys))
-    if cache.get("die") != key:
+    old = cache.get("physical")
+    # Toggling intact foil only changes the texture. Damage also changes
+    # the height of torn edges, while the stamped metal remains reusable.
+    if cache.get("die") != key or (old is not None and old.damage is not None and cache.get("seal") != p.plate_seal):
         # A change in the coating cannot change the path of a stamped glyph.
         die = (id(base),p.material_version,dent_seed(p,seed),*(getattr(p,k) for k in shape))
-        old = cache.get("physical")
         same = old is not None and cache.get("stamp_key")==die
         same_base = old is not None and cache['die'][:2]==key[:2]
         model = FormedPlate(base,p,seed,stamped=(old.sheet,old.glyphs) if same else None,
                             rim=old.rim if same_base else None)
-        cache.update(die=key,stamp_key=die,physical=model)
+        cache.update(die=key,stamp_key=die,physical=model,seal=p.plate_seal)
     return cache["physical"]
 
 
-def shade(rgb, normal, position, eye, roughness, lights, visibility, p, *, band=False,metal=0.,seal=None,uv=None,seal_serial=None,sky_delta=None):
+def shade(rgb, normal, position, eye, roughness, lights, visibility, p, *, band=False,metal=0.,seal=None,uv=None,seal_serial=None,sky_delta=None,seal_intact=1.):
     """Linear exposure of a diffuse substrate and a dielectric coating.
 
     Night reduces ambient light, not the albedo of the sheet or the lamp flux.
     Auto-exposure gain is bounded. Clipping is done once after all emitters.
     """
-    if seal is not None and uv is not None and seal_serial and p.plate_seal and not band:
-        from .plate_seal import numbering,coverage
-        ink=numbering(uv,seal,seal_serial)*coverage(uv,seal)*np.clip(metal/.97,0,1)
+    visible = None
+    if seal is not None and uv is not None and p.plate_seal and not band:
+        from .plate_seal import coverage
+        seal_mask = coverage(uv,seal)*seal_intact
+        # Limit the atlas lookups and spectral calculation to surviving foil.
+        use = (seal_mask > 0) & (metal > 0)
+        if use.any():
+            visible = use
+            foil_uv = uv[visible]
+    if visible is not None and seal_serial:
+        from .plate_seal import numbering
+        ink=seal_mask*np.clip(metal/.97,0,1)
+        ink[visible]*=numbering(foil_uv,seal,seal_serial)
         rgb=rgb*(1.-ink[...,None])+np.float32([17,36,100])*ink[...,None]
         roughness=roughness+(.46-roughness)*ink
         metal=metal*(1.-.98*ink)
@@ -569,17 +595,17 @@ def shade(rgb, normal, position, eye, roughness, lights, visibility, p, *, band=
     if sky_delta is not None:
         out *= (1.+sky_delta)[...,None]
     rough = np.clip(roughness,.12,1.)
-    foil=0.
-    if seal is not None and uv is not None and p.plate_seal and not band:
-        from .plate_seal import coverage
-        foil=coverage(uv,seal)*np.clip(metal,0,1)
+    if visible is not None:
+        foil=(seal_mask*np.clip(metal,0,1))[visible,None]
         from .plate_seal import tint as foil_tint
-        environment_half=_normal(sky+view)
-        environment_tint=foil_tint(uv,sky+view,seal,n)
+        foil_view=np.broadcast_to(view,n.shape)[visible]
+        foil_normal=n[visible]
+        environment_half=_normal(sky+foil_view)
+        environment_tint=foil_tint(foil_uv,sky+foil_view,seal,foil_normal)
         # Spectral filtering of existing sky/fill illumination, not emission.
-        out*=1.+.6*foil[...,None]*(environment_tint-1.)
-        environment=(.06*ambient+.08*fill)*_dot(n,environment_half)**12
-        out+=environment[...,None]*foil[...,None]*environment_tint
+        out[visible]*=1.+.6*foil*(environment_tint-1.)
+        environment=(.06*ambient[visible]+.08*fill[visible])*_dot(foil_normal,environment_half)**12
+        out[visible]+=environment[:,None]*foil*environment_tint
     for k,(src,dst,tint,energy,cone,radius) in enumerate(lights):
         if energy <= .001:
             continue
@@ -611,9 +637,9 @@ def shade(rgb, normal, position, eye, roughness, lights, visibility, p, *, band=
         # also reflects light at grazing angles, independently of diffuse ink.
         bevel = 0. if band else np.clip((1.-n[...,2])*.88,0,.37)
         reflected = base*(1.-f[...,None])+np.asarray(spec+bevel+.009)[...,None]
-        if not np.isscalar(foil):
-            from .plate_seal import tint as foil_tint
-            reflected+=spec[...,None]*foil[...,None]*(foil_tint(uv,l+view,seal,n)-1.)
+        if visible is not None:
+            spectral=foil_tint(foil_uv,l[visible]+foil_view,seal,foil_normal)
+            reflected[visible]+=spec[visible,None]*foil*(spectral-1.)
         falloff = (.075 if k>=3 else 2.45)/np.maximum(.017 if k>=3 else .22,
                                                       np.sum(ray*ray,axis=-1)+radius*radius)
         amount = energy*(1.+night*1.65)*spot*nl*falloff*visibility[k]
@@ -706,6 +732,7 @@ def capture(model, material, masks, p, scale, seed, uv, z, normal, gpu, distance
         color[strip] = shade(texel[strip],n[strip],point[strip],eye[strip],field[strip,:,2],
                              lights,trans,p,metal=field[strip,:,3] if field.shape[2]>3 else 0.,
                              sky_delta=_sample(model.sky_delta,uv[strip]) if model.sky_delta is not None else None,
+                             seal_intact=_sample(model.seal_intact,uv[strip]) if model.seal_intact is not None else 1.,
                              seal=model.seal_rect,uv=uv[strip],seal_serial=model.seal_serial)[...,::-1]
     maps = _sample(visibility,uv)
     maps[~valid] = 0

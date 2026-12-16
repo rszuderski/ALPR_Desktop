@@ -61,7 +61,7 @@ def _slope(height):
                      for dx, dy in ((1, 0), (0, 1))], axis=-1)
 
 
-def surface(source, p, seed, scale, ink, *, damage=None):
+def surface(source, p, seed, scale, ink, *, damage=None, seal=None, seal_light=None):
     """Build the material once in unbent UV. Height gradients are dimensionless."""
     from .plate_scene import _noise, _blur, _rng
     from ..training.plate_scene_profile import formed_scene
@@ -88,6 +88,22 @@ def surface(source, p, seed, scale, ink, *, damage=None):
         color, finish, metal, grooves = damage.apply(color)
     elif p.scratches or p.wear:
         color += (np.float32([143, 150, 153])-color)*(.72*wear[..., None])
+    gloss = p.gloss*.01
+    if formed_scene(p):
+        rough_dry = .71-.56*(gloss*(1.-ink)+.01*p.ink_gloss*ink)
+    else:
+        rough_dry = .59-.28*gloss
+    if damage is not None:
+        rough_dry = rough_dry*(1.-finish[...,0])+finish[...,1]
+    if seal is not None:
+        from .plate_seal import paint
+        if damage is None:
+            metal = np.zeros_like(wear)
+        else:
+            # damage.apply may have returned the original cached metal map.
+            metal = metal.copy()
+        seal_area, foil = paint(color,rough_dry,metal,seal,
+                                damage.seal_wear if damage is not None else None,seal_light)
     wet = p.wet_plate*.01
     # Water seals micro-pits and darkens the diffuse substrate. Ice has its
     # own top interface. Frost is an optically thick, rough scattering layer.
@@ -124,23 +140,20 @@ def surface(source, p, seed, scale, ink, *, damage=None):
         color += (diffuse+(249.-diffuse)*(.55+.35*grains[..., None])-color)*frost[..., None]
         attenuation += (1.-attenuation)*frost
     film = wet+(1.-wet)*ice
-    gloss = p.gloss*.01
     # Keep the enamel and the printed lacquer independent. A continuous
     # water film, frost or deposited soil overrides the buried interface.
-    if formed_scene(p):
-        rough_dry = .71-.56*(gloss*(1.-ink)+.01*p.ink_gloss*ink)
-    else:
-        rough_dry = .59-.28*gloss
-    if damage is not None:
-        rough_dry = rough_dry*(1.-finish[...,0])+finish[...,1]
     rough = rough_dry*(1.-film)+(.17+.14*ice)*film
     rough += (.91-rough)*frost+.12*wear
     # Encode tangent perturbation and roughness for the existing GL mesh.
     slopes = _slope(height*scale)
     field = np.dstack((slopes[..., 0], -slopes[..., 1], np.clip(rough, .14, 1.)))
-    if damage is not None:
+    if damage is not None or seal is not None:
         dry = (1.-frost)*(1.-film)
-        field[...,:2] += grooves*dry[...,None]
+        if damage is not None:
+            field[...,:2] += grooves*dry[...,None]
+        if seal is not None:
+            # Through clear water the underlying foil still returns light.
+            dry[seal_area] += .66*foil*film[seal_area]*(1.-frost[seal_area])
         field = np.dstack((field,metal*dry))
     return np.clip(color, 0, 255).astype('uint8'), field, attenuation, refracted
 

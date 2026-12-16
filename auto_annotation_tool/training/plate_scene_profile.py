@@ -130,7 +130,7 @@ HOUSING_KEYS = tuple(f'lamp{i}_housing' for i in (1,2))
 SURFACE_FLAGS = (Parameter('dent_peeling','Łuszczenie przy wgnieceniach','mounts',0,1,1,'',False),
                  Parameter('plate_seal','Nalepka holograficzna','material',0,1,1,''))
 BOOLEAN_FIELDS = (*LAMP_SWITCHES,*(p.key for p in SURFACE_FLAGS))
-NEW_SCENE_DEFAULTS = {**dict.fromkeys(HOUSING_KEYS,'bulb'),'dent_peeling':True}
+NEW_SCENE_DEFAULTS = {**dict.fromkeys(HOUSING_KEYS,'bulb'),'dent_peeling':True,'plate_seal':True}
 INTEGER_FIELDS = ("strap_count", "dent_count")
 # Append only. The order of earlier fields is part of the seeded sampler.
 SCENE_PARAMETERS = (PARAMETERS + OPTICAL + SURFACE_DETAILS + AIR_FIELDS + COATING_FIELDS

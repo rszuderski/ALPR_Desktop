@@ -22,6 +22,66 @@ def sample(profile, seed):
     return _jitter_augmentation_profile(profile,random.Random(seed),source_size=(256,64))
 
 
+def test_plate_seal_default_in_dataset_draft_preserves_replay_and_explicit_off(tmp_path):
+    from auto_annotation_tool.gui.z4_effect_picker import read_entries
+    from auto_annotation_tool.training.dataset_augmentation import save_augmentation_preset
+    from auto_annotation_tool.training.plate_scene_profile import SURFACE_V8
+    from auto_annotation_tool.training.pz1_effect_sets import clean_profile
+
+    p=current_scene(randomness_mode='fixed')
+    assert p.plate_seal and not clean_profile()['effects'].get('plate_seal')
+    off=replace(p,plate_seal=False)
+    old=replace(off,scene_version=SURFACE_V8,lamp1_housing='legacy',lamp2_housing='legacy',dent_peeling=False)
+    assert 'plate_seal' not in scene_record(old)
+    for name,profile,expected in [('v8',old,True),('on',p,True),('off',off,False)]:
+        path=save_augmentation_preset(profile,name,destination=tmp_path/(name+'.json'))
+        before=path.read_bytes()
+        entry,=read_entries(path,'train')
+        assert entry.profile.plate_seal is expected
+        assert path.read_bytes()==before
+        assert augmentation_profile_from_mapping(scene_record(profile)).plate_seal is profile.plate_seal
+
+
+def test_plate_seal_switch_search_probability_and_row_recycling(editor):
+    dialog,draft=editor
+    draft['open_picker']=True
+    dialog._choose_created_effects()
+    table=dialog._effect_picker
+    pump(table)
+    bar=table.deviation
+    row,other=table.rows.values()
+    before=other.profile
+    initial=row.profile
+    for text in ('nakle','NAKLEJKA HOMOLOGACYJNA','nalepka','hologram','legalizacyjna'):
+        bar.query.set(text)
+        assert list(bar.lines)==['plate_seal']
+    line=bar.lines['plate_seal']
+    assert line.toggle.instate(['selected']) and not line.inputs['amount'].winfo_manager()
+    assert line.spec.group=='material' and not line.modified
+    line.toggle.invoke()
+    assert line.modified and not row.profile.plate_seal and not sample(row.profile,3).plate_seal
+    assert row.profile.randomness_mode==initial.randomness_mode
+    bar.tabs['probability'].invoke()
+    assert bar.lines['plate_seal'].delta==0
+    bar.lines['plate_seal'].set_delta(35)
+    restored=augmentation_profile_from_mapping(scene_record(row.profile))
+    assert {sample(restored,i).plate_seal for i in range(32)}=={False,True}
+    bar.tabs['deviation'].invoke()
+    switch=bar.lines['plate_seal'].toggle
+    assert switch.instate(['selected'])
+    switch.invoke()
+    assert not any(sample(row.profile,i).plate_seal for i in range(16))
+    switch.invoke()
+    assert row.profile==restored
+    bar.query.set('liczba wgnieceń')
+    assert bar.lines['dent_count'].inputs['amount'].winfo_manager()=='grid'
+    assert not switch.winfo_manager()
+    bar.query.set('nakle')
+    bar.tabs['probability'].invoke()
+    assert bar.lines['plate_seal'].delta==35
+    assert other.profile==before and not table.checked()
+
+
 def test_deviations_include_default_zero_and_dependent_values_without_enabling_them():
     p=current_scene(randomness_mode='fixed')
     before=scene_record(p)

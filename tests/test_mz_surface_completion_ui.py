@@ -61,7 +61,9 @@ def test_material_flags_and_frozen_help_examples(editor,monkeypatch):
     def forbidden(*args,**kwargs):raise AssertionError('Help must use frozen examples')
     monkeypatch.setattr(render,'with_effects',forbidden)
     controls=dialog._scene_controls
-    assert controls['dent_peeling'].get() and not controls['plate_seal'].get()
+    assert controls['dent_peeling'].get() and controls['plate_seal'].get()
+    controls['plate_seal'].set(False)
+    assert not dialog._profile_from_vars().plate_seal
     controls['plate_seal'].set(True);controls['dent_peeling'].set(False)
     assert dialog._profile_from_vars().plate_seal and not dialog._profile_from_vars().dent_peeling
     for key in ('plate_seal','dent_peeling'):
